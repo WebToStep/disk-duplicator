@@ -1,0 +1,200 @@
+# Disk Duplicator
+
+Disk cloning and backup for Windows 10/11, including the system disk — in a single 120 KB executable with nothing to install.
+
+[Русская версия](README.ru.md)
+
+![Main window](docs/backup-en.png)
+
+## Features
+
+| Mode | What it does |
+|---|---|
+| **Disk → File** | Saves a whole disk into one `.ddup` image: compressed, optionally encrypted, integrity-checked |
+| **File → Disk** | Restores a disk from a `.ddup` image |
+| **Disk → Disk** | Clones a disk directly, sector by sector, with every partition |
+| **Verify image** | Reads an image end to end and checks every block |
+
+- **The system disk is copied while Windows is running.** NTFS volumes are read from a Volume Shadow Copy (VSS) snapshot, so the copy is consistent.
+- **Whole disk, every partition**: partition table (GPT or MBR), EFI system partition, Windows, recovery partition, and anything else, including non-Windows partitions.
+- **Free space is skipped** on NTFS volumes, so image size and copy time follow the used space, not the disk size.
+- **Encryption**: AES-256-GCM with a key derived from your password (PBKDF2-HMAC-SHA256).
+- **Tamper and damage detection**: a changed, reordered or missing block, a truncated file and a wrong password are all detected.
+- **Unreadable sectors do not abort the job**: they are replaced with zeros and reported.
+- **Portable**: one `.exe`, no installer, no runtime to download. It uses .NET Framework 4.8, which ships with Windows 10 and 11.
+- English and Russian interface, chosen from the system language; a button switches it.
+
+![Copy in progress](docs/run-en.png)
+
+## Download
+
+Get `DiskDuplicator.exe` from the [Releases](../../releases/latest) page and run it. Windows asks for administrator rights, which are required for direct disk access.
+
+The file is not code-signed, so SmartScreen may warn about an unknown publisher. You can also [build it yourself](#building) in a few seconds.
+
+## How to use
+
+### Back up a disk to a file
+
+1. Open **Disk → File**.
+2. Pick the source disk. The disk Windows runs from is marked **SYSTEM**.
+3. Choose where to save the image. Save it to a *different* disk than the one being copied.
+4. Optional: enter a password twice to encrypt the image. Leave it empty for no encryption.
+5. Press **Create image**.
+
+Options:
+
+- **Compress the image** — smaller file, slightly more CPU work.
+- **Use a snapshot (VSS)** — required for a consistent copy of volumes that are in use, such as `C:`.
+- **Skip free space on NTFS volumes** — needs the snapshot option.
+
+### Restore a disk from a file
+
+1. Open **File → Disk** and choose the `.ddup` file.
+2. Enter the password if the image is encrypted.
+3. Pick the target disk.
+4. Press **Restore**, tick the confirmation box and confirm.
+
+Everything on the target disk is replaced.
+
+### Clone a disk to another disk
+
+1. Open **Disk → Disk**.
+2. Pick the source and the target disk.
+3. Press **Clone**, tick the confirmation box and confirm.
+
+### Restoring the system disk
+
+Windows cannot be overwritten from inside itself, and the program refuses to try. To restore the disk Windows boots from, use one of these:
+
+- Boot from a WinPE rescue drive that includes .NET Framework 4.x (for example Win10XPE or Hiren's BootCD PE), and run `DiskDuplicator.exe` from there.
+- Connect the disk to another computer and restore it there.
+
+## Safety checks
+
+Before anything is written to a target disk, the program checks that:
+
+- the target is not the disk Windows is running from (such disks are not even listed as targets);
+- the source and the target are different disks;
+- the target is at least as large as the source disk;
+- the image file is not stored on the target disk;
+- the password is correct and the image header is valid.
+
+Writing to a disk then requires an explicit confirmation: a dialog naming the disk, with a checkbox that must be ticked. On the command line the same is done with `--yes`.
+
+## Limitations
+
+- **Whole disks only.** Individual partitions cannot be selected.
+- **The target must not be smaller than the source disk**, even if the source is mostly empty. A larger target works; the extra space is left unallocated.
+- **A clone keeps the source's disk identifier.** While both disks are attached to one computer, Windows keeps one of them offline.
+- **Snapshots and free-space skipping are NTFS only.** Other partitions (EFI, FAT32, exFAT, Linux) are copied as they are, in full.
+- **Dynamic disks, Storage Spaces and BitLocker**: copied as raw sectors. A BitLocker volume is read through the snapshot in unlocked form, so the image holds decrypted data — protect it with a password. This case has not been tested.
+- A lost image password cannot be recovered.
+
+## Testing status
+
+Automated tests cover the image format and the copy engine (20 checks) and a real-disk run on two virtual disks: clone, image, restore, file-by-file comparison and `chkdsk`. A live 477 GB NVMe system disk was imaged and verified.
+
+Not yet covered: restoring onto physical hardware and booting from the result, disks with 4K native sectors, MBR system disks. Test a restore before you rely on a backup.
+
+## Command line
+
+```
+DiskDuplicator.exe list
+DiskDuplicator.exe backup  disk:1 D:\backup.ddup --password "secret" [--no-compress] [--no-vss] [--no-smart]
+DiskDuplicator.exe restore D:\backup.ddup disk:2 --password "secret" --yes
+DiskDuplicator.exe clone   disk:1 disk:2 --yes
+DiskDuplicator.exe verify  D:\backup.ddup --password "secret"
+```
+
+| Option | Meaning |
+|---|---|
+| `--password P` | Password for an encrypted image |
+| `--no-compress` | Store blocks uncompressed |
+| `--no-vss` | Read volumes directly, without a snapshot |
+| `--no-smart` | Copy free space too |
+| `--yes` | Required to overwrite a disk |
+| `--log file` | Write the log to a file |
+| `--lang en\|ru` | Language of messages |
+
+Run it from an elevated prompt. The exit code is `0` on success, `1` on failure, `2` for wrong arguments. A file path may be used in place of `disk:N` to read or write a raw disk image.
+
+## The `.ddup` format
+
+A 128-byte header followed by records, one per 1 MiB block of the disk.
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 8 | Magic `DDUPIMG` `0x1A` |
+| 8 | 2 | Version (1) |
+| 10 | 2 | Header size (128) |
+| 12 | 4 | Flags: 1 = encrypted, 2 = compressed |
+| 16 | 4 | Block size |
+| 20 | 4 | Sector size of the source disk |
+| 24 | 8 | Size of the source disk |
+| 32 | 16 | Random image id |
+| 48 | 32 | PBKDF2 salt |
+| 80 | 4 | PBKDF2 iterations |
+
+Each record is `type (1) · index (8) · length (4) · payload · tag (16)`:
+
+| Type | Payload |
+|---|---|
+| `0x10` META | Text description of the source disk and its volumes |
+| `0x01` RAW | One block, stored as is |
+| `0x02` DEFLATE | One block, deflate-compressed |
+| `0x03` ZERO | A run of all-zero blocks (count) |
+| `0x04` FREE | A run of blocks holding no file system data (count) |
+| `0x7F` END | Total block count and a SHA-256 over every record header and tag |
+
+In an encrypted image each payload is sealed with AES-256-GCM. The key comes from the password through PBKDF2-HMAC-SHA256 with 200,000 iterations and a random salt. The nonce is the record type and index; the associated data is the SHA-256 of the header plus the record type, index and length. Every record is therefore bound to its image, position and type.
+
+An unencrypted image uses the first 16 bytes of SHA-256 over the same data as the tag, so damage is still detected.
+
+The authoritative description is at the top of [src/ImageFormat.cs](src/ImageFormat.cs).
+
+## Building
+
+Only Windows is needed. The script uses the C# compiler that ships with .NET Framework, so there is no SDK to install.
+
+```powershell
+.\build.ps1
+```
+
+The result is `dist\DiskDuplicator.exe`. If PowerShell blocks the script, run `powershell -ExecutionPolicy Bypass -File build.ps1`.
+
+The compiler supports C# 5 only, so the code avoids newer language features.
+
+### Tests
+
+```powershell
+.\build.ps1 -Test
+```
+
+This also builds `build\DiskDuplicator.test.exe`, a variant that starts without elevation for tests on plain files.
+
+- **Engine tests**, no administrator rights:
+  `build\test-engine.ps1 -Dir <empty folder>`
+- **Real-disk test**, from an elevated prompt. It creates two 1 GB VHD files in the folder and touches only those:
+  `build\test-disks.ps1 -Dir <empty folder> -Exe dist\DiskDuplicator.exe`
+
+## Project layout
+
+| File | Purpose |
+|---|---|
+| `src/Native.cs` | Windows API calls, raw device access |
+| `src/Disks.cs` | Disk and volume listing, VSS snapshots, cluster bitmap, writing to a disk |
+| `src/Crypto.cs` | AES-256-GCM through Windows CNG, key derivation |
+| `src/ImageFormat.cs` | Reading and writing `.ddup` |
+| `src/Engine.cs` | Backup, restore, clone, verify |
+| `src/Ui.cs`, `src/MainWindow.xaml` | Interface |
+| `src/Strings.cs` | English and Russian texts |
+| `src/Program.cs` | Entry point and command line |
+
+## Disclaimer
+
+This program writes directly to disks. Choosing the wrong target destroys its contents. It is provided as is, without warranty of any kind; see [LICENSE](LICENSE). Keep more than one backup of anything important.
+
+## License
+
+[MIT](LICENSE)

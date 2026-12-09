@@ -1,0 +1,17 @@
+# Build outputs. The executable is published on the Releases page, not committed.
+/dist/
+/build/*.exe
+/build/app.ico
+/build/icon.png
+/build/test.manifest
+
+# Disk images and test leftovers
+*.ddup
+*.vhd
+*.vhdx
+*.img
+*.log
+
+# Local tooling
+.claude/
+Thumbs.db

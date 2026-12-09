@@ -1,0 +1,153 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+
+namespace DiskDuplicator
+{
+    /// <summary>Interface strings. English and Russian; the system language picks the default.</summary>
+    internal static class L
+    {
+        public static bool Ru = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ru" ||
+                                CultureInfo.CurrentCulture.TwoLetterISOLanguageName == "ru";
+
+        static readonly Dictionary<string, string[]> d = new Dictionary<string, string[]>();
+
+        static void A(string key, string en, string ru) { d[key] = new string[] { en, ru }; }
+
+        static L()
+        {
+            A("disk", "Disk", "Диск");
+            A("badge.system", "SYSTEM", "СИСТЕМНЫЙ");
+
+            A("nav.backup", "Disk → File", "Диск → Файл");
+            A("nav.restore", "File → Disk", "Файл → Диск");
+            A("nav.clone", "Disk → Disk", "Диск → Диск");
+            A("nav.verify", "Verify image", "Проверка образа");
+            A("nav.section", "Operations", "Операции");
+
+            A("title.backup", "Back up a disk to a file", "Резервная копия диска в файл");
+            A("sub.backup", "Creates a compressed, encrypted .ddup image of the whole disk. The system disk is copied while Windows is running.",
+                            "Создаёт сжатый зашифрованный образ .ddup всего диска. Системный диск копируется прямо во время работы Windows.");
+            A("title.restore", "Restore a disk from a file", "Восстановление диска из файла");
+            A("sub.restore", "Writes a .ddup image back to a disk. Everything on the target disk is replaced.",
+                             "Записывает образ .ddup на диск. Всё содержимое целевого диска будет заменено.");
+            A("title.clone", "Clone a disk to another disk", "Клонирование диска на диск");
+            A("sub.clone", "Copies the disk sector by sector, with all partitions. Everything on the target disk is replaced.",
+                           "Копирует диск посекторно со всеми разделами. Всё содержимое целевого диска будет заменено.");
+            A("title.verify", "Verify an image", "Проверка образа");
+            A("sub.verify", "Reads the whole image and checks the integrity of every block.",
+                            "Читает образ целиком и проверяет целостность каждого блока.");
+
+            A("lbl.srcdisk", "Source disk", "Исходный диск");
+            A("lbl.dstdisk", "Target disk", "Целевой диск");
+            A("lbl.srcfile", "Image file", "Файл образа");
+            A("lbl.dstfile", "Save image as", "Сохранить образ как");
+            A("lbl.password", "Password", "Пароль");
+            A("lbl.password2", "Repeat password", "Повторите пароль");
+            A("lbl.options", "Options", "Параметры");
+            A("hint.password", "Leave empty to store the image without encryption. A lost password cannot be recovered.",
+                               "Оставьте пустым, чтобы сохранить образ без шифрования. Забытый пароль восстановить невозможно.");
+            A("hint.password.open", "Needed only when the image is encrypted.", "Нужен, только если образ зашифрован.");
+            A("opt.compress", "Compress the image", "Сжимать образ");
+            A("opt.vss", "Use a snapshot (VSS) to copy volumes that are in use", "Использовать снимок (VSS) для копирования занятых томов");
+            A("opt.smart", "Skip free space on NTFS volumes", "Пропускать свободное место на томах NTFS");
+            A("btn.browse", "Browse", "Обзор");
+            A("btn.refresh", "Refresh", "Обновить");
+            A("btn.start.backup", "Create image", "Создать образ");
+            A("btn.start.restore", "Restore", "Восстановить");
+            A("btn.start.clone", "Clone", "Клонировать");
+            A("btn.start.verify", "Verify", "Проверить");
+            A("btn.cancel", "Cancel", "Отмена");
+            A("btn.stop", "Stop", "Остановить");
+            A("btn.details", "Details", "Подробности");
+            A("btn.details.hide", "Hide details", "Скрыть подробности");
+            A("tile.verify", "Integrity check", "Проверка");
+            A("btn.back", "Done", "Готово");
+            A("nodisks", "No disks found.", "Диски не найдены.");
+            A("filter.image", "Disk Duplicator image (*.ddup)|*.ddup", "Образ Disk Duplicator (*.ddup)|*.ddup");
+
+            A("val.srcdisk", "Choose the source disk.", "Выберите исходный диск.");
+            A("val.dstdisk", "Choose the target disk.", "Выберите целевой диск.");
+            A("val.srcfile", "Choose the image file.", "Выберите файл образа.");
+            A("val.dstfile", "Choose where to save the image.", "Укажите, куда сохранить образ.");
+            A("val.pwdmatch", "The passwords do not match.", "Пароли не совпадают.");
+            A("val.nofile", "The image file does not exist.", "Файл образа не найден.");
+
+            A("confirm.title", "Erase disk {0}?", "Стереть диск {0}?");
+            A("confirm.body", "{0}\n{1}\n\nEverything on this disk, including all partitions, will be destroyed and replaced. This cannot be undone.",
+                              "{0}\n{1}\n\nВсё содержимое этого диска, включая все разделы, будет уничтожено и заменено. Отменить это нельзя.");
+            A("confirm.check", "I understand that all data on this disk will be lost", "Я понимаю, что все данные на этом диске будут потеряны");
+            A("confirm.ok", "Erase and continue", "Стереть и продолжить");
+
+            A("run.backup", "Creating image", "Создание образа");
+            A("run.restore", "Restoring disk", "Восстановление диска");
+            A("run.clone", "Cloning disk", "Клонирование диска");
+            A("run.verify", "Verifying image", "Проверка образа");
+            A("run.preparing", "Preparing…", "Подготовка…");
+            A("run.working", "In progress", "Выполняется");
+            A("run.stopping", "Stopping…", "Остановка…");
+            A("run.done", "Completed", "Завершено");
+            A("run.failed", "Failed", "Ошибка");
+            A("run.cancelled", "Stopped", "Остановлено");
+            A("run.stats", "{0} of {1}  ·  {2}/s  ·  {3} left", "{0} из {1}  ·  {2}/с  ·  осталось {3}");
+            A("run.elapsed", "{0} of {1}  ·  {2}", "{0} из {1}  ·  {2}");
+
+            A("log.source", "Source: {0}, {1}", "Источник: {0}, {1}");
+            A("log.target", "Target: {0}, {1}", "Цель: {0}, {1}");
+            A("log.larger", "The target is larger than the source; the extra space stays unallocated.", "Цель больше источника; лишнее место останется нераспределённым.");
+            A("log.vss", "Creating a snapshot of volume {0}…", "Создаётся снимок тома {0}…");
+            A("log.vssfail", "Snapshot of {0} failed ({1}); the volume is copied as is.", "Снимок тома {0} не создан ({1}); том копируется как есть.");
+            A("log.used", "Volume {0} — {1} in use of {2}", "Том {0} — занято {1} из {2}");
+            A("log.dismount", "Target volumes dismounted: {0}", "Отключено томов на целевом диске: {0}");
+            A("log.writing", "Image: {0}", "Образ: {0}");
+            A("log.reading", "Image: {0}", "Образ: {0}");
+            A("log.enc", "Encryption: AES-256-GCM", "Шифрование: AES-256-GCM");
+            A("log.noenc", "Encryption: off", "Шифрование: выключено");
+            A("log.summary", "Disk {0} → image {1}; skipped as empty: {2}", "Диск {0} → образ {1}; пропущено как пустое: {2}");
+            A("log.clonesummary", "Copied {0}; skipped as free space: {1}", "Скопировано {0}; пропущено как свободное место: {1}");
+            A("log.bad", "Unreadable areas replaced with zeros: {0}", "Нечитаемые участки заменены нулями: {0}");
+            A("log.restored", "The disk has been written. Image integrity confirmed.", "Диск записан. Целостность образа подтверждена.");
+            A("log.verified", "The image is intact.", "Образ цел.");
+            A("log.cancelled", "Stopped by the user.", "Остановлено пользователем.");
+            A("log.error", "Error: {0}", "Ошибка: {0}");
+
+            A("info.disk", "Disk in image: {0}, {1} {2}", "Диск в образе: {0}, {1} {2}");
+            A("info.created", "Created {0} on {1}", "Создан {0} на {1}");
+            A("info.enc", "encrypted", "зашифрован");
+            A("info.noenc", "not encrypted", "без шифрования");
+            A("info.comp", "compressed", "сжат");
+            A("info.short", "Disk {0}  ·  file {1}", "Диск {0}  ·  файл {1}");
+
+            A("err.open", "Cannot open {0}: {1}", "Не удалось открыть {0}: {1}");
+            A("err.admin", "Disk Duplicator needs administrator rights to read and write disks. Start it again and allow the request.",
+                           "Для чтения и записи дисков Disk Duplicator нужны права администратора. Запустите программу снова и разрешите запрос.");
+            A("err.denied", "Access to {0} denied. Run the program as administrator.", "Нет доступа к {0}. Запустите программу от имени администратора.");
+            A("err.empty", "The source is empty.", "Источник пуст.");
+            A("err.notimage", "This is not a Disk Duplicator image.", "Это не образ Disk Duplicator.");
+            A("err.version", "The image was made by a newer version of the program.", "Образ создан более новой версией программы.");
+            A("err.corrupt", "The image is damaged.", "Образ повреждён.");
+            A("err.truncated", "The image is incomplete: the end of the file is missing.", "Образ неполный: отсутствует конец файла.");
+            A("err.password", "Wrong password.", "Неверный пароль.");
+            A("err.needpassword", "The image is encrypted. Enter the password.", "Образ зашифрован. Введите пароль.");
+            A("err.chunk", "The image is damaged (block {0}).", "Образ повреждён (блок {0}).");
+            A("err.nodisk", "Disk {0} not found.", "Диск {0} не найден.");
+            A("err.systemtarget", "The disk Windows is running from cannot be overwritten. Start the program from a rescue (WinPE) drive or connect the disk to another computer.",
+                                  "Нельзя перезаписать диск, с которого запущена Windows. Запустите программу с загрузочного носителя (WinPE) или подключите диск к другому компьютеру.");
+            A("err.same", "The source and the target are the same disk.", "Источник и цель — один и тот же диск.");
+            A("err.small", "The target disk ({0}) is smaller than required ({1}).", "Целевой диск ({0}) меньше, чем требуется ({1}).");
+            A("err.imageontarget", "The image file is stored on the target disk.", "Файл образа находится на целевом диске.");
+            A("err.imageonsource", "The image cannot be saved onto the disk being erased.", "Нельзя сохранить образ на стираемый диск.");
+        }
+
+        public static string T(string key)
+        {
+            string[] v;
+            return d.TryGetValue(key, out v) ? v[Ru ? 1 : 0] : key;
+        }
+
+        public static string F(string key, params object[] args)
+        {
+            return string.Format(T(key), args);
+        }
+    }
+}

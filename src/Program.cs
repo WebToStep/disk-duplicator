@@ -1,0 +1,154 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Windows;
+
+namespace DiskDuplicator
+{
+    internal static class Program
+    {
+        public const string Version = "1.0.1";
+        public static bool Demo;
+
+        public static bool IsAdmin()
+        {
+            using (System.Security.Principal.WindowsIdentity id = System.Security.Principal.WindowsIdentity.GetCurrent())
+                return new System.Security.Principal.WindowsPrincipal(id).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+        }
+
+        [STAThread]
+        static int Main(string[] args)
+        {
+            Native.SetErrorMode(1);
+            if (args.Length > 0 && args[0] != "--screenshot") return Cli.Run(args);
+
+            // The window always runs elevated: without administrator rights Windows refuses raw disk access.
+            if (args.Length == 0 && !IsAdmin())
+            {
+                try
+                {
+                    System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location);
+                    psi.UseShellExecute = true;
+                    psi.Verb = "runas";
+                    System.Diagnostics.Process.Start(psi);
+                }
+                catch (Exception)
+                {
+                    MessageBox.Show(L.T("err.admin"), "Disk Duplicator", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+                return 0;
+            }
+
+            Application app = new Application();
+            app.DispatcherUnhandledException += delegate(object s, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e)
+            {
+                MessageBox.Show(e.Exception.Message, "Disk Duplicator", MessageBoxButton.OK, MessageBoxImage.Error);
+                e.Handled = true;
+            };
+            // --screenshot <file.png> [backup|restore|clone|verify|run] [en|ru]
+            if (args.Length > 3) L.Ru = args[3] == "ru";
+            Demo = args.Length > 0;
+            MainUi ui = new MainUi();
+            if (args.Length > 1)
+            {
+                string view = args.Length > 2 ? args[2] : "backup";
+                JobMode m;
+                if (view != "run" && Enum.TryParse(view, true, out m)) ui.SelectMode(m);
+                ui.ScreenshotAndExit(Path.GetFullPath(args[1]), view == "run");
+            }
+            app.Run(ui.Window);
+            return 0;
+        }
+    }
+
+    /// <summary>
+    /// Command line, for scripting and tests:
+    ///   list
+    ///   backup  &lt;disk:N|file&gt; &lt;image.ddup&gt; [--password P] [--no-compress] [--no-vss] [--no-smart]
+    ///   restore &lt;image.ddup&gt; &lt;disk:N|file&gt; [--password P] --yes
+    ///   clone   &lt;disk:N|file&gt; &lt;disk:N|file&gt; [--no-vss] [--no-smart] --yes
+    ///   verify  &lt;image.ddup&gt; [--password P]
+    /// Common: --log &lt;file&gt;, --lang en|ru. Exit code 0 on success.
+    /// </summary>
+    internal static class Cli
+    {
+        public static int Run(string[] args)
+        {
+            List<string> pos = new List<string>();
+            string password = null, logPath = null;
+            bool yes = false, compress = true, vss = true, smart = true;
+            for (int i = 0; i < args.Length; i++)
+            {
+                string a = args[i];
+                if (a == "--password" && i + 1 < args.Length) password = args[++i];
+                else if (a == "--log" && i + 1 < args.Length) logPath = args[++i];
+                else if (a == "--lang" && i + 1 < args.Length) L.Ru = args[++i] == "ru";
+                else if (a == "--yes") yes = true;
+                else if (a == "--no-compress") compress = false;
+                else if (a == "--no-vss") vss = false;
+                else if (a == "--no-smart") smart = false;
+                else pos.Add(a);
+            }
+
+            Native.AttachConsole(-1);
+            StreamWriter logFile = logPath != null ? new StreamWriter(logPath, false, new System.Text.UTF8Encoding(false)) : null;
+            Action<string> log = delegate(string line)
+            {
+                try { Console.WriteLine(line); } catch (Exception) { }
+                if (logFile != null) lock (logFile) { logFile.WriteLine(line); logFile.Flush(); }
+            };
+
+            try
+            {
+                string cmd = pos.Count > 0 ? pos[0].ToLowerInvariant() : "";
+                if (cmd == "list")
+                {
+                    foreach (DiskInfo d in DiskEnumerator.List())
+                    {
+                        log(d.Title + "  |  " + d.Subtitle + (d.IsSystem ? "  |  " + d.Badge : ""));
+                        foreach (VolumeInfo v in d.Volumes)
+                            log("    " + (v.Letters.Length > 0 ? v.Letters : "--") + "  " + v.FileSystem + "  " + Fmt.Size(v.Length) + "  " + v.Label);
+                    }
+                    return 0;
+                }
+
+                JobSpec spec = new JobSpec();
+                spec.Password = password; spec.Compress = compress; spec.Vss = vss; spec.Smart = smart;
+                if (cmd == "backup" && pos.Count == 3) { spec.Mode = JobMode.Backup; spec.Source = pos[1]; spec.Target = pos[2]; }
+                else if (cmd == "restore" && pos.Count == 3) { spec.Mode = JobMode.Restore; spec.Source = pos[1]; spec.Target = pos[2]; }
+                else if (cmd == "clone" && pos.Count == 3) { spec.Mode = JobMode.Clone; spec.Source = pos[1]; spec.Target = pos[2]; }
+                else if (cmd == "verify" && pos.Count == 2) { spec.Mode = JobMode.Verify; spec.Source = pos[1]; }
+                else
+                {
+                    log("Usage: list | backup <disk:N|file> <image.ddup> | restore <image.ddup> <disk:N|file> --yes | clone <src> <dst> --yes | verify <image.ddup>");
+                    log("Options: --password P  --no-compress  --no-vss  --no-smart  --log file  --lang en|ru");
+                    return 2;
+                }
+                if ((spec.Mode == JobMode.Restore || spec.Mode == JobMode.Clone) && Jobs.IsDisk(spec.Target) && !yes)
+                {
+                    log("Refusing to overwrite a disk without --yes.");
+                    return 2;
+                }
+
+                JobContext ctx = new JobContext();
+                ctx.Cancel = CancellationToken.None;
+                ctx.Log = log;
+                DateTime t0 = DateTime.UtcNow;
+                Jobs.Run(spec, ctx);
+                log("OK  " + Fmt.Time(DateTime.UtcNow - t0));
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Exception b = ex is AggregateException ? ((AggregateException)ex).GetBaseException() : ex;
+                log(L.F("log.error", b.Message));
+                return 1;
+            }
+            finally
+            {
+                if (logFile != null) logFile.Dispose();
+            }
+        }
+    }
+}
