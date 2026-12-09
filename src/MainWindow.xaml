@@ -22,6 +22,7 @@
     <SolidColorBrush x:Key="AccentSoft" Color="#2E2521"/>
     <SolidColorBrush x:Key="Danger" Color="#E5604D"/>
     <SolidColorBrush x:Key="Good" Color="#8DBF8B"/>
+    <SolidColorBrush x:Key="Warn" Color="#E2B455"/>
     <FontFamily x:Key="Mono">Cascadia Mono, Cascadia Code, Consolas</FontFamily>
 
     <Style x:Key="Label" TargetType="TextBlock">
@@ -300,6 +301,8 @@
           <RadioButton x:Name="NavRestore" Style="{StaticResource Nav}" GroupName="nav"/>
           <RadioButton x:Name="NavClone" Style="{StaticResource Nav}" GroupName="nav"/>
           <RadioButton x:Name="NavVerify" Style="{StaticResource Nav}" GroupName="nav"/>
+          <Border Height="1" Background="#2A2927" Margin="12,10,12,10"/>
+          <RadioButton x:Name="NavHealth" Style="{StaticResource Nav}" GroupName="nav"/>
         </StackPanel>
       </DockPanel>
     </Border>
@@ -396,6 +399,18 @@
 
           <TextBlock x:Name="TxtError" Foreground="{StaticResource Danger}" TextWrapping="Wrap" Margin="0,0,0,12" Visibility="Collapsed"/>
           <Button x:Name="BtnStart" Style="{StaticResource Primary}" HorizontalAlignment="Left"/>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- Health -->
+      <ScrollViewer x:Name="HealthPanel" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" Visibility="Collapsed">
+        <StackPanel Margin="44,4,44,28" MaxWidth="680">
+          <Grid>
+            <TextBlock x:Name="TxtHealthTitle" FontSize="24" FontWeight="SemiBold"/>
+            <Button x:Name="BtnHealthRefresh" Style="{StaticResource Ghost}" Padding="10,4" FontSize="11.5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+          </Grid>
+          <TextBlock x:Name="TxtHealthSub" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,8,0,20" LineHeight="20"/>
+          <StackPanel x:Name="HealthList"/>
         </StackPanel>
       </ScrollViewer>
 

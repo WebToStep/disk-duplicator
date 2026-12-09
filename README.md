@@ -1,12 +1,12 @@
 # Disk Duplicator
 
-Disk cloning and backup for Windows 10/11, including the system disk — in a single 120 KB executable with nothing to install.
+Disk cloning and backup for Windows 10/11, including the system disk — in a single 150 KB executable with nothing to install.
 
 [Русская версия](README.ru.md)
 
 ## ⬇ [Download DiskDuplicator.exe](https://github.com/WebToStep/disk-duplicator/releases/latest/download/DiskDuplicator.exe)
 
-One file, about 120 KB, Windows 10/11 x64. No installation — download and run. [All versions](https://github.com/WebToStep/disk-duplicator/releases) · [How to start](#download)
+One file, about 150 KB, Windows 10/11 x64. No installation — download and run. [All versions](https://github.com/WebToStep/disk-duplicator/releases) · [How to start](#download)
 
 ![Main window](docs/backup-en.png)
 
@@ -18,6 +18,7 @@ One file, about 120 KB, Windows 10/11 x64. No installation — download and run.
 | **File → Disk** | Restores a disk from a `.ddup` image |
 | **Disk → Disk** | Clones a disk directly, sector by sector, with every partition |
 | **Verify image** | Reads an image end to end and checks every block |
+| **Disk health** | Shows health, temperature, running time, SSD wear and all S.M.A.R.T. attributes of every drive |
 
 - **The system disk is copied while Windows is running.** NTFS volumes are read from a Volume Shadow Copy (VSS) snapshot, so the copy is consistent.
 - **Whole disk, every partition**: partition table (GPT or MBR), EFI system partition, Windows, recovery partition, and anything else, including non-Windows partitions.
@@ -29,6 +30,28 @@ One file, about 120 KB, Windows 10/11 x64. No installation — download and run.
 - English and Russian interface, chosen from the system language; a button switches it.
 
 ![Copy in progress](docs/run-en.png)
+
+## Disk health
+
+![Disk health](docs/health-en.png)
+
+The **Disk health** page reads each drive directly, without any other tool:
+
+- **SATA and ATA drives**: the S.M.A.R.T. attribute table with current, worst, threshold and raw values.
+- **NVMe drives**: the health log — spare space, percentage used, data read and written, unsafe shutdowns, media errors.
+- **USB drives**: many USB adapters hide S.M.A.R.T.; the page then falls back to what Windows itself reports, or shows "no data".
+
+Every drive gets one verdict:
+
+| Verdict | Meaning |
+|---|---|
+| **GOOD** | Nothing worrying found |
+| **CAUTION** | Reallocated, unstable or uncorrectable sectors; SSD life at 10% or less; NVMe media errors or overheating |
+| **BAD** | An attribute has reached its failure threshold, NVMe spare space is below its threshold, or the drive raises a critical warning |
+
+For SSDs the card also shows the life left and the total amount written. A verdict of CAUTION or BAD is a reason to back the drive up now.
+
+The verdict follows common rules of thumb. Raw values of vendor-specific attributes are shown as plain numbers and may need the manufacturer's documentation to interpret.
 
 ## Download
 
@@ -114,12 +137,15 @@ Writing to a disk then requires an explicit confirmation: a dialog naming the di
 
 Automated tests cover the image format and the copy engine (20 checks) and a real-disk run on two virtual disks: clone, image, restore, file-by-file comparison and `chkdsk`. A live 477 GB NVMe system disk was imaged and verified.
 
+The disk health page was checked on one SATA hard disk and one NVMe SSD.
+
 Not yet covered: restoring onto physical hardware and booting from the result, disks with 4K native sectors, MBR system disks. Test a restore before you rely on a backup.
 
 ## Command line
 
 ```
 DiskDuplicator.exe list
+DiskDuplicator.exe health
 DiskDuplicator.exe backup  disk:1 D:\backup.ddup --password "secret" [--no-compress] [--no-vss] [--no-smart]
 DiskDuplicator.exe restore D:\backup.ddup disk:2 --password "secret" --yes
 DiskDuplicator.exe clone   disk:1 disk:2 --yes
@@ -206,6 +232,7 @@ This also builds `build\DiskDuplicator.test.exe`, a variant that starts without 
 | `src/Crypto.cs` | AES-256-GCM through Windows CNG, key derivation |
 | `src/ImageFormat.cs` | Reading and writing `.ddup` |
 | `src/Engine.cs` | Backup, restore, clone, verify |
+| `src/Health.cs` | S.M.A.R.T. and NVMe health reading |
 | `src/Ui.cs`, `src/MainWindow.xaml` | Interface |
 | `src/Strings.cs` | English and Russian texts |
 | `src/Program.cs` | Entry point and command line |

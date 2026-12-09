@@ -39,6 +39,13 @@ namespace DiskDuplicator
         readonly System.Windows.Shapes.Path iconSrc, iconDst;
         readonly TextBlock txtSrcName, txtSrcSub, txtDstName, txtDstSub;
         readonly Button btnDetails;
+        readonly RadioButton navHealth;
+        readonly FrameworkElement healthPanel;
+        readonly StackPanel healthList;
+        readonly TextBlock txtHealthTitle, txtHealthSub;
+        readonly Button btnHealthRefresh;
+        bool healthView;
+        int healthRequest;
         const int MapCells = 192;
         bool flowActive;
         string growingFile;
@@ -108,6 +115,12 @@ namespace DiskDuplicator
             txtSrcName = Get<TextBlock>("TxtSrcName"); txtSrcSub = Get<TextBlock>("TxtSrcSub");
             txtDstName = Get<TextBlock>("TxtDstName"); txtDstSub = Get<TextBlock>("TxtDstSub");
             btnDetails = Get<Button>("BtnDetails");
+            navHealth = Get<RadioButton>("NavHealth"); healthPanel = Get<FrameworkElement>("HealthPanel");
+            healthList = Get<StackPanel>("HealthList");
+            txtHealthTitle = Get<TextBlock>("TxtHealthTitle"); txtHealthSub = Get<TextBlock>("TxtHealthSub");
+            btnHealthRefresh = Get<Button>("BtnHealthRefresh");
+            navHealth.Checked += delegate { healthView = true; setupPanel.Visibility = Visibility.Collapsed; healthPanel.Visibility = Visibility.Visible; LoadHealth(); };
+            btnHealthRefresh.Click += delegate { LoadHealth(); };
             btnDetails.Click += delegate { ShowDetails(logBox.Visibility != Visibility.Visible); };
             flow.SizeChanged += delegate { BuildFlow(); };
             for (int i = 0; i < MapCells; i++)
@@ -127,7 +140,7 @@ namespace DiskDuplicator
             navRestore.Checked += delegate { SetMode(JobMode.Restore); };
             navClone.Checked += delegate { SetMode(JobMode.Clone); };
             navVerify.Checked += delegate { SetMode(JobMode.Verify); };
-            btnLang.Click += delegate { L.Ru = !L.Ru; ApplyTexts(); RefreshDisks(); UpdateImageInfo(); };
+            btnLang.Click += delegate { L.Ru = !L.Ru; ApplyTexts(); RefreshDisks(); UpdateImageInfo(); if (healthView) LoadHealth(); };
             btnRefresh.Click += delegate { RefreshDisks(); };
             btnBrowseSrc.Click += delegate { BrowseSource(); };
             btnBrowseDst.Click += delegate { BrowseTarget(); };
@@ -160,6 +173,9 @@ namespace DiskDuplicator
         void SetMode(JobMode m)
         {
             mode = m;
+            healthView = false;
+            healthPanel.Visibility = Visibility.Collapsed;
+            setupPanel.Visibility = Visibility.Visible;
             txtError.Visibility = Visibility.Collapsed;
             ApplyTexts();
         }
@@ -172,6 +188,9 @@ namespace DiskDuplicator
             navBackup.Content = L.T("nav.backup"); navRestore.Content = L.T("nav.restore");
             navClone.Content = L.T("nav.clone"); navVerify.Content = L.T("nav.verify");
             btnLang.Content = L.Ru ? "English" : "Русский";
+            navHealth.Content = L.T("nav.health");
+            txtHealthTitle.Text = L.T("title.health"); txtHealthSub.Text = L.T("sub.health");
+            btnHealthRefresh.Content = L.T("btn.refresh");
 
             string m = mode.ToString().ToLowerInvariant();
             txtTitle.Text = L.T("title." + m);
@@ -234,6 +253,227 @@ namespace DiskDuplicator
                 list.Add(d);
             }
             return list;
+        }
+
+        public void SelectHealth() { navHealth.IsChecked = true; }
+
+        Brush Res(string key) { return (Brush)Window.FindResource(key); }
+
+        TextBlock Tb(string text, Brush color, double size, bool bold, bool mono)
+        {
+            TextBlock t = new TextBlock();
+            t.Text = text; t.Foreground = color; t.FontSize = size;
+            if (bold) t.FontWeight = FontWeights.SemiBold;
+            if (mono) t.FontFamily = (FontFamily)Window.FindResource("Mono");
+            return t;
+        }
+
+        void LoadHealth()
+        {
+            int request = ++healthRequest;
+            healthList.Children.Clear();
+            healthList.Children.Add(Tb(L.T("health.loading"), Res("Muted"), 13.5, false, false));
+            Task<List<HealthReport>> t = Task.Factory.StartNew<List<HealthReport>>(delegate { return Program.Demo ? DemoHealth() : Health.ReadAll(); });
+            t.ContinueWith(delegate(Task<List<HealthReport>> done)
+            {
+                Window.Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    if (request != healthRequest) return;
+                    RenderHealth(done.Exception == null ? done.Result : new List<HealthReport>());
+                }));
+            });
+        }
+
+        void RenderHealth(List<HealthReport> reports)
+        {
+            healthList.Children.Clear();
+            if (reports.Count == 0) { healthList.Children.Add(Tb(L.T("nodisks"), Res("Muted"), 13.5, false, false)); return; }
+            foreach (HealthReport r in reports) healthList.Children.Add(HealthCard(r));
+        }
+
+        UIElement HealthCard(HealthReport r)
+        {
+            Brush text = Res("Text"), muted = Res("Muted");
+            Brush status = Res(r.Status == 0 ? "Good" : r.Status == 1 ? "Warn" : r.Status == 2 ? "Danger" : "Muted");
+            Border card = new Border();
+            card.Background = Res("Card"); card.BorderBrush = Res("Line"); card.BorderThickness = new Thickness(1);
+            card.CornerRadius = new CornerRadius(12); card.Padding = new Thickness(18, 16, 18, 16); card.Margin = new Thickness(0, 0, 0, 12);
+            StackPanel sp = new StackPanel();
+            card.Child = sp;
+
+            Grid head = new Grid();
+            head.ColumnDefinitions.Add(new ColumnDefinition());
+            ColumnDefinition auto = new ColumnDefinition(); auto.Width = GridLength.Auto; head.ColumnDefinitions.Add(auto);
+            StackPanel left = new StackPanel();
+            TextBlock title = Tb(r.Disk.Title, text, 14.5, true, false);
+            title.TextTrimming = TextTrimming.CharacterEllipsis;
+            left.Children.Add(title);
+            string sub = Fmt.Size(r.Disk.Size);
+            if (r.Disk.Bus.Length > 0) sub += "  ·  " + r.Disk.Bus;
+            if (r.Kind.Length > 0) sub += "  ·  " + r.Kind;
+            if (r.Firmware.Length > 0) sub += "  ·  " + L.T("m.fw") + " " + r.Firmware;
+            string letters = r.Disk.LettersText;
+            if (letters.Length > 0) sub += "  ·  " + letters;
+            TextBlock subText = Tb(sub, muted, 12, false, true);
+            subText.Margin = new Thickness(0, 4, 0, 0);
+            left.Children.Add(subText);
+            head.Children.Add(left);
+            Border badge = new Border();
+            badge.BorderBrush = status; badge.BorderThickness = new Thickness(1); badge.CornerRadius = new CornerRadius(6);
+            badge.Padding = new Thickness(10, 4, 10, 4); badge.VerticalAlignment = VerticalAlignment.Top; badge.Margin = new Thickness(12, 0, 0, 0);
+            badge.Child = Tb(Health.StatusText(r.Status), status, 11.5, true, false);
+            Grid.SetColumn(badge, 1);
+            head.Children.Add(badge);
+            sp.Children.Add(head);
+
+            foreach (string note in r.Notes)
+            {
+                TextBlock n = Tb("•  " + note, status, 12.5, false, false);
+                n.TextWrapping = TextWrapping.Wrap; n.Margin = new Thickness(0, 10, 0, 0);
+                sp.Children.Add(n);
+            }
+
+            bool any = r.Temp >= 0 || r.Hours >= 0 || r.Cycles >= 0 || r.Life >= 0 || r.Written >= 0;
+            if (!any && r.Attrs.Count == 0)
+            {
+                TextBlock none = Tb(L.T("health.nodata"), muted, 12.5, false, false);
+                none.TextWrapping = TextWrapping.Wrap; none.Margin = new Thickness(0, 14, 0, 0);
+                sp.Children.Add(none);
+                return card;
+            }
+
+            UniformGrid metrics = new UniformGrid();
+            metrics.Rows = 1; metrics.Margin = new Thickness(0, 16, 0, 0);
+            bool hot = r.Temp >= (r.Kind == "HDD" ? 50 : 70);
+            AddMetric(metrics, "m.temp", r.Temp >= 0 ? r.Temp + " °C" : "—", hot ? Res("Warn") : text);
+            AddMetric(metrics, "m.hours", Health.HoursText(r.Hours), text);
+            AddMetric(metrics, "m.cycles", r.Cycles >= 0 ? r.Cycles.ToString("N0") : "—", text);
+            if (r.Life >= 0) AddMetric(metrics, "m.life", r.Life + " %", r.Life <= 10 ? Res("Warn") : text);
+            if (r.Written >= 0) AddMetric(metrics, "m.written", Fmt.Size(r.Written), text);
+            sp.Children.Add(metrics);
+
+            if (r.Attrs.Count > 0)
+            {
+                Grid table = AttrTable(r);
+                table.Visibility = Visibility.Collapsed;
+                Button toggle = new Button();
+                toggle.Style = (Style)Window.FindResource("Ghost");
+                toggle.Padding = new Thickness(10, 4, 10, 4); toggle.FontSize = 11.5;
+                toggle.HorizontalAlignment = HorizontalAlignment.Left; toggle.Margin = new Thickness(0, 16, 0, 0);
+                toggle.Content = L.T("health.attrs");
+                toggle.Click += delegate
+                {
+                    bool show = table.Visibility != Visibility.Visible;
+                    table.Visibility = Vis(show);
+                    toggle.Content = L.T(show ? "health.attrs.hide" : "health.attrs");
+                };
+                sp.Children.Add(toggle);
+                sp.Children.Add(table);
+                if (Program.Demo && r.Ata) { table.Visibility = Visibility.Visible; toggle.Content = L.T("health.attrs.hide"); }
+            }
+            return card;
+        }
+
+        void AddMetric(UniformGrid grid, string labelKey, string value, Brush color)
+        {
+            StackPanel m = new StackPanel();
+            m.Children.Add(Tb(L.T(labelKey), Res("Muted"), 11.5, false, false));
+            TextBlock v = Tb(value, color, 18, true, false);
+            v.Margin = new Thickness(0, 4, 0, 0);
+            m.Children.Add(v);
+            grid.Children.Add(m);
+        }
+
+        Grid AttrTable(HealthReport r)
+        {
+            Grid g = new Grid();
+            g.Margin = new Thickness(0, 12, 0, 0);
+            string[] heads = r.Ata
+                ? new string[] { L.T("col.id"), L.T("col.name"), L.T("col.cur"), L.T("col.worst"), L.T("col.thr"), L.T("col.raw") }
+                : new string[] { L.T("col.name"), L.T("col.value") };
+            double[] widths = r.Ata ? new double[] { 34, 0, 62, 62, 62, 116 } : new double[] { 0, 190 };
+            int nameCol = r.Ata ? 1 : 0;
+            for (int c = 0; c < heads.Length; c++)
+            {
+                ColumnDefinition cd = new ColumnDefinition();
+                if (widths[c] > 0) cd.Width = new GridLength(widths[c]);
+                g.ColumnDefinitions.Add(cd);
+            }
+            Brush normal = new SolidColorBrush(Color.FromRgb(0xBE, 0xBB, 0xB2));
+            for (int row = 0; row <= r.Attrs.Count; row++)
+            {
+                RowDefinition rd = new RowDefinition(); rd.Height = GridLength.Auto; g.RowDefinitions.Add(rd);
+                HealthAttr a = row == 0 ? null : r.Attrs[row - 1];
+                Brush color = a == null ? Res("Muted") : a.State == 2 ? Res("Danger") : a.State == 1 ? Res("Warn") : normal;
+                for (int c = 0; c < heads.Length; c++)
+                {
+                    TextBlock cell = Tb(a == null ? heads[c] : a.Cells[c], color, a == null ? 11.5 : 12, false, a != null && c != nameCol);
+                    cell.Margin = new Thickness(0, 3, 0, 3);
+                    cell.TextTrimming = TextTrimming.CharacterEllipsis;
+                    if (c > nameCol) cell.TextAlignment = TextAlignment.Right;
+                    Grid.SetRow(cell, row); Grid.SetColumn(cell, c);
+                    g.Children.Add(cell);
+                }
+            }
+            return g;
+        }
+
+        /// <summary>Sample reports for documentation screenshots.</summary>
+        static List<HealthReport> DemoHealth()
+        {
+            List<DiskInfo> disks = DemoDisks();
+            List<HealthReport> list = new List<HealthReport>();
+
+            HealthReport a = new HealthReport();
+            a.Disk = disks[0]; a.Status = 0; a.Kind = "SSD"; a.Firmware = "4B2QJXD7";
+            a.Temp = 41; a.Hours = 6210; a.Cycles = 1284; a.Life = 96; a.Written = 18400L << 30;
+            a.Attrs.Add(Demo(0, L.T("nvme.spare"), "100 %"));
+            a.Attrs.Add(Demo(0, L.T("nvme.used"), "4 %"));
+            list.Add(a);
+
+            HealthReport b = new HealthReport();
+            b.Disk = disks[1]; b.Status = 1; b.Kind = "HDD"; b.Firmware = "01.01A01"; b.Ata = true;
+            b.Temp = 36; b.Hours = 31544; b.Cycles = 2210;
+            b.Notes.Add(L.F("health.note.realloc", 8));
+            string[][] rows =
+            {
+                new string[] { "01", "1", "200", "200", "51", "0" }, new string[] { "03", "3", "173", "170", "21", "4316" },
+                new string[] { "05", "5", "199", "199", "140", "8" }, new string[] { "09", "9", "57", "57", "0", "31544" },
+                new string[] { "0C", "12", "98", "98", "0", "2210" }, new string[] { "C2", "194", "114", "103", "0", "36 °C" },
+                new string[] { "C5", "197", "200", "200", "0", "0" }, new string[] { "C6", "198", "200", "200", "0", "0" },
+                new string[] { "C7", "199", "200", "200", "0", "0" },
+            };
+            foreach (string[] row in rows)
+            {
+                HealthAttr x = new HealthAttr();
+                int id = int.Parse(row[1]);
+                x.Cells = new string[] { row[0], DemoName(id), row[2], row[3], row[4], row[5] };
+                x.State = id == 5 ? 1 : 0;
+                b.Attrs.Add(x);
+            }
+            list.Add(b);
+            return list;
+        }
+
+        static string DemoName(int id)
+        {
+            string[][] names =
+            {
+                new string[] { "1", "Read Error Rate", "Частота ошибок чтения" }, new string[] { "3", "Spin-Up Time", "Время раскрутки" },
+                new string[] { "5", "Reallocated Sectors Count", "Переназначенные секторы" }, new string[] { "9", "Power-On Hours", "Часы работы" },
+                new string[] { "12", "Power Cycle Count", "Включения" }, new string[] { "194", "Temperature", "Температура" },
+                new string[] { "197", "Current Pending Sector Count", "Нестабильные секторы" }, new string[] { "198", "Uncorrectable Sector Count", "Неисправимые секторы" },
+                new string[] { "199", "UltraDMA CRC Error Count", "Ошибки CRC интерфейса" },
+            };
+            foreach (string[] n in names) if (n[0] == id.ToString()) return n[L.Ru ? 2 : 1];
+            return "";
+        }
+
+        static HealthAttr Demo(int state, string name, string value)
+        {
+            HealthAttr a = new HealthAttr();
+            a.Cells = new string[] { name, value }; a.State = state;
+            return a;
         }
 
         void BrowseSource()
@@ -317,7 +557,7 @@ namespace DiskDuplicator
 
         void SetNavEnabled(bool on)
         {
-            navBackup.IsEnabled = on; navRestore.IsEnabled = on; navClone.IsEnabled = on; navVerify.IsEnabled = on;
+            navBackup.IsEnabled = on; navRestore.IsEnabled = on; navClone.IsEnabled = on; navVerify.IsEnabled = on; navHealth.IsEnabled = on;
             btnLang.IsEnabled = on;
         }
 

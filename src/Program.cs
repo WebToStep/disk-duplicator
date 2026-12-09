@@ -8,7 +8,7 @@ namespace DiskDuplicator
 {
     internal static class Program
     {
-        public const string Version = "1.0.1";
+        public const string Version = "2.0.0";
         public static bool Demo;
 
         public static bool IsAdmin()
@@ -54,7 +54,8 @@ namespace DiskDuplicator
             {
                 string view = args.Length > 2 ? args[2] : "backup";
                 JobMode m;
-                if (view != "run" && Enum.TryParse(view, true, out m)) ui.SelectMode(m);
+                if (view == "health") ui.SelectHealth();
+                else if (view != "run" && Enum.TryParse(view, true, out m)) ui.SelectMode(m);
                 ui.ScreenshotAndExit(Path.GetFullPath(args[1]), view == "run");
             }
             app.Run(ui.Window);
@@ -65,6 +66,7 @@ namespace DiskDuplicator
     /// <summary>
     /// Command line, for scripting and tests:
     ///   list
+    ///   health
     ///   backup  &lt;disk:N|file&gt; &lt;image.ddup&gt; [--password P] [--no-compress] [--no-vss] [--no-smart]
     ///   restore &lt;image.ddup&gt; &lt;disk:N|file&gt; [--password P] --yes
     ///   clone   &lt;disk:N|file&gt; &lt;disk:N|file&gt; [--no-vss] [--no-smart] --yes
@@ -113,6 +115,20 @@ namespace DiskDuplicator
                     return 0;
                 }
 
+                if (cmd == "health")
+                {
+                    foreach (HealthReport r in Health.ReadAll())
+                    {
+                        log(r.Disk.Title + "  |  " + Health.StatusText(r.Status) + "  |  " + r.Kind + "  " + r.Disk.Bus + "  FW " + r.Firmware);
+                        log("    " + L.T("m.temp") + ": " + (r.Temp >= 0 ? r.Temp + " C" : "-") + "   " + L.T("m.hours") + ": " + Health.HoursText(r.Hours) +
+                            "   " + L.T("m.cycles") + ": " + (r.Cycles >= 0 ? r.Cycles.ToString() : "-") +
+                            (r.Life >= 0 ? "   " + L.T("m.life") + ": " + r.Life + "%" : "") + (r.Written >= 0 ? "   " + L.T("m.written") + ": " + Fmt.Size(r.Written) : ""));
+                        foreach (string n in r.Notes) log("    ! " + n);
+                        foreach (HealthAttr a in r.Attrs) log("    " + (a.State > 0 ? "*" : " ") + " " + string.Join("  |  ", a.Cells));
+                    }
+                    return 0;
+                }
+
                 JobSpec spec = new JobSpec();
                 spec.Password = password; spec.Compress = compress; spec.Vss = vss; spec.Smart = smart;
                 if (cmd == "backup" && pos.Count == 3) { spec.Mode = JobMode.Backup; spec.Source = pos[1]; spec.Target = pos[2]; }
@@ -121,7 +137,7 @@ namespace DiskDuplicator
                 else if (cmd == "verify" && pos.Count == 2) { spec.Mode = JobMode.Verify; spec.Source = pos[1]; }
                 else
                 {
-                    log("Usage: list | backup <disk:N|file> <image.ddup> | restore <image.ddup> <disk:N|file> --yes | clone <src> <dst> --yes | verify <image.ddup>");
+                    log("Usage: list | health | backup <disk:N|file> <image.ddup> | restore <image.ddup> <disk:N|file> --yes | clone <src> <dst> --yes | verify <image.ddup>");
                     log("Options: --password P  --no-compress  --no-vss  --no-smart  --log file  --lang en|ru");
                     return 2;
                 }

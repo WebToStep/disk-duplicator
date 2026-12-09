@@ -62,7 +62,10 @@ function Invoke-Csc([string]$out, [string]$manifest) {
     if ($LASTEXITCODE -ne 0) { throw "Compilation failed" }
 }
 
-Invoke-Csc 'dist\DiskDuplicator.exe' 'src\app.manifest'
+# Compile next to the other build files first, so a running copy in dist\ never breaks the build.
+Invoke-Csc 'build\DiskDuplicator.exe' 'src\app.manifest'
+try { Copy-Item build\DiskDuplicator.exe dist\DiskDuplicator.exe -Force }
+catch { Write-Warning 'dist\DiskDuplicator.exe is in use. Close the program and build again; the new build is in build\DiskDuplicator.exe.' }
 if ($Test) {
     (Get-Content src\app.manifest -Raw).Replace('requireAdministrator', 'asInvoker') | Set-Content build\test.manifest -Encoding utf8
     Invoke-Csc 'build\DiskDuplicator.test.exe' 'build\test.manifest'
