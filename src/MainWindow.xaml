@@ -295,6 +295,12 @@
           <TextBlock x:Name="TxtVersion" Foreground="#6E6C66" FontSize="11.5" FontFamily="{StaticResource Mono}" VerticalAlignment="Center" Margin="8,0,0,0"/>
           <Button x:Name="BtnLang" Style="{StaticResource Ghost}" Padding="10,5" FontSize="11.5" HorizontalAlignment="Right" shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
         </Grid>
+        <Border x:Name="UpdateBox" DockPanel.Dock="Bottom" Visibility="Collapsed" Background="{StaticResource AccentSoft}" BorderBrush="{StaticResource Accent}" BorderThickness="1" CornerRadius="10" Padding="12,10,12,12" Margin="0,0,0,12">
+          <StackPanel>
+            <TextBlock x:Name="TxtUpdate" TextWrapping="Wrap" FontSize="12.5"/>
+            <Button x:Name="BtnUpdate" Style="{StaticResource Primary}" Padding="14,6" FontSize="12" HorizontalAlignment="Left" Margin="0,9,0,0"/>
+          </StackPanel>
+        </Border>
         <StackPanel>
           <TextBlock x:Name="LblNav" Style="{StaticResource Label}" Margin="12,0,0,8"/>
           <RadioButton x:Name="NavBackup" Style="{StaticResource Nav}" GroupName="nav" IsChecked="True"/>

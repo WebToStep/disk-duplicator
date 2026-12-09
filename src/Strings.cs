@@ -91,6 +91,17 @@ namespace DiskDuplicator
             A("nvme.media", "Media and data integrity errors", "Ошибки носителя и целостности данных");
             A("nvme.errlog", "Error log entries", "Записей в журнале ошибок");
 
+            A("upd.available", "Version {0} is available", "Доступна версия {0}");
+            A("upd.button", "Update", "Обновить");
+            A("upd.retry", "Try again", "Повторить");
+            A("upd.downloading", "Downloading the update… {0}%", "Загрузка обновления… {0}%");
+            A("upd.restarting", "Restarting…", "Перезапуск…");
+            A("upd.failed", "Update failed: {0}", "Не удалось обновить: {0}");
+            A("upd.uptodate", "This is the latest version ({0}).", "Установлена последняя версия ({0}).");
+            A("upd.installed", "Updated to version {0}.", "Обновлено до версии {0}.");
+            A("upd.err.release", "The release has no verifiable program file.", "В релизе нет файла программы, который можно проверить.");
+            A("upd.err.verify", "The downloaded file failed verification and was discarded.", "Скачанный файл не прошёл проверку и был удалён.");
+
             A("lbl.srcdisk", "Source disk", "Исходный диск");
             A("lbl.dstdisk", "Target disk", "Целевой диск");
             A("lbl.srcfile", "Image file", "Файл образа");

@@ -8,8 +8,12 @@ namespace DiskDuplicator
 {
     internal static class Program
     {
-        public const string Version = "2.0.0";
-        public static bool Demo;
+#if OLDVERSION
+        public const string Version = "1.9.0";      // test builds only: lets the updater be tried against a real release
+#else
+        public const string Version = "2.1.0";
+#endif
+        public static bool Demo, DemoUpdate;
 
         public static bool IsAdmin()
         {
@@ -49,6 +53,8 @@ namespace DiskDuplicator
             // --screenshot <file.png> [backup|restore|clone|verify|run] [en|ru]
             if (args.Length > 3) L.Ru = args[3] == "ru";
             Demo = args.Length > 0;
+            DemoUpdate = args.Length > 4 && args[4] == "update";
+            Updater.CleanupOld();
             MainUi ui = new MainUi();
             if (args.Length > 1)
             {
@@ -67,6 +73,7 @@ namespace DiskDuplicator
     /// Command line, for scripting and tests:
     ///   list
     ///   health
+    ///   update [check]
     ///   backup  &lt;disk:N|file&gt; &lt;image.ddup&gt; [--password P] [--no-compress] [--no-vss] [--no-smart]
     ///   restore &lt;image.ddup&gt; &lt;disk:N|file&gt; [--password P] --yes
     ///   clone   &lt;disk:N|file&gt; &lt;disk:N|file&gt; [--no-vss] [--no-smart] --yes
@@ -115,6 +122,16 @@ namespace DiskDuplicator
                     return 0;
                 }
 
+                if (cmd == "update")
+                {
+                    UpdateInfo u = Updater.Check();
+                    if (u == null) { log(L.F("upd.uptodate", Program.Version)); return 0; }
+                    log(L.F("upd.available", u.Version));
+                    if (pos.Count > 1 && pos[1] == "check") return 0;
+                    Updater.Apply(u, null);
+                    log(L.F("upd.installed", u.Version));
+                    return 0;
+                }
                 if (cmd == "health")
                 {
                     foreach (HealthReport r in Health.ReadAll())
@@ -137,7 +154,7 @@ namespace DiskDuplicator
                 else if (cmd == "verify" && pos.Count == 2) { spec.Mode = JobMode.Verify; spec.Source = pos[1]; }
                 else
                 {
-                    log("Usage: list | health | backup <disk:N|file> <image.ddup> | restore <image.ddup> <disk:N|file> --yes | clone <src> <dst> --yes | verify <image.ddup>");
+                    log("Usage: list | health | update [check] | backup <disk:N|file> <image.ddup> | restore <image.ddup> <disk:N|file> --yes | clone <src> <dst> --yes | verify <image.ddup>");
                     log("Options: --password P  --no-compress  --no-vss  --no-smart  --log file  --lang en|ru");
                     return 2;
                 }

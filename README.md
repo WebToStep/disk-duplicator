@@ -1,12 +1,12 @@
 # Disk Duplicator
 
-Disk cloning and backup for Windows 10/11, including the system disk — in a single 150 KB executable with nothing to install.
+Disk cloning and backup for Windows 10/11, including the system disk — in a single 160 KB executable with nothing to install.
 
 [Русская версия](README.ru.md)
 
 ## ⬇ [Download DiskDuplicator.exe](https://github.com/WebToStep/disk-duplicator/releases/latest/download/DiskDuplicator.exe)
 
-One file, about 150 KB, Windows 10/11 x64. No installation — download and run. [All versions](https://github.com/WebToStep/disk-duplicator/releases) · [How to start](#download)
+One file, about 160 KB, Windows 10/11 x64. No installation — download and run. [All versions](https://github.com/WebToStep/disk-duplicator/releases) · [How to start](#download)
 
 ![Main window](docs/backup-en.png)
 
@@ -27,6 +27,7 @@ One file, about 150 KB, Windows 10/11 x64. No installation — download and run.
 - **Tamper and damage detection**: a changed, reordered or missing block, a truncated file and a wrong password are all detected.
 - **Unreadable sectors do not abort the job**: they are replaced with zeros and reported.
 - **Portable**: one `.exe`, no installer, no runtime to download. It uses .NET Framework 4.8, which ships with Windows 10 and 11.
+- **Updates itself**: tells you when a new version is out and installs it in one click.
 - English and Russian interface, chosen from the system language; a button switches it.
 
 ![Copy in progress](docs/run-en.png)
@@ -73,6 +74,34 @@ Other ways to get it:
 
 - **Older versions**: the [Releases](https://github.com/WebToStep/disk-duplicator/releases) page — open a release and click `DiskDuplicator.exe` under **Assets**.
 - **Source code**: [download as ZIP](https://github.com/WebToStep/disk-duplicator/archive/refs/heads/main.zip), or `git clone https://github.com/WebToStep/disk-duplicator.git`. The green **Code** button on GitHub gives the source only, not the program; to turn it into the `.exe`, see [Building](#building).
+
+## Updates
+
+![Update notice](docs/update-en.png)
+
+At start the program asks GitHub, in the background, for the number of the latest release. If it is newer, a notice appears at the bottom left: **Version X is available** with an **Update** button. Nothing is installed until you press it.
+
+Pressing **Update**:
+
+1. downloads the new `DiskDuplicator.exe` from this project's release page;
+2. checks its size and its SHA-256 against the values published with the release — a file that does not match is deleted and nothing changes;
+3. puts the new file in place of the running one and restarts the program.
+
+The previous version stays next to the program as `DiskDuplicator.exe.old` until the next start, then it is removed. The update is unavailable while a copy job is running.
+
+Good to know:
+
+- The only thing sent is an ordinary HTTPS request to `api.github.com`; no data about your computer or disks is included. Without internet access the check fails silently.
+- The folder with the program must be writable. On a read-only medium the update fails with a message and the program keeps working.
+- To switch the check off:
+
+  ```powershell
+  reg add HKCU\Software\DiskDuplicator /v CheckUpdates /t REG_DWORD /d 0 /f
+  ```
+
+- From the command line: `DiskDuplicator.exe update check` reports whether a newer version exists, `DiskDuplicator.exe update` installs it.
+
+The release files are not code-signed. The update trusts GitHub's HTTPS connection and the checksum GitHub publishes for the release file; it does not protect against a compromise of the project's GitHub account.
 
 ## How to use
 
@@ -137,6 +166,8 @@ Writing to a disk then requires an explicit confirmation: a dialog naming the di
 
 Automated tests cover the image format and the copy engine (20 checks) and a real-disk run on two virtual disks: clone, image, restore, file-by-file comparison and `chkdsk`. A live 477 GB NVMe system disk was imaged and verified.
 
+The self-update was run end to end against a real release: download, verification, replacement, restart of the new file.
+
 The disk health page was checked on one SATA hard disk and one NVMe SSD.
 
 Not yet covered: restoring onto physical hardware and booting from the result, disks with 4K native sectors, MBR system disks. Test a restore before you rely on a backup.
@@ -146,6 +177,7 @@ Not yet covered: restoring onto physical hardware and booting from the result, d
 ```
 DiskDuplicator.exe list
 DiskDuplicator.exe health
+DiskDuplicator.exe update [check]
 DiskDuplicator.exe backup  disk:1 D:\backup.ddup --password "secret" [--no-compress] [--no-vss] [--no-smart]
 DiskDuplicator.exe restore D:\backup.ddup disk:2 --password "secret" --yes
 DiskDuplicator.exe clone   disk:1 disk:2 --yes
@@ -220,6 +252,8 @@ This also builds `build\DiskDuplicator.test.exe`, a variant that starts without 
 
 - **Engine tests**, no administrator rights:
   `build\test-engine.ps1 -Dir <empty folder>`
+- **Update test**, needs internet. It copies a build that calls itself 1.9.0 into the folder and lets it update to the latest release:
+  `build\test-update.ps1 -Dir <empty folder>`
 - **Real-disk test**, from an elevated prompt. It creates two 1 GB VHD files in the folder and touches only those:
   `build\test-disks.ps1 -Dir <empty folder> -Exe dist\DiskDuplicator.exe`
 
@@ -233,6 +267,7 @@ This also builds `build\DiskDuplicator.test.exe`, a variant that starts without 
 | `src/ImageFormat.cs` | Reading and writing `.ddup` |
 | `src/Engine.cs` | Backup, restore, clone, verify |
 | `src/Health.cs` | S.M.A.R.T. and NVMe health reading |
+| `src/Updater.cs` | Update check and self-replacement |
 | `src/Ui.cs`, `src/MainWindow.xaml` | Interface |
 | `src/Strings.cs` | English and Russian texts |
 | `src/Program.cs` | Entry point and command line |

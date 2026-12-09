@@ -51,12 +51,13 @@ foreach ($p in $pngs) { $bw.Write($p) }
 [System.IO.File]::WriteAllBytes("$PSScriptRoot\build\app.ico", $ico.ToArray())
 
 # --- compile ---
-function Invoke-Csc([string]$out, [string]$manifest) {
+function Invoke-Csc([string]$out, [string]$manifest, [string]$define) {
     $a = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/unsafe', '/utf8output', '/codepage:65001', '/warn:3',
         "/out:$out", "/win32manifest:$manifest", '/win32icon:build\app.ico',
         '/resource:src\MainWindow.xaml,MainWindow.xaml', '/resource:build\icon.png,icon.png',
-        '/r:System.dll', '/r:System.Core.dll', '/r:System.Management.dll', '/r:System.Xaml.dll',
+        '/r:System.dll', '/r:System.Core.dll', '/r:System.Management.dll', '/r:System.Xaml.dll', '/r:System.Web.Extensions.dll',
         "/r:$fw\WPF\WindowsBase.dll", "/r:$fw\WPF\PresentationCore.dll", "/r:$fw\WPF\PresentationFramework.dll")
+    if ($define) { $a += "/define:$define" }
     $a += Get-ChildItem src\*.cs | ForEach-Object { $_.FullName }
     & $csc $a
     if ($LASTEXITCODE -ne 0) { throw "Compilation failed" }
@@ -69,5 +70,7 @@ catch { Write-Warning 'dist\DiskDuplicator.exe is in use. Close the program and 
 if ($Test) {
     (Get-Content src\app.manifest -Raw).Replace('requireAdministrator', 'asInvoker') | Set-Content build\test.manifest -Encoding utf8
     Invoke-Csc 'build\DiskDuplicator.test.exe' 'build\test.manifest'
+    # Reports itself as version 1.9.0, so build\test-update.ps1 can try the updater against a real release.
+    Invoke-Csc 'build\DiskDuplicator.old.exe' 'build\test.manifest' 'OLDVERSION'
 }
 Get-Item dist\DiskDuplicator.exe | ForEach-Object { "{0}  {1:N0} bytes" -f $_.FullName, $_.Length }

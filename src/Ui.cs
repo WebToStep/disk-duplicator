@@ -44,6 +44,11 @@ namespace DiskDuplicator
         readonly StackPanel healthList;
         readonly TextBlock txtHealthTitle, txtHealthSub;
         readonly Button btnHealthRefresh;
+        readonly Border updateBox;
+        readonly TextBlock txtUpdate;
+        readonly Button btnUpdate;
+        UpdateInfo update;
+        bool updating;
         bool healthView;
         int healthRequest;
         const int MapCells = 192;
@@ -157,9 +162,77 @@ namespace DiskDuplicator
             timer.Interval = TimeSpan.FromMilliseconds(200);
             timer.Tick += delegate { OnTick(); };
 
+            updateBox = Get<Border>("UpdateBox"); txtUpdate = Get<TextBlock>("TxtUpdate"); btnUpdate = Get<Button>("BtnUpdate");
+            btnUpdate.Click += delegate { InstallUpdate(); };
             txtVersion.Text = "v" + Program.Version;
             ApplyTexts();
             RefreshDisks();
+            if (Program.DemoUpdate) { update = new UpdateInfo(); update.Version = new Version(2, 2, 0); ShowUpdate(); }
+            else if (!Program.Demo && Updater.Enabled) CheckForUpdate();
+        }
+
+        /// <summary>Asks GitHub for the latest release in the background; a newer one shows a notice in the sidebar.</summary>
+        void CheckForUpdate()
+        {
+            Task<UpdateInfo> t = Task.Factory.StartNew<UpdateInfo>(delegate { return Updater.Check(); });
+            t.ContinueWith(delegate(Task<UpdateInfo> done)
+            {
+                if (done.Exception != null || done.Result == null) return;     // offline or up to date: stay quiet
+                Window.Dispatcher.BeginInvoke(new Action(delegate { update = done.Result; ShowUpdate(); }));
+            });
+        }
+
+        void ShowUpdate()
+        {
+            if (update == null) return;
+            if (!updating)
+            {
+                txtUpdate.Text = L.F("upd.available", update.Version);
+                btnUpdate.Content = L.T("upd.button");
+                btnUpdate.Visibility = Visibility.Visible;
+            }
+            updateBox.Visibility = Visibility.Visible;
+        }
+
+        void InstallUpdate()
+        {
+            if (update == null || updating || running) return;
+            updating = true;
+            SetNavEnabled(false);
+            btnStart.IsEnabled = false;
+            btnUpdate.Visibility = Visibility.Collapsed;
+            txtUpdate.Text = L.F("upd.downloading", 0);
+            UpdateInfo u = update;
+            int shown = -1;
+            Task t = Task.Factory.StartNew(delegate
+            {
+                Updater.Apply(u, delegate(long got, long total)
+                {
+                    int pct = (int)(got * 100 / Math.Max(1, total));
+                    if (pct == shown) return;
+                    shown = pct;
+                    Window.Dispatcher.BeginInvoke(new Action(delegate { if (updating) txtUpdate.Text = L.F("upd.downloading", pct); }));
+                });
+            });
+            t.ContinueWith(delegate(Task done)
+            {
+                Window.Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    if (done.Exception != null)
+                    {
+                        updating = false;
+                        SetNavEnabled(true);
+                        btnStart.IsEnabled = true;
+                        txtUpdate.Text = L.F("upd.failed", done.Exception.GetBaseException().Message);
+                        btnUpdate.Content = L.T("upd.retry");
+                        btnUpdate.Visibility = Visibility.Visible;
+                        return;
+                    }
+                    txtUpdate.Text = L.T("upd.restarting");
+                    try { Updater.StartNew(); } catch (Exception) { }
+                    Application.Current.Shutdown();
+                }));
+            });
         }
 
         public void SelectMode(JobMode m)
@@ -217,6 +290,7 @@ namespace DiskDuplicator
             txtNoSrc.Text = L.T("nodisks"); txtNoDst.Text = L.T("nodisks");
             btnConfirmCancel.Content = L.T("btn.cancel"); btnConfirmOk.Content = L.T("confirm.ok");
             chkConfirm.Content = L.T("confirm.check");
+            ShowUpdate();
         }
 
         void RefreshDisks()
@@ -567,6 +641,7 @@ namespace DiskDuplicator
             runPanel.Visibility = Visibility.Visible;
             SetNavEnabled(false);
             txtRunTitle.Text = L.T("run." + spec.Mode.ToString().ToLowerInvariant());
+            btnUpdate.IsEnabled = false;
             txtRunStatus.Text = L.T("run.preparing");
             txtRunStatus.Foreground = (Brush)Window.FindResource("Muted");
             progress.Foreground = (Brush)Window.FindResource("Accent");
@@ -810,6 +885,7 @@ namespace DiskDuplicator
             runPanel.Visibility = Visibility.Collapsed;
             setupPanel.Visibility = Visibility.Visible;
             SetNavEnabled(true);
+            btnUpdate.IsEnabled = true;
             pwd1.Clear(); pwd2.Clear();
             RefreshDisks();
         }
