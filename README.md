@@ -4,6 +4,10 @@ Disk cloning and backup for Windows 10/11, including the system disk — in a si
 
 [Русская версия](README.ru.md)
 
+## ⬇ [Download DiskDuplicator.exe](https://github.com/WebToStep/disk-duplicator/releases/latest/download/DiskDuplicator.exe)
+
+One file, about 120 KB, Windows 10/11 x64. No installation — download and run. [All versions](https://github.com/WebToStep/disk-duplicator/releases) · [How to start](#download)
+
 ![Main window](docs/backup-en.png)
 
 ## Features
@@ -28,9 +32,24 @@ Disk cloning and backup for Windows 10/11, including the system disk — in a si
 
 ## Download
 
-Get `DiskDuplicator.exe` from the [Releases](../../releases/latest) page and run it. Windows asks for administrator rights, which are required for direct disk access.
+**Direct link to the program: [DiskDuplicator.exe](https://github.com/WebToStep/disk-duplicator/releases/latest/download/DiskDuplicator.exe)** — always the latest version.
 
-The file is not code-signed, so SmartScreen may warn about an unknown publisher. You can also [build it yourself](#building) in a few seconds.
+1. Click the link above. The browser saves `DiskDuplicator.exe` to your Downloads folder.
+2. Double-click the file. There is nothing to install or unpack.
+3. Windows asks for administrator rights — answer **Yes**. They are required for direct disk access.
+
+If Windows shows "Windows protected your PC" (SmartScreen), click **More info**, then **Run anyway**. The warning appears because the file is not code-signed. If the browser says the file "is not commonly downloaded", choose **Keep**.
+
+To check the download, compare its SHA-256 with the one on the [release page](https://github.com/WebToStep/disk-duplicator/releases/latest):
+
+```powershell
+Get-FileHash DiskDuplicator.exe
+```
+
+Other ways to get it:
+
+- **Older versions**: the [Releases](https://github.com/WebToStep/disk-duplicator/releases) page — open a release and click `DiskDuplicator.exe` under **Assets**.
+- **Source code**: [download as ZIP](https://github.com/WebToStep/disk-duplicator/archive/refs/heads/main.zip), or `git clone https://github.com/WebToStep/disk-duplicator.git`. The green **Code** button on GitHub gives the source only, not the program; to turn it into the `.exe`, see [Building](#building).
 
 ## How to use
 

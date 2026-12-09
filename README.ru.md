@@ -4,6 +4,10 @@
 
 [English version](README.md)
 
+## ⬇ [Скачать DiskDuplicator.exe](https://github.com/WebToStep/disk-duplicator/releases/latest/download/DiskDuplicator.exe)
+
+Один файл, около 120 КБ, Windows 10/11 x64. Без установки — скачайте и запустите. [Все версии](https://github.com/WebToStep/disk-duplicator/releases) · [Как запустить](#загрузка)
+
 ![Главное окно](docs/backup-ru.png)
 
 ## Возможности
@@ -28,9 +32,24 @@
 
 ## Загрузка
 
-Скачайте `DiskDuplicator.exe` со страницы [Releases](../../releases/latest) и запустите. Windows запросит права администратора — они нужны для прямого доступа к дискам.
+**Прямая ссылка на программу: [DiskDuplicator.exe](https://github.com/WebToStep/disk-duplicator/releases/latest/download/DiskDuplicator.exe)** — всегда последняя версия.
 
-Файл не подписан цифровой подписью, поэтому SmartScreen может предупредить о неизвестном издателе. Программу также можно [собрать самостоятельно](#сборка) за несколько секунд.
+1. Нажмите на ссылку выше. Браузер сохранит `DiskDuplicator.exe` в папку «Загрузки».
+2. Запустите файл двойным щелчком. Устанавливать и распаковывать ничего не нужно.
+3. Windows запросит права администратора — ответьте **Да**. Они нужны для прямого доступа к дискам.
+
+Если Windows покажет окно «Система Windows защитила ваш компьютер» (SmartScreen), нажмите **Подробнее**, затем **Выполнить в любом случае**. Предупреждение появляется потому, что файл не подписан цифровой подписью. Если браузер сообщает, что файл «редко скачивают», выберите **Сохранить**.
+
+Чтобы проверить скачанный файл, сравните его SHA-256 с указанным на [странице релиза](https://github.com/WebToStep/disk-duplicator/releases/latest):
+
+```powershell
+Get-FileHash DiskDuplicator.exe
+```
+
+Другие способы:
+
+- **Старые версии**: страница [Releases](https://github.com/WebToStep/disk-duplicator/releases) — откройте релиз и нажмите `DiskDuplicator.exe` в разделе **Assets**.
+- **Исходный код**: [скачать ZIP-архивом](https://github.com/WebToStep/disk-duplicator/archive/refs/heads/main.zip) или `git clone https://github.com/WebToStep/disk-duplicator.git`. Зелёная кнопка **Code** на GitHub отдаёт только исходники, а не программу; как получить из них `.exe`, описано в разделе [Сборка](#сборка).
 
 ## Как пользоваться
 
