@@ -510,7 +510,7 @@ namespace DiskDuplicator
         public int TableLength;                     // bytes at the start of the disk that hold the partition table
         public long GrowOffset = -1, GrowLength;    // partition to extend, in bytes
         public List<long[]> Moves = new List<long[]>();     // { start, end, delta } in bytes of the source layout
-        public long DropFrom = -1;                  // source bytes from here on (the old backup GPT) are not written
+        public long DropFrom = -1;                  // source bytes from here on are not written, except those inside a move
         public bool NothingToGrow;
 
         static readonly byte[] BasicData = new Guid("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7").ToByteArray();
@@ -602,7 +602,10 @@ namespace DiskDuplicator
                     Put(ent, target.Index * size + 40, target.Last + delta);
                     plan.GrowOffset = target.First * S;
                     plan.GrowLength = (target.Last + delta - target.First + 1) * S;
-                    plan.DropFrom = (oldLastUsable + 1) * S;
+                    // Everything after the old end of the grown partition is either a moved partition or unallocated space
+                    // (gaps, the old backup GPT). Written unshifted, the unallocated bytes would land in the new space or,
+                    // when the shift is small, on top of a moved partition; so only the moves are written there.
+                    plan.DropFrom = (target.Last + 1) * S;
                 }
                 else plan.NothingToGrow = true;
             }
@@ -829,6 +832,8 @@ namespace DiskDuplicator
                         if (offset >= plan.DropFrom) drop = true;
                         else if (stop > plan.DropFrom) stop = plan.DropFrom;
                     }
+                    // Each step ends at the drop point and at every boundary of a move, so a step lies wholly inside one move
+                    // or outside all of them, whatever the order of the moves; a move overrides the drop.
                     foreach (long[] m in plan.Moves)
                     {
                         if (offset >= m[0] && offset < m[1]) { delta = m[2]; drop = false; if (stop > m[1]) stop = m[1]; break; }

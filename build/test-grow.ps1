@@ -44,8 +44,10 @@ function Fill($root) {
     1..150 | ForEach-Object { Set-Content "$root\docs\file$_.txt" ("line $_ " * (40 * $_)) }
 }
 # Mounts the target alone and checks its layout. $grown: the data partition must fill the disk; otherwise keep its size.
-function Inspect($name, $want, $src, $grown) {
-    $n = Attach $b 3072
+# $mb: target size; $minData: a grown data partition (and a moved recovery partition) starts beyond / is larger than this;
+# $bigMB: size of the file that proves the new space is usable; $tailShift: exact expected move of the recovery partition.
+function Inspect($name, $want, $src, $grown, $mb = 3072, $minData = 2800MB, $bigMB = 1200, $tailShift = $null) {
+    $n = Attach $b $mb
     Update-Disk -Number $n -ErrorAction SilentlyContinue
     $d = Get-Disk -Number $n
     if ($d.IsOffline) { Set-Disk -Number $n -IsOffline $false }
@@ -59,7 +61,7 @@ function Inspect($name, $want, $src, $grown) {
     if ($src.Guid) { Check "$name disk identifier kept" ($d.Guid -eq $src.Guid) }
     else { Check "$name disk signature kept" ($d.Signature -eq $src.Signature) }
     if ($grown) {
-        Check "$name data partition takes the disk" ($data.Size -gt 2800MB -and $d.LargestFreeExtent -lt 8MB)
+        Check "$name data partition takes the disk" ($data.Size -gt $minData -and $d.LargestFreeExtent -lt 8MB)
     } else {
         Check "$name data partition keeps its size" ($data.Size -eq $src.DataSize)
         Check "$name the rest is unallocated" ($d.LargestFreeExtent -gt 2000MB)
@@ -73,14 +75,18 @@ function Inspect($name, $want, $src, $grown) {
     Check "$name chkdsk clean (exit $LASTEXITCODE)" ($LASTEXITCODE -eq 0)
     if ($grown) {
         # the new space is really usable
-        $big = New-Object byte[] (1200MB)
+        $big = New-Object byte[] ($bigMB * 1MB)
         [IO.File]::WriteAllBytes("$($data.DriveLetter):\big.bin", $big); $big = $null
-        Check "$name new space is writable" ((Get-Item "$($data.DriveLetter):\big.bin").Length -eq 1200MB)
+        Check "$name new space is writable" ((Get-Item "$($data.DriveLetter):\big.bin").Length -eq $bigMB * 1MB)
     }
     if ($src.TailHash) {
         $tail = $parts | Where-Object { $_.GptType -eq $Recovery }
         Check "$name recovery partition follows the data partition" ($null -ne $tail -and $tail.Offset -ge $data.Offset + $data.Size -and $tail.Size -eq $src.TailSize)
-        if ($grown) { Check "$name recovery partition moved to the end" ($tail.Offset -gt 2800MB) }
+        if ($grown) { Check "$name recovery partition moved to the end" ($null -ne $tail -and $tail.Offset -gt $minData) }
+        if ($null -ne $tailShift) {
+            Check "$name recovery partition moved by $tailShift bytes" ($null -ne $tail -and $tail.Offset -eq $src.TailOffset + $tailShift)
+            Check "$name recovery partition directly after the data partition" ($null -ne $tail -and $tail.Offset -eq $data.Offset + $data.Size)
+        }
         else { Check "$name recovery partition not moved" ($tail.Offset -eq $src.TailOffset) }
         # A recovery partition gets no drive letter, so it is turned into a plain one to read its file. The VHD is thrown away afterwards.
         $h = ''
@@ -144,6 +150,27 @@ try {
     Detach $b
     Inspect 'gpt restore:' $want $src $true
     Remove-Item $img -Force
+
+    # Slightly larger target (1064 MB). The plan shifts the recovery partition by about 130-150 MB, so its new place
+    # [about 963 MB, 1063 MB) overlaps the unallocated tail of the source after it (up to the backup GPT near 1024 MB).
+    # Those tail bytes (zeros, read as data) come later in the copy; written unshifted they would overwrite the start of
+    # the moved recovery partition: its boot sector and MFT. They must be dropped.
+    $ns = Attach $a 1024
+    $S = (Get-Disk -Number $ns).LogicalSectorSize
+    $T = [long](1064MB / $S)
+    $newLastUsable = $T - 2 - [long](128 * 128 / $S)
+    $maxLast = [long](($src.TailOffset + $src.TailSize) / $S) - 1
+    $align = [long](1MB / $S)
+    $shift = [long]([math]::Floor(($newLastUsable - $maxLast) / $align) * $align * $S)
+    Log "      expected shift of the recovery partition: $shift bytes"
+    Check 'slight: shift is positive and the new place overlaps the old disk' ($shift -gt 0 -and $src.TailOffset + $shift -lt 1024MB - 1MB)
+    New-Vhd $b 1064; $nd = Attach $b 1064
+    Check 'gpt clone to a slightly larger disk' ((Run @('clone', "disk:$ns", "disk:$nd", '--yes', '--verify-write', '--lang', 'en', '--log', "`"$Dir\g6.log`"")) -eq 0)
+    Get-Content "$Dir\g6.log" -Encoding utf8 | ForEach-Object { Log "      $_" }
+    Check 'slight: growth reported' (Select-String -Path "$Dir\g6.log" -Pattern 'takes the whole disk' -Quiet)
+    Check 'slight: write verified' (Select-String -Path "$Dir\g6.log" -Pattern 'Write verified:' -SimpleMatch -Quiet)
+    Detach $b; Detach $a
+    Inspect 'gpt slight:' $want $src $true 1064 900MB 840 $shift
 
     # same size target: nothing may change
     $ns = Attach $a 1024
