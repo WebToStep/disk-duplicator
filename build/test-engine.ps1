@@ -73,6 +73,37 @@ try {
     Check 'no verification without --verify-write' ((Run @('restore',"`"$Dir\b.ddup`"","`"$Dir\x.out`"")) -eq 0)
 } finally { Remove-Item Env:\DDUP_TEST_CORRUPT -ErrorAction SilentlyContinue }
 Check 'health score self-test' (((Run @('health-selftest','--log',"`"$Dir\hs.log`"")) -eq 0) -and (LogHas "$Dir\hs.log" 'selftest OK'))
+# error reports: built, scrubbed and stored by the program; the files are then checked here, independently of the program's own checks
+$rep = "$Dir\reports"
+try {
+    $env:DD_REPORTS_DIR = $rep
+    Check 'report self-test' (((Run @('report-selftest','--log',"`"$Dir\rs.log`"")) -eq 0) -and (LogHas "$Dir\rs.log" 'report selftest OK'))
+} finally { Remove-Item Env:\DD_REPORTS_DIR -ErrorAction SilentlyContinue }
+Add-Type -AssemblyName System.Web.Extensions
+$jsr = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+$rf = @(Get-ChildItem $rep -Filter '*.json' -ErrorAction SilentlyContinue)
+Check 'reports: count capped at 20' ($rf.Count -eq 20)
+$okJson = $true; $leak = @(); $docs = @()
+$secrets = @('Planted', 'Secret Stuff', 'PLANTEDLABEL', 'SN-PLANTED-12345', 'TARGETSERIAL99', 'fileserver')
+# Cyrillic file name with spaces ("Foto Mashi.ddup" in the folder "Moi obrazy"), built from code points so this script stays ASCII
+foreach ($w in @(@(0x424,0x43E,0x442,0x43E), @(0x41C,0x430,0x448,0x438), @(0x41C,0x43E,0x438), @(0x43E,0x431,0x440,0x430,0x437,0x44B))) { $secrets += (-join ([char[]]$w)) }
+foreach ($f in $rf) {
+    $t = [IO.File]::ReadAllText($f.FullName)
+    try { $d = $jsr.DeserializeObject($t); if ($d['schema'] -ne 1) { $okJson = $false }; $docs += ,$d } catch { $okJson = $false }
+    foreach ($s in $secrets) { if ($t.IndexOf($s, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $leak += $s } }
+    foreach ($s in @($env:USERNAME, $env:COMPUTERNAME)) {
+        if ($s -and $s.Length -ge 2 -and $t -match ('(?i)(?<![\p{L}\p{N}])' + [regex]::Escape($s) + '(?![\p{L}\p{N}])')) { $leak += $s }
+    }
+}
+Check 'reports: valid JSON, schema 1' ($okJson -and $docs.Count -eq 20)
+Check 'reports: path, label, user, computer name and serial removed' ($leak.Count -eq 0)
+function Fp($pred) { @($docs | Where-Object { $_['kind'] -eq 'job' -and (& $pred $_) } | ForEach-Object { $_['fingerprint'] } | Select-Object -Unique) }
+$fpA = @(Fp { param($d) $d['error']['message'] -like '*offset 111*' })
+$fpB = @(Fp { param($d) $d['error']['message'] -like '*offset 99999*' })
+$fpC = @(Fp { param($d) $d['error']['key'] -eq 'err.password' })
+Check 'reports: same error, other offsets and paths: same fingerprint' ($fpA.Count -eq 1 -and $fpB.Count -eq 1 -and $fpA[0] -eq $fpB[0] -and $fpA[0] -match '^[0-9a-f]{64}$')
+Check 'reports: different error: different fingerprint' ($fpC.Count -eq 1 -and $fpC[0] -ne $fpA[0])
+Check 'reports: wrong password is expected' (@($docs | Where-Object { $_['error']['key'] -eq 'err.password' -and $_['expected'] -eq $true }).Count -gt 0)
 Check 'disk target without --yes refused' ((Run @('restore',"`"$Dir\b.ddup`"",'disk:0')) -eq 2)
 Check 'failed backup leaves no file' ((Run @('backup',"`"$Dir\missing.img`"","`"$Dir\e.ddup`"")) -eq 1 -and -not (Test-Path "$Dir\e.ddup"))
 "--- log of first backup ---"; Get-Content "$Dir\a.log"

@@ -196,6 +196,7 @@ namespace DiskDuplicator
                 }
 
                 if (cmd == "health-selftest") return HealthSelfTest(log);
+                if (cmd == "report-selftest") return ErrorReport.SelfTest(log);
 
                 JobSpec spec = new JobSpec();
                 spec.Password = password; spec.Compress = compress; spec.Vss = vss; spec.Smart = smart; spec.Grow = growDisk; spec.VerifyWrite = verifyWrite;
