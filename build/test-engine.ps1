@@ -104,6 +104,95 @@ $fpC = @(Fp { param($d) $d['error']['key'] -eq 'err.password' })
 Check 'reports: same error, other offsets and paths: same fingerprint' ($fpA.Count -eq 1 -and $fpB.Count -eq 1 -and $fpA[0] -eq $fpB[0] -and $fpA[0] -match '^[0-9a-f]{64}$')
 Check 'reports: different error: different fingerprint' ($fpC.Count -eq 1 -and $fpC[0] -ne $fpA[0])
 Check 'reports: wrong password is expected' (@($docs | Where-Object { $_['error']['key'] -eq 'err.password' -and $_['expected'] -eq $true }).Count -gt 0)
+# sending: a local receiver (TcpListener on 127.0.0.1, in a background runspace) stands in for the server; nothing leaves this computer
+$rx = "$Dir\rx"; $rep2 = "$Dir\rep2"
+New-Item -ItemType Directory -Force $rx, $rep2 | Out-Null
+$tcp = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0)
+$tcp.Start()
+$port = $tcp.LocalEndpoint.Port
+$rxScript = {
+    param($lst, $out)
+    $n = 0
+    while ($true) {
+        try { $c = $lst.AcceptTcpClient() } catch { break }
+        try {
+            $ns = $c.GetStream(); $ms = New-Object IO.MemoryStream; $buf = New-Object byte[] 4096
+            $hdrEnd = -1; $need = -1
+            while ($true) {
+                $r = $ns.Read($buf, 0, $buf.Length); if ($r -le 0) { break }
+                $ms.Write($buf, 0, $r)
+                $all = $ms.ToArray(); $txt = [Text.Encoding]::ASCII.GetString($all)
+                if ($hdrEnd -lt 0) {
+                    $hdrEnd = $txt.IndexOf("`r`n`r`n")
+                    if ($hdrEnd -ge 0) { $m = [regex]::Match($txt.Substring(0, $hdrEnd), '(?im)^Content-Length:\s*(\d+)'); $need = $hdrEnd + 4 + [int]$m.Groups[1].Value }
+                }
+                if ($hdrEnd -ge 0 -and $all.Length -ge $need) { break }
+            }
+            $all = $ms.ToArray(); $n++
+            [IO.File]::WriteAllBytes("$out\$n.hdr", $all[0..($hdrEnd - 1)])
+            [IO.File]::WriteAllBytes("$out\$n.body", $all[($hdrEnd + 4)..($all.Length - 1)])
+            $b = [Text.Encoding]::ASCII.GetBytes('{"id":"R-TEST1"}')
+            $h = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Type: application/json`r`nContent-Length: $($b.Length)`r`nConnection: close`r`n`r`n")
+            $ns.Write($h, 0, $h.Length); $ns.Write($b, 0, $b.Length); $ns.Flush()
+        } catch { }
+        try { $c.Close() } catch { }
+    }
+}
+$rs = [runspacefactory]::CreateRunspace(); $rs.Open()
+$ps = [powershell]::Create(); $ps.Runspace = $rs
+[void]$ps.AddScript($rxScript).AddArgument($tcp).AddArgument($rx)
+$async = $ps.BeginInvoke()
+function RxCount { @(Get-ChildItem $rx -Filter '*.body' -ErrorAction SilentlyContinue).Count }
+function CountJson($d) { @(Get-ChildItem $d -Filter '*.json' -ErrorAction SilentlyContinue).Count }
+try {
+    $env:DD_REPORTS_DIR = $rep2
+    $env:DD_REPORT_URL = "http://127.0.0.1:$port/v1/report"
+    Check 'report url: local http allowed with DD_REPORT_URL' (((Run @('report-url','--log',"`"$Dir\u1.log`"")) -eq 0) -and (LogHas "$Dir\u1.log" 'report url: ok'))
+    $env:DD_REPORT_URL = 'http://example.com/v1/report'
+    Check 'report url: other plain http refused' (((Run @('report-url','--log',"`"$Dir\u2.log`"")) -eq 0) -and (LogHas "$Dir\u2.log" 'report url: none'))
+    $env:DD_REPORT_URL = "http://127.0.0.1:$port/v1/report"
+
+    # failed job with --send-report: one POST, correct header and body, id shown
+    $e1 = Run @('backup',"`"$Dir\missing.img`"","`"$Dir\e1.ddup`"",'--send-report','--lang','en','--log',"`"$Dir\s1.log`"")
+    Check 'send: failed job still exits 1' ($e1 -eq 1)
+    Check 'send: exactly one request received' ((RxCount) -eq 1)
+    $hdr = if (Test-Path "$rx\1.hdr") { [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$rx\1.hdr")) } else { '' }
+    Check 'send: POST /v1/report' ($hdr -match '^POST /v1/report HTTP/1\.[01]')
+    Check 'send: X-DD-App header' ($hdr -match '(?im)^X-DD-App:\s*dd-public-app-key-1\s*$')
+    Check 'send: JSON content type and user agent' (($hdr -match '(?im)^Content-Type:\s*application/json') -and ($hdr -match '(?im)^User-Agent:\s*DiskDuplicator/\d'))
+    $bd = $null
+    try { $bd = $jsr.DeserializeObject([Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes("$rx\1.body"))) } catch { }
+    Check 'send: body is a schema 1 job report' ($bd -ne $null -and $bd['schema'] -eq 1 -and $bd['kind'] -eq 'job' -and $bd['mode'] -eq 'backup')
+    Check 'send: path not in the body' (-not ([Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes("$rx\1.body"))).Contains('missing.img'))
+    Check 'send: id shown in the log' (LogHas "$Dir\s1.log" 'R-TEST1')
+    Check 'send: nothing left in the outbox' ((CountJson "$rep2\outbox") -eq 0)
+    Check 'send: local copy written' ((CountJson $rep2) -eq 1)
+
+    # the same job without --send-report: nothing is sent, a local copy is written
+    $e2 = Run @('backup',"`"$Dir\missing.img`"","`"$Dir\e2.ddup`"",'--lang','en','--log',"`"$Dir\s2.log`"")
+    Check 'no flag: still exits 1' ($e2 -eq 1)
+    Check 'no flag: nothing received' ((RxCount) -eq 1)
+    Check 'no flag: local copy written' ((CountJson $rep2) -eq 2)
+    Check 'no flag: not queued' ((CountJson "$rep2\outbox") -eq 0)
+} finally {
+    $tcp.Stop()
+    try { [void]$ps.EndInvoke($async) } catch { }
+    $ps.Dispose(); $rs.Close()
+}
+try {
+    # the receiver is stopped: the report the user agreed to send goes to the outbox
+    $e3 = Run @('backup',"`"$Dir\missing.img`"","`"$Dir\e3.ddup`"",'--send-report','--lang','en','--log',"`"$Dir\s3.log`"")
+    Check 'offline: exits 1' ($e3 -eq 1)
+    Check 'offline: report queued in the outbox' ((CountJson "$rep2\outbox") -eq 1)
+    Check 'offline: queued line in the log' (LogHas "$Dir\s3.log" 'will be sent at the next start')
+    Check 'offline: local copy written' ((CountJson $rep2) -eq 3)
+
+    # the placeholder address (CHANGE-ME) and no DD_REPORT_URL: no request is made at all, the report is queued
+    Remove-Item Env:\DD_REPORT_URL -ErrorAction SilentlyContinue
+    Check 'placeholder address: no request possible' (((Run @('report-url','--log',"`"$Dir\u3.log`"")) -eq 0) -and (LogHas "$Dir\u3.log" 'report url: none'))
+    $e4 = Run @('backup',"`"$Dir\missing.img`"","`"$Dir\e4.ddup`"",'--send-report','--lang','en','--log',"`"$Dir\s4.log`"")
+    Check 'placeholder address: queued' (($e4 -eq 1) -and (LogHas "$Dir\s4.log" 'will be sent at the next start') -and ((CountJson "$rep2\outbox") -eq 2))
+} finally { Remove-Item Env:\DD_REPORTS_DIR -ErrorAction SilentlyContinue; Remove-Item Env:\DD_REPORT_URL -ErrorAction SilentlyContinue }
 Check 'disk target without --yes refused' ((Run @('restore',"`"$Dir\b.ddup`"",'disk:0')) -eq 2)
 Check 'failed backup leaves no file' ((Run @('backup',"`"$Dir\missing.img`"","`"$Dir\e.ddup`"")) -eq 1 -and -not (Test-Path "$Dir\e.ddup"))
 "--- log of first backup ---"; Get-Content "$Dir\a.log"

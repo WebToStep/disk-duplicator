@@ -541,7 +541,24 @@
           <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <TextBlock x:Name="TxtRunTitle" FontSize="24" FontWeight="SemiBold"/>
-        <TextBlock x:Name="TxtRunStatus" Grid.Row="1" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,8,0,26"/>
+        <StackPanel Grid.Row="1" Margin="0,8,0,26">
+          <TextBlock x:Name="TxtRunStatus" TextWrapping="Wrap" Foreground="{StaticResource Muted}"/>
+          <!-- Error report: the question, then the result line. Hidden unless a job failed. -->
+          <StackPanel x:Name="ReportRow" Visibility="Collapsed" Margin="0,12,0,0">
+            <TextBlock x:Name="TxtReportAsk" Foreground="{StaticResource Text}" TextWrapping="Wrap"/>
+            <StackPanel x:Name="ReportAskBox" Margin="0,10,0,0">
+              <StackPanel Orientation="Horizontal">
+                <Button x:Name="BtnReportSend" Style="{StaticResource Primary}" Padding="16,7"/>
+                <Button x:Name="BtnReportSkip" Style="{StaticResource Ghost}" Padding="16,7" Margin="8,0,0,0"/>
+                <Border x:Name="ReportWhat" Background="Transparent" Cursor="Hand" Padding="14,6,0,6" VerticalAlignment="Center">
+                  <TextBlock x:Name="TxtReportWhat" Foreground="{StaticResource Accent}" FontSize="12" VerticalAlignment="Center"/>
+                </Border>
+              </StackPanel>
+              <CheckBox x:Name="ChkReportAlways" Style="{StaticResource Toggle}" Margin="0,12,0,0" HorizontalAlignment="Left"/>
+            </StackPanel>
+            <TextBox x:Name="TxtReportResult" Visibility="Collapsed" IsReadOnly="True" BorderThickness="0" Background="Transparent" Foreground="{StaticResource Muted}" Padding="0" Margin="0,2,0,0"/>
+          </StackPanel>
+        </StackPanel>
         <Grid x:Name="ProgressRow" Grid.Row="2">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*"/>
@@ -643,6 +660,27 @@
           <TextBlock x:Name="TxtDonateHint" Foreground="{StaticResource Muted}" FontSize="12" HorizontalAlignment="Center" Margin="0,12,0,20"/>
           <Button x:Name="BtnDonateClose" Style="{StaticResource Ghost}" HorizontalAlignment="Center"/>
         </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- What the error report contains -->
+    <Grid x:Name="ReportOverlay" Grid.ColumnSpan="2" Background="#D9141413" Visibility="Collapsed">
+      <Border x:Name="ReportCard" Background="{StaticResource Card}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="14" Padding="28" Width="560" Height="540" VerticalAlignment="Center" HorizontalAlignment="Center">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+          </Grid.RowDefinitions>
+          <TextBlock x:Name="TxtReportTitle" FontSize="19" FontWeight="SemiBold" TextWrapping="Wrap"/>
+          <TextBlock x:Name="TxtReportBody" Grid.Row="1" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,10,0,14" LineHeight="20"/>
+          <Border Grid.Row="2" Background="{StaticResource Side}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="10" Padding="4">
+            <TextBox x:Name="TxtReportJson" Height="Auto" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" BorderThickness="0" Background="Transparent"
+                     FontFamily="{StaticResource Mono}" FontSize="12" Foreground="#BEBBB2" VerticalContentAlignment="Top" Padding="10,8"/>
+          </Border>
+          <Button x:Name="BtnReportClose" Grid.Row="3" Style="{StaticResource Ghost}" HorizontalAlignment="Center" Margin="0,18,0,0"/>
+        </Grid>
       </Border>
     </Grid>
 
