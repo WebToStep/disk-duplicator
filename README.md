@@ -220,7 +220,7 @@ Writing to a disk then requires an explicit confirmation: a dialog naming the di
 
 ## Testing status
 
-Automated tests cover the image format and the copy engine (102 checks) and a real-disk run on two virtual disks: clone, image, restore, file-by-file comparison and `chkdsk` (18 checks). Writing to a larger disk was tested on virtual disks, 1 GB to 3 GB, with GPT (data partition followed by a recovery partition) and MBR layouts, with the option on and off (75 checks). Verify after writing was exercised in these tests, and the engine test confirms that a deliberately damaged target is detected. A live 477 GB NVMe system disk was imaged and verified.
+Automated tests cover the image format and the copy engine (133 checks) and a real-disk run on two virtual disks: clone, image, restore, file-by-file comparison and `chkdsk` (18 checks). Writing to a larger disk was tested on virtual disks, 1 GB to 3 GB, with GPT (data partition followed by a recovery partition) and MBR layouts, with the option on and off (75 checks). Verify after writing was exercised in these tests, and the engine test confirms that a deliberately damaged target is detected. A live 477 GB NVMe system disk was imaged and verified.
 
 The self-update was run end to end against a real release: download, verification, replacement, restart of the new file.
 
@@ -234,26 +234,29 @@ Not yet covered: restoring onto physical hardware and booting from the result, d
 DiskDuplicator.exe list
 DiskDuplicator.exe health
 DiskDuplicator.exe update [check]
-DiskDuplicator.exe backup  disk:1 D:\backup.ddup --password "secret" [--no-compress] [--no-vss] [--no-smart]
-DiskDuplicator.exe restore D:\backup.ddup disk:2 --password "secret" --yes [--no-grow] [--verify-write]
+DiskDuplicator.exe backup  disk:1 D:\backup.ddup --password-env DDUP_PASSWORD [--no-compress] [--no-vss] [--no-smart]
+DiskDuplicator.exe restore D:\backup.ddup disk:2 --password-env DDUP_PASSWORD --yes [--no-grow] [--verify-write] [--check-first]
 DiskDuplicator.exe clone   disk:1 disk:2 --yes [--no-grow] [--verify-write]
-DiskDuplicator.exe verify  D:\backup.ddup --password "secret"
+DiskDuplicator.exe verify  D:\backup.ddup --password-stdin < password.txt
 ```
 
 | Option | Meaning |
 |---|---|
-| `--password P` | Password for an encrypted image |
+| `--password-env NAME` | Password for an encrypted image, read from the environment variable `NAME` |
+| `--password-stdin` | Password for an encrypted image, read as one line from standard input (a pipe or a redirected file) |
+| `--password P` | Password on the command line. Still accepted, but other programs can see it and it may stay in the shell history, so a warning is printed. Use one of the two above |
 | `--no-compress` | Store blocks uncompressed |
 | `--no-vss` | Read volumes directly, without a snapshot |
 | `--no-smart` | Copy free space too |
 | `--no-grow` | Keep the original partition sizes on a larger target |
 | `--verify-write` | After writing, read the target back and compare (restore and clone) |
+| `--check-first` | Restore: read and check the whole image before the target disk is touched |
 | `--shutdown` | Shut the computer down one minute after a successful run |
 | `--yes` | Required to overwrite a disk |
 | `--log file` | Write the log to a file |
 | `--lang en\|ru` | Language of messages |
 
-Run it from an elevated prompt. The exit code is `0` on success, `1` on failure, `2` for wrong arguments. A file path may be used in place of `disk:N` to read or write a raw disk image.
+Give the password only one way. Run it from an elevated prompt. The exit code is `0` on success, `1` on failure, `2` for wrong arguments. A file path may be used in place of `disk:N` to read or write a raw disk image.
 
 ## The `.ddup` format
 
@@ -270,7 +273,9 @@ A 128-byte header followed by records, one per 1 MiB block of the disk.
 | 24 | 8 | Size of the source disk |
 | 32 | 16 | Random image id |
 | 48 | 32 | PBKDF2 salt |
-| 80 | 4 | PBKDF2 iterations |
+| 80 | 4 | PBKDF2 iterations (at most 2,000,000) |
+| 84 | 16 | Key check, encrypted images since 2.3.1; zeros when absent |
+| 100 | 28 | Reserved, zeros |
 
 Each record is `type (1) · index (8) · length (4) · payload · tag (16)`:
 
@@ -284,6 +289,8 @@ Each record is `type (1) · index (8) · length (4) · payload · tag (16)`:
 | `0x7F` END | Total block count and a SHA-256 over every record header and tag |
 
 In an encrypted image each payload is sealed with AES-256-GCM. The key comes from the password through PBKDF2-HMAC-SHA256 with 200,000 iterations and a random salt. The nonce is the record type and index; the associated data is the SHA-256 of the header plus the record type, index and length. Every record is therefore bound to its image, position and type.
+
+The key check is the first 16 bytes of HMAC-SHA256(key, `ddup-key-check`). It tells a wrong password apart from damage at the start of the image: if it does not match, the password is wrong; if it matches but the first record fails, the image is damaged. It reveals nothing about the key and does not make guessing cheaper, since each guess still costs the full PBKDF2 run. Older versions wrote these bytes as zeros and ignore them on reading, so the format version stays 1: older versions open new images, and images without the check open as before (there a failing first record can only be reported as a wrong password). A header asking for more than 2,000,000 PBKDF2 iterations, ten times the default, is refused as damaged or not supported instead of keeping the program busy.
 
 An unencrypted image uses the first 16 bytes of SHA-256 over the same data as the tag, so damage is still detected.
 
