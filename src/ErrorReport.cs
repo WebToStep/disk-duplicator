@@ -21,19 +21,43 @@ namespace DiskDuplicator
         public const int MaxLine = 300;
 
         const string Seg = @"[^\\/:*?""<>|\r\n]*";
+        // A name that ends in one of these may contain spaces: the match reaches back over them (lazy, up to the first such extension).
+        const string Ext = @"[^\\/:*?""<>|\r\n]*?\.(?:ddup|img|vhdx?|iso|bin)(?![\p{L}\p{N}])";
         // \\?\C:\dir\file, \\?\Volume{guid}\
-        static readonly Regex ExtPath = new Regex(@"\\\\\?\\(?:[^\\/*?""<>|\r\n]*\\)*[^\\/*?""<>|\s]*", RegexOptions.CultureInvariant);
+        static readonly Regex ExtPath = new Regex(@"\\\\\?\\(?:[^\\/*?""<>|\r\n]*\\)*(?:[^\\/*?""<>|\r\n]*?\.(?:ddup|img|vhdx?|iso|bin)(?![\p{L}\p{N}])|[^\\/*?""<>|\s]*)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
         // \\server\share\dir (not \\.\ and not \\?\)
-        static readonly Regex UncPath = new Regex(@"\\\\(?![.?]\\)[^\\/:*?""<>|\s]+\\(?:" + Seg + @"\\)*[^\\/:*?""<>|\s]*", RegexOptions.CultureInvariant);
+        static readonly Regex UncPath = new Regex(@"\\\\(?![.?]\\)[^\\/:*?""<>|\s]+\\(?:" + Seg + @"\\)*(?:" + Ext + @"|[^\\/:*?""<>|\s]*)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
         // C:\dir\file ; spaces are allowed inside folder names, the last name stops at whitespace
-        static readonly Regex DrivePath = new Regex(@"[A-Za-z]:\\(?:" + Seg + @"\\)*[^\\/:*?""<>|\s]*", RegexOptions.CultureInvariant);
+        static readonly Regex DrivePath = new Regex(@"[A-Za-z]:\\(?:" + Seg + @"\\)*(?:" + Ext + @"|[^\\/:*?""<>|\s]*)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
         readonly List<Regex> serials = new List<Regex>();
+        readonly List<Regex> pathsFull = new List<Regex>(), pathsFile = new List<Regex>();
         readonly List<Regex> labels = new List<Regex>();
         readonly List<KeyValuePair<Regex, string>> names = new List<KeyValuePair<Regex, string>>();
 
-        public ReportScrubber(IEnumerable<string> volumeLabels, IEnumerable<string> diskSerials)
+        public ReportScrubber(IEnumerable<string> volumeLabels, IEnumerable<string> diskSerials) : this(volumeLabels, diskSerials, null) { }
+
+        /// <summary>knownPaths: paths the program itself works with (image files, folders). Replaced exactly, before the pattern search.</summary>
+        public ReportScrubber(IEnumerable<string> volumeLabels, IEnumerable<string> diskSerials, IEnumerable<string> knownPaths)
         {
+            if (knownPaths != null)
+            {
+                List<string> full = new List<string>(), files = new List<string>();
+                foreach (string kp in knownPaths)
+                {
+                    if (string.IsNullOrEmpty(kp)) continue;
+                    string t = kp.Trim();
+                    if (t.Length < 3 || t.StartsWith("disk:", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!full.Contains(t)) full.Add(t);
+                    string fn = null;
+                    try { fn = Path.GetFileName(t); } catch (Exception) { }
+                    if (fn != null && fn.Length >= 3 && !files.Contains(fn)) files.Add(fn);
+                }
+                full.Sort(delegate(string a, string b) { return b.Length.CompareTo(a.Length); });
+                files.Sort(delegate(string a, string b) { return b.Length.CompareTo(a.Length); });
+                foreach (string t in full) pathsFull.Add(new Regex(Regex.Escape(t), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
+                foreach (string t in files) pathsFile.Add(new Regex(Regex.Escape(t), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
+            }
             if (diskSerials != null)
                 foreach (string s in diskSerials)
                 {
@@ -76,6 +100,8 @@ namespace DiskDuplicator
         {
             if (string.IsNullOrEmpty(s)) return s;
             foreach (Regex r in serials) s = r.Replace(s, "<serial>");
+            foreach (Regex r in pathsFull) s = r.Replace(s, "<path>");
+            foreach (Regex r in pathsFile) s = r.Replace(s, "<file>");
             s = ExtPath.Replace(s, "<path>");
             s = UncPath.Replace(s, "<path>");
             s = DrivePath.Replace(s, "<path>");
@@ -117,23 +143,29 @@ namespace DiskDuplicator
         public static ErrorReport FromJob(Exception err, JobSpec spec, DiskInfo src, DiskInfo dst, HealthReport healthSrc, HealthReport healthDst,
                                           IList<string> logLines, int phase, double progress)
         {
-            return Build("job", err, spec, src, dst, healthSrc, healthDst, logLines, phase, progress, null);
+            return Build("job", err, spec, src, dst, healthSrc, healthDst, logLines, phase, progress, null, null);
         }
 
         /// <summary>Report for an unhandled exception.</summary>
         public static ErrorReport FromCrash(Exception err)
         {
-            return FromCrash(err, null);
+            return FromCrash(err, null, null);
         }
 
         /// <summary>Report for an unhandled exception; knownDisks (may be null) are only used to scrub their labels and serial numbers.</summary>
         public static ErrorReport FromCrash(Exception err, IList<DiskInfo> knownDisks)
         {
-            return Build("crash", err, null, null, null, null, null, null, -1, -1, knownDisks);
+            return FromCrash(err, knownDisks, null);
+        }
+
+        /// <summary>As above; knownPaths (image files, folders the program is working with) are replaced exactly, even when the name contains spaces.</summary>
+        public static ErrorReport FromCrash(Exception err, IList<DiskInfo> knownDisks, IList<string> knownPaths)
+        {
+            return Build("crash", err, null, null, null, null, null, null, -1, -1, knownDisks, knownPaths);
         }
 
         static ErrorReport Build(string kind, Exception err, JobSpec spec, DiskInfo src, DiskInfo dst, HealthReport hs, HealthReport hd,
-                                 IList<string> logLines, int phase, double progress, IList<DiskInfo> knownDisks)
+                                 IList<string> logLines, int phase, double progress, IList<DiskInfo> knownDisks, IList<string> knownPaths)
         {
             ErrorReport r = new ErrorReport();
             r.Kind = kind;
@@ -151,7 +183,10 @@ namespace DiskDuplicator
                         foreach (VolumeInfo v in d.Volumes)
                             if (v != null && !string.IsNullOrEmpty(v.Label)) labels.Add(v.Label);
                 }
-                ReportScrubber sc = new ReportScrubber(labels, serials);
+                List<string> paths = new List<string>();
+                if (spec != null) { paths.Add(spec.Source); paths.Add(spec.Target); }
+                if (knownPaths != null) paths.AddRange(knownPaths);
+                ReportScrubber sc = new ReportScrubber(labels, serials, paths);
 
                 Dictionary<string, object> root = new Dictionary<string, object>();
                 root["schema"] = 1;
@@ -688,7 +723,14 @@ namespace DiskDuplicator
             ErrorReport r3 = FromJob(e3, spec, src, dst, null, null, mkLog("c", 1), 0, 0.0);
             ErrorReport r4 = FromCrash(e1, new DiskInfo[] { src, dst });
 
-            ErrorReport[] all = { r1, r2, r3, r4 };
+            // a Cyrillic file name with spaces in a folder with spaces ("Мои образы\Фото Маши.ddup"): once as a known path, once only in the log text
+            string cyrPath = "D:\\" + "\u041C\u043E\u0438 \u043E\u0431\u0440\u0430\u0437\u044B" + "\\" + "\u0424\u043E\u0442\u043E \u041C\u0430\u0448\u0438.ddup";
+            JobSpec spec2 = new JobSpec(); spec2.Mode = JobMode.Backup; spec2.Source = "disk:1"; spec2.Target = cyrPath;
+            List<string> cl = new List<string>(); cl.Add("Image: " + cyrPath); cl.Add("saved as " + cyrPath.ToUpperInvariant() + " done");
+            Exception e5 = Catch(delegate { ThrowIo("Cannot write " + cyrPath + ": disk full"); });
+            ErrorReport r5 = FromJob(e5, spec2, null, null, null, null, cl, 0, 0.1);
+            ErrorReport r6 = FromJob(e5, null, null, null, null, null, cl, 0, 0.1);
+            ErrorReport[] all = { r1, r2, r3, r4, r5, r6 };
             JavaScriptSerializer js = new JavaScriptSerializer();
             for (int i = 0; i < all.Length; i++)
             {
@@ -697,7 +739,7 @@ namespace DiskDuplicator
                 try { d = (Dictionary<string, object>)js.DeserializeObject(j); } catch (Exception) { return "report " + (i + 1) + " is not valid JSON"; }
                 if (Convert.ToInt32(d["schema"]) != 1) return "report " + (i + 1) + " schema is not 1";
                 if (Encoding.UTF8.GetByteCount(j) > MaxJsonBytes) return "report " + (i + 1) + " is larger than 64 KB";
-                foreach (string secret in new string[] { PlantPath, "Secret Stuff", "Planted", PlantLabel, PlantSerial, "TARGETSERIAL99", "fileserver", "other\\\\place" })
+                foreach (string secret in new string[] { PlantPath, "Secret Stuff", "Planted", PlantLabel, PlantSerial, "TARGETSERIAL99", "fileserver", "other\\\\place", "\u0424\u043E\u0442\u043E", "\u041C\u0430\u0448\u0438", "\u041C\u043E\u0438", "\u043E\u0431\u0440\u0430\u0437\u044B" })
                     if (j.IndexOf(secret, StringComparison.OrdinalIgnoreCase) >= 0) return "report " + (i + 1) + " contains '" + secret + "'";
                 if (user != null && user.Length >= 2 && Word(user).IsMatch(j)) return "report " + (i + 1) + " contains the user name";
                 if (pc != null && pc.Length >= 2 && Word(pc).IsMatch(j)) return "report " + (i + 1) + " contains the computer name";
@@ -726,7 +768,7 @@ namespace DiskDuplicator
             string dir = ReportsDir;
             foreach (string f in Files(dir)) File.Delete(f);
             for (int i = 0; i < 25; i++)
-                if (all[i % 4].SaveLocal() == null) return "SaveLocal failed";
+                if (all[i % all.Length].SaveLocal() == null) return "SaveLocal failed";
             if (Files(dir).Count != KeepReports) return "expected " + KeepReports + " local copies, found " + Files(dir).Count;
             foreach (string f in ListOutbox()) DeleteOutbox(f);
             string q1 = r1.Enqueue(), q2 = r3.Enqueue();

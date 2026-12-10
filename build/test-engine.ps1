@@ -85,6 +85,8 @@ $rf = @(Get-ChildItem $rep -Filter '*.json' -ErrorAction SilentlyContinue)
 Check 'reports: count capped at 20' ($rf.Count -eq 20)
 $okJson = $true; $leak = @(); $docs = @()
 $secrets = @('Planted', 'Secret Stuff', 'PLANTEDLABEL', 'SN-PLANTED-12345', 'TARGETSERIAL99', 'fileserver')
+# Cyrillic file name with spaces ("Foto Mashi.ddup" in the folder "Moi obrazy"), built from code points so this script stays ASCII
+foreach ($w in @(@(0x424,0x43E,0x442,0x43E), @(0x41C,0x430,0x448,0x438), @(0x41C,0x43E,0x438), @(0x43E,0x431,0x440,0x430,0x437,0x44B))) { $secrets += (-join ([char[]]$w)) }
 foreach ($f in $rf) {
     $t = [IO.File]::ReadAllText($f.FullName)
     try { $d = $jsr.DeserializeObject($t); if ($d['schema'] -ne 1) { $okJson = $false }; $docs += ,$d } catch { $okJson = $false }
