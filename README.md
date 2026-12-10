@@ -119,7 +119,7 @@ If an operation fails or the program crashes, it can send a short error report t
 - After a failed operation or a crash the program asks **Send an error report to the developers?**. Nothing is sent without your yes, unless you ticked **Always send, don't ask**.
 - **What will be sent?** shows the exact text of the report before you decide. That text is what gets sent, nothing more.
 - The report contains:
-  - the versions of the program, Windows and .NET Framework, the processor, the number of cores, the memory and the time since the last start;
+  - the versions of the program, Windows and .NET Framework, the processor, the number of cores, the memory and how long Windows has been running;
   - the operation and its options, never the password;
   - for each disk: model, firmware, bus, size, sector size, partition table type, the partitions (file system, size, used space) and a health summary (health percentage, temperature, NVMe media errors, reallocated sectors);
   - the error: its message, type, code and call stack, and the last 40 lines of the log.
