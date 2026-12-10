@@ -75,8 +75,12 @@ function Inspect($name, $want, $src, $grown, $mb = 3072, $minData = 2800MB, $big
     Check "$name chkdsk clean (exit $LASTEXITCODE)" ($LASTEXITCODE -eq 0)
     if ($grown) {
         # the new space is really usable
-        $big = New-Object byte[] ($bigMB * 1MB)
-        [IO.File]::WriteAllBytes("$($data.DriveLetter):\big.bin", $big); $big = $null
+        $fs = [IO.File]::Create("$($data.DriveLetter):\big.bin")
+        try {
+            $buf = New-Object byte[] (16 * 1MB)
+            for ($i = 0; $i -lt [math]::Floor($bigMB / 16); $i++) { $fs.Write($buf, 0, $buf.Length) }
+            if ($bigMB % 16 -gt 0) { $fs.Write($buf, 0, ($bigMB % 16) * 1MB) }
+        } finally { $fs.Dispose() }
         Check "$name new space is writable" ((Get-Item "$($data.DriveLetter):\big.bin").Length -eq $bigMB * 1MB)
     }
     if ($src.TailHash) {
