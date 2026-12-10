@@ -93,7 +93,8 @@ namespace DiskDuplicator
     ///   restore &lt;image.ddup&gt; &lt;disk:N|file&gt; [--password P] [--verify-write] --yes
     ///   clone   &lt;disk:N|file&gt; &lt;disk:N|file&gt; [--no-vss] [--no-smart] [--verify-write] --yes
     ///   verify  &lt;image.ddup&gt; [--password P]
-    /// Common: --log &lt;file&gt;, --lang en|ru. Exit code 0 on success.
+    /// Common: --log &lt;file&gt;, --lang en|ru. Exit code 0 on success, also when the job finished with warnings
+    /// (they are listed at the end of the output); 1 on an error, 2 on wrong arguments.
     /// </summary>
     internal static class Cli
     {
@@ -217,6 +218,7 @@ namespace DiskDuplicator
                 {
                     log("Usage: list | health | update [check] | backup <disk:N|file> <image.ddup> | restore <image.ddup> <disk:N|file> --yes | clone <src> <dst> --yes | verify <image.ddup>");
                     log("Options: --password P  --no-compress  --no-vss  --no-smart  --no-grow  --verify-write  --shutdown  --log file  --lang en|ru");
+                    log(L.T("cli.exitcodes"));
                     return 2;
                 }
                 if ((spec.Mode == JobMode.Restore || spec.Mode == JobMode.Clone) && Jobs.IsDisk(spec.Target) && !yes)
@@ -230,6 +232,7 @@ namespace DiskDuplicator
                 ctx.Log = log;
                 DateTime t0 = DateTime.UtcNow;
                 using (new KeepAwake()) Jobs.Run(spec, ctx);
+                foreach (string line in ctx.WarningSummary()) log(line);       // success with warnings still exits with 0
                 if (shutdown && spec.Mode != JobMode.Verify)
                 {
                     log(L.T("log.shutdown"));

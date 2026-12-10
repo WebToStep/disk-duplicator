@@ -171,5 +171,47 @@ Check 'backup: estimate and free space logged' ((LogHas "$Dir\t1.log" 'Image siz
 Check 'health score self-test' (((Run @('health-selftest','--log',"`"$Dir\hs.log`"")) -eq 0) -and (LogHas "$Dir\hs.log" 'selftest OK'))
 Check 'disk target without --yes refused' ((Run @('restore',"`"$Dir\b.ddup`"",'disk:0')) -eq 2)
 Check 'failed backup leaves no file' ((Run @('backup',"`"$Dir\missing.img`"","`"$Dir\e.ddup`"")) -eq 1 -and -not (Test-Path "$Dir\e.ddup"))
+
+# T10
+# Re-backup to an existing image: the new image is written to <image>.partial and replaces the old one only when complete.
+#   DDUP_TEST_SNAPSHOT = 1: a plain-file source is read as one snapshotted volume (the "snapshot" is a second handle to the file);
+#   DDUP_TEST_SNAP_FAIL = byte offset: every snapshot read covering it fails with DDUP_TEST_SNAP_FAIL_CODE (default 31, 0 = end of stream);
+#   DDUP_TEST_SNAP_GONE = 1: asked afterwards, the snapshot no longer exists.
+$hooks3 = 'DDUP_TEST_IMAGE_FAIL','DDUP_TEST_FAIL_READ','DDUP_TEST_FAIL_READ_CODE','DDUP_TEST_SNAPSHOT','DDUP_TEST_SNAP_FAIL','DDUP_TEST_SNAP_FAIL_CODE','DDUP_TEST_SNAP_GONE'
+try {
+    $r = "$Dir\r.ddup"
+    Check 're-backup: first image' ((Run @('backup',"`"$src`"","`"$r`"",'--no-compress')) -eq 0)
+    $old = Hash $r
+    $env:DDUP_TEST_IMAGE_FAIL = '5000000'
+    Check 're-backup failing mid-way: fails' ((Run @('backup',"`"$src`"","`"$r`"",'--lang','en','--log',"`"$Dir\r1.log`"")) -eq 1)
+    Remove-Item Env:\DDUP_TEST_IMAGE_FAIL
+    Check 're-backup failing mid-way: old image kept, no .partial' ((Test-Path $r) -and ((Hash $r) -eq $old) -and -not (Test-Path "$r.partial"))
+    Check 're-backup failing mid-way: old image still verifies' ((Run @('verify',"`"$r`"")) -eq 0)
+    [IO.File]::WriteAllBytes("$r.partial", (New-Object byte[] 4096))
+    Check 're-backup: succeeds over a stale .partial' ((Run @('backup',"`"$src`"","`"$r`"",'--lang','en','--log',"`"$Dir\r2.log`"")) -eq 0)
+    Check 're-backup: image replaced, no .partial' (((Hash $r) -ne $old) -and -not (Test-Path "$r.partial") -and (LogHas "$Dir\r2.log" "Image: $r"))
+    Check 're-backup: new image restores identical' (((Run @('restore',"`"$r`"","`"$Dir\r.out`"")) -eq 0) -and ((Hash "$Dir\r.out") -eq $h))
+    Check 'backup without warnings: no summary' (-not (LogHas "$Dir\r2.log" 'Warnings ('))
+    # an unreadable sector (error 23) is replaced with zeros: success, exit 0, with the warnings summary at the end
+    $env:DDUP_TEST_FAIL_READ = '20971620'; $env:DDUP_TEST_FAIL_READ_CODE = '23'
+    Check 'backup, bad sector: exit 0 with warnings summary' (((Run @('backup',"`"$src`"","`"$Dir\w1.ddup`"",'--lang','en','--log',"`"$Dir\w1.log`"")) -eq 0) -and (LogMatch "$Dir\w1.log" 'Warnings \(1\):\s+- Unreadable areas replaced with zeros: 512 B'))
+    Remove-Item Env:\DDUP_TEST_FAIL_READ; Remove-Item Env:\DDUP_TEST_FAIL_READ_CODE
+    # snapshot faults; 50 MiB + 100 lies in the text area
+    $env:DDUP_TEST_SNAPSHOT = '1'
+    Check 'snapshot source, no faults: no warnings, identical' (((Run @('backup',"`"$src`"","`"$Dir\s0.ddup`"",'--lang','en','--log',"`"$Dir\s0.log`"")) -eq 0) -and -not (LogHas "$Dir\s0.log" 'Warnings (') -and ((Run @('restore',"`"$Dir\s0.ddup`"","`"$Dir\s0.out`"")) -eq 0) -and ((Hash "$Dir\s0.out") -eq $h))
+    $env:DDUP_TEST_SNAP_FAIL = '52428900'; $env:DDUP_TEST_SNAP_FAIL_CODE = '23'
+    Check 'snapshot bad sector: read from the disk, warned, identical' (((Run @('backup',"`"$src`"","`"$Dir\s1.ddup`"",'--lang','en','--log',"`"$Dir\s1.log`"")) -eq 0) -and (LogMatch "$Dir\s1.log" 'Warnings \(1\):\s+- Volume T: .{1,3} 64[.,]0 KB could not be read from the snapshot') -and ((Run @('restore',"`"$Dir\s1.ddup`"","`"$Dir\s1.out`"")) -eq 0) -and ((Hash "$Dir\s1.out") -eq $h))
+    $env:DDUP_TEST_SNAP_FAIL_CODE = '31'
+    Check 'snapshot other error, snapshot still there: warned, identical' (((Run @('clone',"`"$src`"","`"$Dir\s2.out`"",'--lang','en','--log',"`"$Dir\s2.log`"")) -eq 0) -and (LogHas "$Dir\s2.log" 'could not be read from the snapshot and was read from the disk itself') -and ((Hash "$Dir\s2.out") -eq $h))
+    $env:DDUP_TEST_SNAP_GONE = '1'
+    Check 'snapshot deleted by Windows: backup stopped, no file' (((Run @('backup',"`"$src`"","`"$Dir\s3.ddup`"",'--lang','en','--log',"`"$Dir\s3.log`"")) -eq 1) -and -not (Test-Path "$Dir\s3.ddup") -and -not (Test-Path "$Dir\s3.ddup.partial") -and (LogHas "$Dir\s3.log" 'Windows deleted the snapshot of volume T:'))
+    Remove-Item Env:\DDUP_TEST_SNAP_GONE
+    $env:DDUP_TEST_SNAP_FAIL_CODE = '433'
+    Check 'snapshot device gone: clone stopped' (((Run @('clone',"`"$src`"","`"$Dir\s4.out`"",'--lang','en','--log',"`"$Dir\s4.log`"")) -eq 1) -and (LogHas "$Dir\s4.log" 'Windows deleted the snapshot'))
+    $env:DDUP_TEST_SNAP_FAIL = [string]((Get-Item $src).Length - 100); $env:DDUP_TEST_SNAP_FAIL_CODE = '0'
+    Check 'snapshot end of stream at the tail: logged, no warning' (((Run @('backup',"`"$src`"","`"$Dir\s5.ddup`"",'--lang','en','--log',"`"$Dir\s5.log`"")) -eq 0) -and (LogHas "$Dir\s5.log" 'were not returned by the snapshot') -and -not (LogHas "$Dir\s5.log" 'Warnings ('))
+    $env:DDUP_TEST_SNAP_FAIL = '52428900'; $env:DDUP_TEST_SNAP_GONE = '1'
+    Check 'snapshot end of stream mid-volume, snapshot deleted: stopped' ((Run @('backup',"`"$src`"","`"$Dir\s6.ddup`"",'--lang','en','--log',"`"$Dir\s6.log`"")) -eq 1)
+} finally { foreach ($v in $hooks3) { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue } }
 "--- log of first backup ---"; Get-Content "$Dir\a.log"
 "FAILED: $fail"

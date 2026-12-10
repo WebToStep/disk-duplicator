@@ -257,14 +257,38 @@ namespace DiskDuplicator
                     if (rv != 0) throw new IOException("VSS error " + rv);
                     ShadowCopy sc = new ShadowCopy();
                     sc.Id = (string)outp["ShadowID"];
-                    using (ManagementObject mo = sc.Find())
+                    try
                     {
-                        if (mo == null) throw new IOException("VSS: snapshot not found");
-                        sc.DevicePath = (string)mo["DeviceObject"];
+                        using (ManagementObject mo = sc.Find())
+                        {
+                            if (mo == null) throw new IOException("VSS: snapshot not found");
+                            sc.DevicePath = (string)mo["DeviceObject"];
+                        }
+                        if (string.IsNullOrEmpty(sc.DevicePath)) throw new IOException("VSS: snapshot has no device");
+                    }
+                    catch
+                    {
+                        // The snapshot exists but cannot be used: it must not stay behind and take up shadow storage.
+                        sc.Dispose();
+                        throw;
                     }
                     return sc;
                 }
             }
+        }
+
+        /// <summary>
+        /// Whether Windows still keeps this snapshot. Windows deletes snapshots by itself, for example when the room for shadow copies
+        /// runs out while the volume is busy. False also when the question cannot be answered: a snapshot that cannot be confirmed is not trusted.
+        /// </summary>
+        public bool Exists()
+        {
+            if (Id == null) return false;
+            try
+            {
+                using (ManagementObject mo = Find()) return mo != null;
+            }
+            catch (Exception) { return false; }
         }
 
         ManagementObject Find()
@@ -287,6 +311,30 @@ namespace DiskDuplicator
         }
     }
 
+    /// <summary>The snapshot a volume was being read from disappeared during the copy; the copy is stopped instead of mixing in live data.</summary>
+    internal sealed class SnapshotLostException : IOException
+    {
+        public SnapshotLostException(string message, Exception inner) : base(message, inner) { }
+    }
+
+#if VERIFYTEST
+    /// <summary>Test builds only: a plain-file source read as one snapshotted volume, with faults of the snapshot.</summary>
+    internal static class SnapshotTestHooks
+    {
+        public static readonly bool Snapshot = Env("DDUP_TEST_SNAPSHOT", 0) != 0;      // the file source has a "snapshot" (a second handle to it)
+        public static readonly long FailAt = Env("DDUP_TEST_SNAP_FAIL", -1);           // every snapshot read covering this byte fails...
+        public static readonly int FailCode = (int)Env("DDUP_TEST_SNAP_FAIL_CODE", 31); // ...with this error (0: end of stream)
+        public static readonly bool Gone = Env("DDUP_TEST_SNAP_GONE", 0) != 0;          // the snapshot no longer exists when asked
+
+        static long Env(string name, long def)
+        {
+            long v;
+            string s = Environment.GetEnvironmentVariable(name);
+            return s != null && long.TryParse(s, out v) ? v : def;
+        }
+    }
+#endif
+
     /// <summary>
     /// A disk (or a raw file) as a readable source. Mounted NTFS volumes are read from VSS snapshots,
     /// and their free clusters are reported as free space instead of being read.
@@ -300,6 +348,10 @@ namespace DiskDuplicator
             public ShadowCopy Shadow;
             public byte[] Bitmap;       // null = everything in use
             public long ClusterSize, ClusterCount;
+            public string Name = "";    // volume, for messages
+            public long LiveBytes;      // read from the disk itself because the snapshot refused them (a warning)
+            public long TailBytes;      // the same at the very end of the volume, which snapshots often do not return (only logged)
+            public DateTime AliveUntil; // the snapshot was confirmed to exist a moment ago; checked again after this time
         }
 
         RawDevice disk;
@@ -309,6 +361,14 @@ namespace DiskDuplicator
         public int DiskNumber = -1;
         public string Metadata = "";
         public string Title = "";       // disk title or file path, for messages
+        /// <summary>Warnings logged while the source was opened (snapshot not made, volume read live); the job adds them to its summary.</summary>
+        public readonly List<string> OpenWarnings = new List<string>();
+
+        void OpenWarn(Action<string> log, string line)
+        {
+            log(line);
+            OpenWarnings.Add(line);
+        }
 
         public long BadBytes
         {
@@ -327,6 +387,16 @@ namespace DiskDuplicator
             if (s.Length <= 0) { s.Dispose(); throw new IOException(L.T("err.empty")); }
             s.Metadata = "created=" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "\nhost=" + Environment.MachineName +
                          "\nmodel=" + Path.GetFileName(path) + "\nsize=" + s.Length + "\n";
+#if VERIFYTEST
+            if (SnapshotTestHooks.Snapshot)
+            {
+                // The whole file stands in for one snapshotted volume: the "snapshot" is a second handle to the same file.
+                Region r = new Region();
+                r.Dev = RawDevice.OpenRead(path);
+                r.Start = 0; r.Length = s.Length; r.Name = "T:";
+                s.regions.Add(r);
+            }
+#endif
             return s;
         }
 
@@ -352,9 +422,13 @@ namespace DiskDuplicator
                 foreach (VolumeInfo v in d.Volumes)
                 {
                     bool snap = false;
+                    // Snapshots are made of NTFS volumes only; a mounted volume of another file system is read while it may be changing.
+                    if (useVss && v.Letters.Length > 0 && v.FileSystem.Length > 0 && v.FileSystem != "NTFS")
+                        s.OpenWarn(log, L.F("warn.nonntfs", VolLabel(v), v.FileSystem));
                     if (useVss && v.SingleExtent && v.FileSystem == "NTFS" && v.Offset + v.Length <= s.Length)
                     {
                         Region r = new Region();
+                        r.Name = VolLabel(v);
                         try
                         {
                             log(L.F("log.vss", VolLabel(v)));
@@ -382,7 +456,7 @@ namespace DiskDuplicator
                         {
                             if (r.Dev != null) r.Dev.Dispose();
                             if (r.Shadow != null) r.Shadow.Dispose();
-                            log(L.F("log.vssfail", VolLabel(v), ex.Message));
+                            s.OpenWarn(log, L.F("log.vssfail", VolLabel(v), ex.Message));
                         }
                     }
                     meta.Append("volume=").Append(v.Letters).Append('|').Append(v.FileSystem).Append('|').Append(v.Label.Replace('|', ' ').Replace('\n', ' '))
@@ -497,20 +571,94 @@ namespace DiskDuplicator
         }
 
         /// <summary>
-        /// Reads from the snapshot; whatever the snapshot refuses to return is taken from the disk itself. Any snapshot error,
-        /// a "device gone" one included, falls back to the disk; only when the disk itself is gone does the read fail.
+        /// Reads from the snapshot. A piece the snapshot refuses because of damaged sectors (or the very end of the volume) is taken
+        /// from the disk itself and counted. Any other refusal is first checked against the snapshot: if Windows has deleted it,
+        /// the copy is stopped, because from then on it would mix data of two moments in time while the free/used map still
+        /// comes from the snapshot. If the snapshot is still there, the piece is taken from the disk and becomes a warning.
         /// </summary>
         void ReadRegion(Region r, long volOff, byte[] buf, int bo, int count)
         {
-            try { r.Dev.ReadAt(volOff, buf, bo, count); return; }
-            catch (Win32Exception) { }
-            catch (EndOfStreamException) { }
+            Exception first;
+            try { SnapRead(r, volOff, buf, bo, count); return; }
+            catch (Win32Exception ex) { first = ex; }
+            catch (EndOfStreamException ex) { first = ex; }
+            Decide(r, first, volOff + count);
             const int Piece = 65536;
             for (int o = 0; o < count; o += Piece)
             {
                 int n = Math.Min(Piece, count - o);
-                try { r.Dev.ReadAt(volOff + o, buf, bo + o, n); }
-                catch (Exception) { disk.ReadAtTolerant(r.Start + volOff + o, buf, bo + o, n); }
+                Exception err;
+                try { SnapRead(r, volOff + o, buf, bo + o, n); continue; }
+                catch (Win32Exception ex) { err = ex; }
+                catch (EndOfStreamException ex) { err = ex; }
+                SnapshotError kind = Decide(r, err, volOff + o + n);
+                if (kind == SnapshotError.Tail) r.TailBytes += n; else r.LiveBytes += n;
+                disk.ReadAtTolerant(r.Start + volOff + o, buf, bo + o, n);
+            }
+        }
+
+        void SnapRead(Region r, long volOff, byte[] buf, int bo, int n)
+        {
+#if VERIFYTEST
+            long at = SnapshotTestHooks.FailAt - r.Start;
+            if (SnapshotTestHooks.FailAt >= 0 && at >= volOff && at < volOff + n)
+            {
+                if (SnapshotTestHooks.FailCode == 0) throw new EndOfStreamException();
+                throw new RawIOException(SnapshotTestHooks.FailCode, r.Start + volOff);
+            }
+#endif
+            r.Dev.ReadAt(volOff, buf, bo, n);
+        }
+
+        /// <summary>What a failed snapshot read means. Tail and Medium may fall back to the disk; Other only while the snapshot still exists; Lost never.</summary>
+        internal enum SnapshotError { Tail, Medium, Other, Lost }
+
+        /// <summary>
+        /// Sorts a failed snapshot read. reachesEnd: the read went up to the end of the volume. No side effects, so a test can call it.
+        /// </summary>
+        internal static SnapshotError Classify(Exception ex, bool reachesEnd)
+        {
+            if (ex is EndOfStreamException) return reachesEnd ? SnapshotError.Tail : SnapshotError.Other;
+            Win32Exception w = ex as Win32Exception;
+            if (w == null) return SnapshotError.Other;
+            int c = w.NativeErrorCode;
+            if (DeviceErrors.IsGone(c)) return SnapshotError.Lost;
+            // 23 CRC, 25 SEEK, 27 SECTOR_NOT_FOUND, 1117 IO_DEVICE: a damaged place of the disk, the same under the snapshot and on the disk.
+            if (c == 23 || c == 25 || c == 27 || c == 1117) return SnapshotError.Medium;
+            return SnapshotError.Other;
+        }
+
+        /// <summary>Classifies the error and throws SnapshotLostException when the copy cannot go on.</summary>
+        SnapshotError Decide(Region r, Exception ex, long readEnd)
+        {
+            SnapshotError kind = Classify(ex, readEnd >= r.Length);
+            if (kind == SnapshotError.Other && SnapshotAlive(r)) return kind;
+            if (kind != SnapshotError.Lost && kind != SnapshotError.Other) return kind;
+            throw new SnapshotLostException(L.F("err.snapgone", r.Name), ex);
+        }
+
+        static bool SnapshotAlive(Region r)
+        {
+            DateTime now = DateTime.UtcNow;
+            if (now < r.AliveUntil) return true;
+            bool alive;
+#if VERIFYTEST
+            if (r.Shadow == null) alive = !SnapshotTestHooks.Gone;
+            else
+#endif
+            alive = r.Shadow != null && r.Shadow.Exists();
+            // A WMI query per failed piece would slow a long run of failures down; a confirmation holds for two seconds.
+            if (alive) r.AliveUntil = now.AddSeconds(2);
+            return alive;
+        }
+
+        /// <summary>Logs, once per volume, how much was read from the disk itself instead of the snapshot. Call after a successful copy.</summary>
+        public void ReportFallbacks(JobContext ctx)
+        {
+            foreach (Region r in regions)
+            {
+                if (r.TailBytes > 0) ctx.Log(L.F("log.snaptail", r.Name, Fmt.Size(r.TailBytes)));
+                if (r.LiveBytes > 0) ctx.Warn(L.F("warn.snaplive", r.Name, Fmt.Size(r.LiveBytes)));
             }
         }
 
@@ -1524,8 +1672,9 @@ namespace DiskDuplicator
         }
 
         /// <summary>
-        /// Free bytes for a new file at the given path: on the nearest existing folder of the path, plus the size of the file itself
-        /// when it exists (it is overwritten). Returns false when Windows does not say (an unusual path, a network error).
+        /// Free bytes for a new image at the given path, on the nearest existing folder of the path. An image that already has this
+        /// name is not counted as free: it is kept until the new one is complete (see Engine.Backup). A leftover .partial file is,
+        /// because the backup deletes it first. Returns false when Windows does not say (an unusual path, a network error).
         /// </summary>
         public static bool FreeFor(string imagePath, out long free, out string drive)
         {
@@ -1541,7 +1690,8 @@ namespace DiskDuplicator
                 long toCaller, total, totalFree;
                 if (!Native.GetDiskFreeSpaceExW(dir, out toCaller, out total, out totalFree)) return false;
                 free = toCaller;
-                if (File.Exists(full)) free += new FileInfo(full).Length;
+                string partial = Engine.PartialPath(full);
+                if (File.Exists(partial)) free += new FileInfo(partial).Length;
                 return true;
             }
             catch (Exception) { return false; }

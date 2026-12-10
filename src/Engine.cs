@@ -30,6 +30,37 @@ namespace DiskDuplicator
         public long Done { get { return Volatile.Read(ref done); } }
         public long Total { get { return Volatile.Read(ref total); } }
         public void Report(long d, long t) { Volatile.Write(ref done, d); Volatile.Write(ref total, t); }
+
+        // Things that did not stop the job but make its result less than perfect: data replaced with zeros, volumes read live, and so on.
+        readonly List<string> warnings = new List<string>();
+
+        /// <summary>Logs the line and remembers it for the summary at the end of the job.</summary>
+        public void Warn(string line)
+        {
+            Log(line);
+            Remember(line);
+        }
+
+        /// <summary>Remembers a warning that has already been logged.</summary>
+        public void Remember(string line)
+        {
+            lock (warnings) warnings.Add(line);
+        }
+
+        public List<string> Warnings
+        {
+            get { lock (warnings) return new List<string>(warnings); }
+        }
+
+        /// <summary>The lines that close the log of a job that finished with warnings; empty without warnings.</summary>
+        public List<string> WarningSummary()
+        {
+            List<string> w = Warnings, lines = new List<string>();
+            if (w.Count == 0) return lines;
+            lines.Add(L.F("log.warnings", w.Count));
+            foreach (string s in w) lines.Add("  - " + s);
+            return lines;
+        }
     }
 
     internal static class Jobs
@@ -168,21 +199,33 @@ namespace DiskDuplicator
             return true;
         }
 
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        static extern bool MoveFileExW(string existing, string newName, int flags);
+        const int MOVEFILE_REPLACE_EXISTING = 1, MOVEFILE_WRITE_THROUGH = 8;
+
+        /// <summary>The file a backup writes while it runs; it takes the place of the image only once the image is complete.</summary>
+        public static string PartialPath(string imagePath) { return imagePath + ".partial"; }
+
         public static void Backup(DiskSource src, string imagePath, string password, bool compress, JobContext ctx)
         {
             long size = src.Length;
             long total = (size + ChunkSize - 1) / ChunkSize;
             bool ok = false;
+            // An image that already has this name is left alone until the new one is complete; a crash or an error leaves only the .partial file.
+            string partial = PartialPath(imagePath);
             ctx.Report(0, size);
+            foreach (string w in src.OpenWarnings) ctx.Remember(w);
             ctx.Log(L.F("log.writing", imagePath));
             ctx.Log(string.IsNullOrEmpty(password) ? L.T("log.noenc") : L.T("log.enc"));
+            try { if (File.Exists(partial)) File.Delete(partial); }
+            catch (Exception) { }       // FileMode.Create below overwrites it anyway
             try
             {
                 // A failed write is turned into a clear message here; closing the file may fail again for the same reason and must not hide it.
                 IOException failure = null;
                 try
                 {
-                using (FileStream fs = new FileStream(imagePath, FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 20))
+                using (FileStream fs = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 20))
                 {
                     try
                     {
@@ -240,19 +283,44 @@ namespace DiskDuplicator
                     catch (IOException ex)
                     {
                         // The file stream is in an unknown state after a failed write, so nothing is retried here.
-                        if (ex is DiskIOException) throw;
+                        if (ex is DiskIOException || ex is SnapshotLostException) throw;
                         failure = ImageWriteError(ex, imagePath, fs);
                     }
                 }
                 }
                 catch (IOException) { if (failure == null) throw; }
                 if (failure != null) throw failure;
-                if (src.BadBytes > 0) ctx.Log(L.F("log.bad", Fmt.Size(src.BadBytes)));
+                // The new image is complete and on the disk (flushed above): only now does it take the place of the old one.
+                int moveErr = ReplaceImage(partial, imagePath);
+                if (moveErr != 0)
+                {
+                    string why = new System.ComponentModel.Win32Exception(moveErr).Message;
+                    ok = true;      // the finished image stays in the .partial file; nothing is deleted
+                    throw new IOException(L.F("err.image.replace", partial, imagePath, Sentence(why)));
+                }
                 ok = true;
+                src.ReportFallbacks(ctx);
+                if (src.BadBytes > 0) ctx.Warn(L.F("log.bad", Fmt.Size(src.BadBytes)));
             }
             finally
             {
-                if (!ok) { try { File.Delete(imagePath); } catch (Exception) { } }
+                if (!ok) { try { File.Delete(partial); } catch (Exception) { } }
+            }
+        }
+
+        /// <summary>
+        /// Renames the finished .partial file to the image name, replacing an older image in one step. An antivirus scanner or the
+        /// search indexer often opens a file that was just closed, so access and sharing errors are repeated for a few seconds.
+        /// Returns 0 or the Windows error.
+        /// </summary>
+        static int ReplaceImage(string partial, string imagePath)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                if (MoveFileExW(partial, imagePath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return 0;
+                int err = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                if ((err != 5 && err != 32) || attempt >= 20) return err;       // 5 ACCESS_DENIED, 32 SHARING_VIOLATION
+                Thread.Sleep(250);
             }
         }
 
@@ -294,6 +362,7 @@ namespace DiskDuplicator
             long skipped = 0, reached = 0;      // reached: chunks done at least once (a reconnect goes back)
             int reconnects = 0;
             ctx.Report(0, size);
+            foreach (string w in src.OpenWarnings) ctx.Remember(w);
             for (long idx = 0; idx < total; idx++)
             {
                 if ((idx & 15) == 0) ctx.Cancel.ThrowIfCancellationRequested();
@@ -319,8 +388,13 @@ namespace DiskDuplicator
             dst.Finish(ctx);
             if (ctx.Phase == 0) ctx.Report(size, size);
             ctx.Log(L.F("log.clonesummary", Fmt.Size(size), Fmt.Size(skipped)));
-            if (src.BadBytes > 0) ctx.Log(L.F("log.bad", Fmt.Size(src.BadBytes)));
-            if (reconnects > 0) ctx.Log(L.F(dst.Verified ? "log.gone.verified" : "log.gone.noverify", reconnects));
+            src.ReportFallbacks(ctx);
+            if (src.BadBytes > 0) ctx.Warn(L.F("log.bad", Fmt.Size(src.BadBytes)));
+            if (reconnects > 0)
+            {
+                if (dst.Verified) ctx.Log(L.F("log.gone.verified", reconnects));
+                else ctx.Warn(L.F("log.gone.noverify", reconnects));
+            }
         }
 
         /// <summary>Restores an image. With openTarget == null it only verifies the image.</summary>

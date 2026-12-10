@@ -274,6 +274,21 @@ namespace DiskDuplicator
             A("info.comp", "compressed", "сжат");
             A("info.short", "Disk {0}  ·  file {1}", "Диск {0}  ·  файл {1}");
 
+            // T10
+            A("run.donewarn", "Done with warnings", "Завершено с предупреждениями");
+            A("log.warnings", "Warnings ({0}):", "Предупреждения ({0}):");
+            A("warn.nonntfs", "Volume {0} ({1}) is copied without a snapshot: snapshots are made only of NTFS volumes. Files that change during the copy may be inconsistent in it.",
+                              "Том {0} ({1}) копируется без снимка: снимки делаются только для томов NTFS. Файлы, изменённые во время копирования, могут оказаться в копии несогласованными.");
+            A("warn.snaplive", "Volume {0} — {1} could not be read from the snapshot and was read from the disk itself; this part may be newer than the rest of the copy.",
+                               "Том {0} — {1} не удалось прочитать из снимка, они прочитаны с самого диска; эта часть может быть новее остальной копии.");
+            A("log.snaptail", "Volume {0} — the last {1} were not returned by the snapshot and were read from the disk itself.",
+                              "Том {0} — последние {1} снимок не отдал, они прочитаны с самого диска.");
+            A("err.snapgone", "Windows deleted the snapshot of volume {0} during the copy, usually because there was not enough room for shadow copies while the disk was busy writing. The copy would be inconsistent, so it was stopped. Run it again when the disk is less busy, or give shadow copies more room (vssadmin resize shadowstorage).",
+                              "Windows удалила снимок тома {0} во время копирования — обычно из-за нехватки места для теневых копий, пока на диск активно шла запись. Копия получилась бы несогласованной, поэтому она остановлена. Запустите копирование снова, когда диск будет менее загружен, или увеличьте место для теневых копий (vssadmin resize shadowstorage).");
+            A("err.image.replace", "The new image is complete in {0}, but it could not take the place of {1}: {2} The old image was left as it was.",
+                                   "Новый образ полностью записан в {0}, но не удалось заменить им {1}: {2} Старый образ оставлен без изменений.");
+            A("cli.exitcodes", "Exit code: 0 success (warnings, if any, are listed at the end), 1 error, 2 wrong arguments.",
+                               "Код выхода: 0 — успех (предупреждения, если есть, перечислены в конце), 1 — ошибка, 2 — неверные аргументы.");
             A("err.open", "Cannot open {0}: {1}", "Не удалось открыть {0}: {1}");
             A("err.admin", "Disk Duplicator needs administrator rights to read and write disks. Start it again and allow the request.",
                            "Для чтения и записи дисков Disk Duplicator нужны права администратора. Запустите программу снова и разрешите запрос.");

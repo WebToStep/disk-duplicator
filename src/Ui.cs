@@ -1072,7 +1072,9 @@ namespace DiskDuplicator
                 cell.Opacity = 1;
                 cell.Background = empty;
             }
-            growingFile = spec.Mode == JobMode.Backup ? spec.Target : null;
+            // The backup writes <image>.partial and renames it at the end; the tile shows how far that file has grown.
+            growingFile = spec.Mode == JobMode.Backup ? Engine.PartialPath(spec.Target) : null;
+            if (growingFile != null) txtDstSub.Text = "";       // not the size of an older image of the same name
             mapFilled = -1;
             flowActive = false;
             BuildFlow();
@@ -1205,6 +1207,7 @@ namespace DiskDuplicator
             if (awake != null) { awake.Dispose(); awake = null; }
             Exception err = task.Exception != null ? task.Exception.GetBaseException() : null;
             bool cancelled = task.IsCanceled || err is OperationCanceledException;
+            bool warned = !cancelled && err == null && ctx != null && ctx.Warnings.Count > 0;
             if (cancelled)
             {
                 SetTaskbar(System.Windows.Shell.TaskbarItemProgressState.None, 0);
@@ -1224,24 +1227,34 @@ namespace DiskDuplicator
             }
             else
             {
-                SetTaskbar(System.Windows.Shell.TaskbarItemProgressState.Normal, 1);       // stays full until the user presses Back
-                txtRunStatus.Text = L.T("run.done") + "  ·  " + Fmt.Time(DateTime.UtcNow - started);
-                txtRunStatus.Foreground = (Brush)Window.FindResource("Good");
-                progress.Foreground = (Brush)Window.FindResource("Good");
+                // Finished, but something was not copied as it should have been (zeros for unreadable sectors, a volume read live...):
+                // not the plain green "done"; the details open with the warnings listed at the end.
+                string ending = warned ? "Warn" : "Good";
+                SetTaskbar(warned ? System.Windows.Shell.TaskbarItemProgressState.Paused : System.Windows.Shell.TaskbarItemProgressState.Normal, 1);   // stays full until the user presses Back
+                txtRunStatus.Text = L.T(warned ? "run.donewarn" : "run.done") + "  ·  " + Fmt.Time(DateTime.UtcNow - started);
+                txtRunStatus.Foreground = (Brush)Window.FindResource(ending);
+                progress.Foreground = (Brush)Window.FindResource(ending);
                 progress.Value = 1000;
                 txtPercent.Text = "100%";
+                if (warned) foreach (string line in ctx.WarningSummary()) logQueue.Enqueue(line);
             }
+            if (growingFile != null && err == null && !cancelled)
+            {
+                try { FileInfo fi = new FileInfo(runSpec.Target); if (fi.Exists) txtDstSub.Text = Fmt.Size(fi.Length); } catch (Exception) { }
+            }
+            growingFile = null;
             runToggles.Visibility = Visibility.Collapsed;       // the choice is final once the job has ended
             flowActive = false;
             BuildFlow();
             bool good = !cancelled && err == null;
-            Brush end = (Brush)Window.FindResource(good ? "Good" : err != null ? "Danger" : "Muted");
+            Brush end = (Brush)Window.FindResource(good ? (warned ? "Warn" : "Good") : err != null ? "Danger" : "Muted");
             if (good) UpdateMap(1, false);
             else if (mapFilled >= 0 && mapFilled < MapCells) { Border cur = (Border)map.Children[mapFilled]; cur.BeginAnimation(UIElement.OpacityProperty, null); cur.Background = end; }
             if (good) foreach (Border cell in map.Children) cell.Background = end;
             tileDstBox.BorderBrush = end;
             iconDst.Stroke = end;
             DrainLog();
+            if (warned) ShowDetails(true);
             if (runSpec != null && runSpec.Mode == JobMode.Verify && !cancelled)
             {
                 if (err == null)
