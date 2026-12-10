@@ -37,7 +37,8 @@ namespace DiskDuplicator
         readonly Button btnOptions, btnEye;
         readonly TextBox txtPwd1, txtPwd2;
         bool pwdShown;
-        readonly CheckBox chkShutdown, chkSound;
+        readonly CheckBox chkShutdown, chkSound, tglSound, tglShutdown;
+        readonly FrameworkElement runToggles;
         readonly DispatcherTimer soundTimer = new DispatcherTimer();
         readonly DispatcherTimer shutdownTimer = new DispatcherTimer();
         int shutdownLeft;
@@ -149,6 +150,10 @@ namespace DiskDuplicator
             txtPwd2.TextChanged += delegate { if (pwdShown) pwd2.Password = txtPwd2.Text; };
             if (Program.DemoOptions) ShowOptions(true);
             chkSound = Get<CheckBox>("ChkSound");
+            tglSound = Get<CheckBox>("TglSound"); tglShutdown = Get<CheckBox>("TglShutdown"); runToggles = Get<FrameworkElement>("RunToggles");
+            // The setup checkboxes stay the single source of truth: a switch only writes through to its checkbox.
+            tglSound.Click += delegate { chkSound.IsChecked = tglSound.IsChecked; };
+            tglShutdown.Click += delegate { chkShutdown.IsChecked = tglShutdown.IsChecked; };
             // The "done" signal repeats once a minute until the user comes back to the window.
             soundTimer.Interval = TimeSpan.FromMinutes(1);
             soundTimer.Tick += delegate { if (Window.IsActive) soundTimer.Stop(); else Sounds.PlayDone(); };
@@ -359,6 +364,7 @@ namespace DiskDuplicator
             Get<FrameworkElement>("InfoSmart").ToolTip = L.T("hint.smart"); Get<FrameworkElement>("InfoGrow").ToolTip = L.T("hint.grow");
             btnEye.ToolTip = L.T(pwdShown ? "tip.hidepwd" : "tip.showpwd");
             chkShutdown.Content = L.T("opt.shutdown"); chkSound.Content = L.T("opt.sound");
+            tglSound.Content = L.T("run.tgl.sound"); tglShutdown.Content = L.T("run.tgl.shutdown");
             btnBrowseSrc.Content = L.T("btn.browse"); btnBrowseDst.Content = L.T("btn.browse");
             btnRefresh.Content = L.T("btn.refresh");
             txtNoSrc.Text = L.T("nodisks"); txtNoDst.Text = L.T("nodisks");
@@ -803,6 +809,7 @@ namespace DiskDuplicator
             btnUpdate.IsEnabled = false;
             soundTimer.Stop();
             if (chkSound.IsChecked == true && !Program.Demo) Sounds.PlayStart();
+            ShowToggles(spec.Mode);
             txtRunStatus.Text = L.T("run.preparing");
             txtRunStatus.Foreground = (Brush)Window.FindResource("Muted");
             progress.Foreground = (Brush)Window.FindResource("Accent");
@@ -837,6 +844,15 @@ namespace DiskDuplicator
         const string IconDisk = "M4,5 h16 a2,2 0 0 1 2,2 v10 a2,2 0 0 1 -2,2 h-16 a2,2 0 0 1 -2,-2 v-10 a2,2 0 0 1 2,-2 z M2,13 h20 M17.5,16 h0.5 M6,16 h5";
         const string IconFile = "M6,2 h8 l5,5 v13 a2,2 0 0 1 -2,2 h-11 a2,2 0 0 1 -2,-2 v-16 a2,2 0 0 1 2,-2 z M14,2 v5 h5 M8,13 h8 M8,17 h5";
         const string IconCheck = "M12,2 a10,10 0 1 0 0.01,0 z M7.5,12.5 l3,3 l6,-6.5";
+
+        /// <summary>Shows the end-of-job switches mirroring the setup options; shutdown does not apply to an image check.</summary>
+        void ShowToggles(JobMode mode)
+        {
+            tglSound.IsChecked = chkSound.IsChecked;
+            tglShutdown.IsChecked = chkShutdown.IsChecked;
+            tglShutdown.Visibility = mode == JobMode.Verify ? Visibility.Collapsed : Visibility.Visible;
+            runToggles.Visibility = Visibility.Visible;
+        }
 
         void ShowDetails(bool on)
         {
@@ -1046,6 +1062,7 @@ namespace DiskDuplicator
                 progress.Value = 1000;
                 txtPercent.Text = "100%";
             }
+            runToggles.Visibility = Visibility.Collapsed;       // the choice is final once the job has ended
             flowActive = false;
             BuildFlow();
             bool good = !cancelled && err == null;
@@ -1193,6 +1210,7 @@ namespace DiskDuplicator
                     setupPanel.Visibility = Visibility.Collapsed;
                     runPanel.Visibility = Visibility.Visible;
                     txtRunTitle.Text = L.T("run.verify");
+                    runToggles.Visibility = Visibility.Collapsed;
                     btnCancel.Content = L.T("btn.back");
                     string img = @"D:\Backups\system.ddup";
                     txtLog.Text = L.F("log.reading", img) + "\r\n" + L.F("info.disk", "Samsung SSD 990 PRO 1TB", Fmt.Size(931L << 30), "GPT") + "\r\n";
@@ -1217,6 +1235,7 @@ namespace DiskDuplicator
                     txtStats.Text = L.F("run.stats", Fmt.Size(398L << 30), Fmt.Size(931L << 30), Fmt.Size(412L << 20), "11:02");
                     JobSpec demo = new JobSpec(); demo.Mode = JobMode.Backup; demo.Source = "disk:0"; demo.Target = @"D:\Backups\system.ddup";
                     ShowDetails(false);
+                    ShowToggles(JobMode.Backup);
                     PrepareVisual(demo);
                     txtDstSub.Text = Fmt.Size(118L << 30);
                     btnCancel.Content = L.T("btn.stop");

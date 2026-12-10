@@ -195,6 +195,8 @@ Two of the options apply to backup, restore and clone alike:
 - **Play a sound when finished** (on by default). A short quiet signal marks the start. A longer and louder one, about five seconds, marks a successful finish; if the program window is not in front, it repeats once a minute until you return to the window. Turning the option off silences both.
 - **Shut down the computer when finished** (off by default). After a successful run a 60-second countdown starts, with a **Cancel shutdown** button. After an error or a stop the computer stays on, so the message remains on screen. The shutdown is not forced: a program with unsaved work can hold it.
 
+Both settings can also be changed while the job is running, with the switches under the animation.
+
 ## Safety checks
 
 Before anything is written to a target disk, the program checks that:
