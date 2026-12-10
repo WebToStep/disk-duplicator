@@ -253,5 +253,29 @@ $wme = WhereOf ("\\" + $env:COMPUTERNAME + "\share\x.ddup") 'wh7.log'
 Check 'path to disks: loopback shares cannot be verified' (($wl[0] -eq 'False') -and ($wl[1] -eq 'True') -and ($w127[1] -eq 'True') -and ($wme[1] -eq 'True'))
 $wrem = WhereOf '\\backup-server.invalid\share\x.ddup' 'wh8.log'
 Check 'path to disks: a share on another computer is on no local disk' (($wrem[0] -eq 'True') -and ($wrem[2] -eq 'True') -and ($wrem[3] -eq ''))
+# T12
+# Unreadable sectors are counted once after a target reconnect (the clone goes back and reads the same range again).
+$hooks4 = 'DDUP_TEST_WAIT_MS','DDUP_TEST_FAIL_WRITE','DDUP_TEST_FAIL_READ','DDUP_TEST_FAIL_READ_CODE','DDUP_TEST_SRC_EXTRA','DDUP_TEST_TRANSIENT_READ','DDUP_TEST_TRANSIENT_READ_TIMES','DDUP_TEST_RETRY_MS','DDUP_TEST_SNAPFILE'
+try {
+    $env:DDUP_TEST_WAIT_MS = '50'; $env:DDUP_TEST_FAIL_WRITE = '52428900'
+    $env:DDUP_TEST_FAIL_READ = '20971620'; $env:DDUP_TEST_FAIL_READ_CODE = '23'
+    Check 'clone, bad sector and target reconnect: bad sector counted once' (((Run @('clone',"`"$src`"","`"$Dir\u1.out`"",'--lang','en','--log',"`"$Dir\u1.log`"")) -eq 0) -and (LogHas "$Dir\u1.log" 'stopped responding') -and (LogMatch "$Dir\u1.log" 'Unreadable areas replaced with zeros: 512 B\b') -and ((Hash "$Dir\u1.out") -eq $h))
+    Remove-Item Env:\DDUP_TEST_FAIL_WRITE; Remove-Item Env:\DDUP_TEST_FAIL_READ; Remove-Item Env:\DDUP_TEST_FAIL_READ_CODE
+    # a source that ends before its reported size (DDUP_TEST_SRC_EXTRA = bytes the file source claims to have beyond its real length)
+    $env:DDUP_TEST_SRC_EXTRA = '2097152'
+    Check 'backup, source ends early: fails, no file' (((Run @('backup',"`"$src`"","`"$Dir\u2.ddup`"",'--lang','en','--log',"`"$Dir\u2.log`"")) -eq 1) -and -not (Test-Path "$Dir\u2.ddup") -and -not (Test-Path "$Dir\u2.ddup.partial"))
+    Check 'backup, source ends early: source-side message' ((LogMatch "$Dir\u2.log" 'The source .* ended at about .*, earlier than its reported size') -and -not (LogHas "$Dir\u2.log" 'Could not write the image'))
+    Check 'clone, source ends early: same message' (((Run @('clone',"`"$src`"","`"$Dir\u3.out`"",'--lang','en','--log',"`"$Dir\u3.log`"")) -eq 1) -and (LogHas "$Dir\u3.log" 'earlier than its reported size'))
+    Remove-Item Env:\DDUP_TEST_SRC_EXTRA
+    # the pause between repeats of a transient error ends when the job is cancelled (the command line cannot cancel: a self-test does)
+    $env:DDUP_TEST_TRANSIENT_READ = '0'; $env:DDUP_TEST_TRANSIENT_READ_TIMES = '1000000'; $env:DDUP_TEST_RETRY_MS = '30000'
+    $sw2 = [Diagnostics.Stopwatch]::StartNew()
+    Check 'retry pause is cancellable' (((Run @('retry-selftest',"`"$src`"",'--log',"`"$Dir\u4.log`"")) -eq 0) -and (LogHas "$Dir\u4.log" 'selftest OK') -and ($sw2.ElapsedMilliseconds -lt 20000))
+    Remove-Item Env:\DDUP_TEST_TRANSIENT_READ; Remove-Item Env:\DDUP_TEST_TRANSIENT_READ_TIMES; Remove-Item Env:\DDUP_TEST_RETRY_MS
+    # the file of snapshot IDs, the cleanup rules and concurrent writers (made-up IDs in a temp file; no real snapshot is touched)
+    $env:DDUP_TEST_SNAPFILE = "$Dir\snapshots.txt"
+    Check 'snapshot registry self-test' (((Run @('snapreg-selftest','--log',"`"$Dir\u5.log`"")) -eq 0) -and (LogHas "$Dir\u5.log" 'selftest OK'))
+} finally { foreach ($v in $hooks4) { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue } }
+
 "--- log of first backup ---"; Get-Content "$Dir\a.log"
 "FAILED: $fail"

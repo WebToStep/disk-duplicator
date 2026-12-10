@@ -262,6 +262,13 @@ namespace DiskDuplicator
             A("log.summary", "Disk {0} → image {1}; skipped as empty: {2}", "Диск {0} → образ {1}; пропущено как пустое: {2}");
             A("log.clonesummary", "Copied {0}; skipped as free space: {1}", "Скопировано {0}; пропущено как свободное место: {1}");
             A("log.bad", "Unreadable areas replaced with zeros: {0}", "Нечитаемые участки заменены нулями: {0}");
+            // T12
+            A("err.srcend", "The source {0} ended at about {1}, earlier than its reported size {2}. The disk may have been disconnected, or the file became shorter.",
+                            "Источник {0} закончился примерно на {1}, раньше заявленного размера {2}. Возможно, диск отключили или файл стал короче.");
+            A("log.snapclean", "Deleted {0} leftover VSS snapshot(s) that an earlier run of this program did not remove.",
+                               "Удалено снимков VSS, оставшихся от прошлых запусков программы: {0}.");
+            A("log.noshutdown.warn", "The computer was not shut down: the job finished with warnings. Check them first.",
+                                     "Компьютер не выключен: задание завершилось с предупреждениями. Сначала проверьте их.");
             A("log.restored", "The disk has been written. Image integrity confirmed.", "Диск записан. Целостность образа подтверждена.");
             A("log.verified", "The image is intact.", "Образ цел.");
             A("log.cancelled", "Stopped by the user.", "Остановлено пользователем.");
