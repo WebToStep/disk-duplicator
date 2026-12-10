@@ -319,6 +319,25 @@ namespace DiskDuplicator
                                    "Список дисков изменился (диск подключили или отключили). Операция не запущена: проверьте диски и выберите заново.");
             A("err.systemtarget", "The disk Windows is running from cannot be overwritten. Start the program from a rescue (WinPE) drive or connect the disk to another computer.",
                                   "Нельзя перезаписать диск, с которого запущена Windows. Запустите программу с загрузочного носителя (WinPE) или подключите диск к другому компьютеру.");
+            // T11
+            A("badge.boot", "BOOT", "ЗАГРУЗОЧНЫЙ");
+            A("badge.pagefile", "PAGE FILE", "ФАЙЛ ПОДКАЧКИ");
+            A("badge.program", "PROGRAM", "ПРОГРАММА");
+            A("badge.tip", "The running Windows or this program needs this disk, so it cannot be chosen as the disk to overwrite.",
+                           "Этот диск нужен работающей Windows или самой программе, поэтому его нельзя выбрать для перезаписи.");
+            A("err.boottarget", "Disk {0} holds the boot partition of the running Windows (the EFI system partition or the active partition with the Windows Boot Manager). Overwriting it would leave this computer unable to start. Nothing was written. To write to this disk, start the program from a rescue (WinPE) drive or connect the disk to another computer.",
+                                "На диске {0} находится загрузочный раздел работающей Windows (системный раздел EFI или активный раздел с диспетчером загрузки Windows). После его перезаписи компьютер не сможет загрузиться. Ничего не записано. Чтобы записать этот диск, запустите программу с загрузочного носителя (WinPE) или подключите диск к другому компьютеру.");
+            A("err.pagefiletarget", "Disk {0} holds a Windows page file ({1}). Windows keeps parts of the memory of running programs there, so overwriting the disk while Windows runs can crash the computer and corrupt what is being written. Nothing was written. Move the page file to another disk (System Properties → Advanced → Performance → Virtual memory), restart the computer and try again.",
+                                    "На диске {0} находится файл подкачки Windows ({1}). Windows хранит в нём часть памяти работающих программ, поэтому перезапись диска во время работы Windows может привести к сбою компьютера и порче записываемых данных. Ничего не записано. Перенесите файл подкачки на другой диск (Свойства системы → Дополнительно → Быстродействие → Виртуальная память), перезагрузите компьютер и попробуйте снова.");
+            A("err.programtarget", "This program is running from Disk {0} ({1}). Overwriting that disk would destroy the program while it works and leave the disk half written. Nothing was written. Copy DiskDuplicator.exe to another disk and start it from there.",
+                                   "Программа запущена с диска {0} ({1}). Перезапись этого диска уничтожила бы программу во время работы, и диск остался бы записанным наполовину. Ничего не записано. Скопируйте DiskDuplicator.exe на другой диск и запустите оттуда.");
+            A("opt.checkfirst", "Check the image before writing", "Проверить образ перед записью");
+            A("hint.checkfirst", "The target disk is erased as soon as writing starts. With this option the whole image is read and checked first, and the disk is touched only if the image is complete and undamaged. It takes about as long as the check of an image.",
+                                 "Целевой диск стирается сразу, как только начинается запись. С этим параметром весь образ сначала читается и проверяется, и диск затрагивается только если образ полный и не повреждён. Это занимает примерно столько же, сколько проверка образа.");
+            A("log.stage1", "Stage 1 of 2: checking the image. The target disk is not touched yet.", "Этап 1 из 2: проверка образа. Целевой диск пока не затрагивается.");
+            A("log.stage2", "Stage 2 of 2: writing.", "Этап 2 из 2: запись.");
+            A("log.lockfailed", "Volume {0} on Disk {1} could not be locked: some program still has files open on it. It is dismounted anyway, as the disk is being overwritten; those programs lose their open files and any unsaved changes in them.",
+                                "Не удалось заблокировать том {0} на диске {1}: какая-то программа держит на нём открытые файлы. Том всё равно отключается, так как диск перезаписывается; эти программы теряют открытые файлы и несохранённые изменения в них.");
             A("err.same", "The source and the target are the same disk.", "Источник и цель — один и тот же диск.");
             A("err.small", "The target disk ({0}) is smaller than required ({1}).", "Целевой диск ({0}) меньше, чем требуется ({1}).");
             A("err.imageontarget", "The image file is stored on the target disk.", "Файл образа находится на целевом диске.");

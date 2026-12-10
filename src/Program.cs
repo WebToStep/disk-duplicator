@@ -134,7 +134,7 @@ namespace DiskDuplicator
         {
             List<string> pos = new List<string>();
             string password = null, logPath = null;
-            bool yes = false, compress = true, vss = true, smart = true, growDisk = true, shutdown = false, verifyWrite = false;
+            bool yes = false, compress = true, vss = true, smart = true, growDisk = true, shutdown = false, verifyWrite = false, checkFirst = false;
             for (int i = 0; i < args.Length; i++)
             {
                 string a = args[i];
@@ -148,6 +148,7 @@ namespace DiskDuplicator
                 else if (a == "--no-grow") growDisk = false;
                 else if (a == "--shutdown") shutdown = true;
                 else if (a == "--verify-write") verifyWrite = true;
+                else if (a == "--check-first") checkFirst = true;      // T11
                 else pos.Add(a);
             }
 
@@ -208,6 +209,8 @@ namespace DiskDuplicator
                     log("known=" + w.Known + " share=" + w.LocalShare + " remote=" + w.Remote + " disks=" + string.Join(",", w.Disks));
                     return 0;
                 }
+                // T11: protection flags of the real disks of this machine (read-only queries).
+                if (cmd == "protect-selftest") return Protect.SelfTest(log);
 #endif
                 if (cmd == "estimate" && pos.Count == 2)
                 {
@@ -221,6 +224,7 @@ namespace DiskDuplicator
 
                 JobSpec spec = new JobSpec();
                 spec.Password = password; spec.Compress = compress; spec.Vss = vss; spec.Smart = smart; spec.Grow = growDisk; spec.VerifyWrite = verifyWrite;
+                spec.CheckFirst = checkFirst;
                 if (cmd == "backup" && pos.Count == 3) { spec.Mode = JobMode.Backup; spec.Source = pos[1]; spec.Target = pos[2]; }
                 else if (cmd == "restore" && pos.Count == 3) { spec.Mode = JobMode.Restore; spec.Source = pos[1]; spec.Target = pos[2]; }
                 else if (cmd == "clone" && pos.Count == 3) { spec.Mode = JobMode.Clone; spec.Source = pos[1]; spec.Target = pos[2]; }

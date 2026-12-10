@@ -320,7 +320,7 @@
           <TextBlock Text="{Binding Subtitle}" Foreground="{StaticResource Muted}" FontFamily="{StaticResource Mono}" FontSize="12" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
         </StackPanel>
         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
-          <Border Visibility="{Binding BadgeVisibility}" BorderBrush="{StaticResource Accent}" BorderThickness="1" CornerRadius="5" Padding="7,2" Margin="0,0,6,0">
+          <Border Visibility="{Binding BadgeVisibility}" ToolTip="{Binding BadgeTip}" Background="Transparent" BorderBrush="{StaticResource Accent}" BorderThickness="1" CornerRadius="5" Padding="7,2" Margin="0,0,6,0">
             <TextBlock Text="{Binding Badge}" Foreground="{StaticResource Accent}" FontSize="10.5" FontWeight="SemiBold"/>
           </Border>
           <Button Tag="health" Style="{StaticResource Flat}" Padding="6,2" Visibility="{Binding HealthVisibility}" ToolTip="{Binding HealthTip}">
@@ -509,6 +509,7 @@
               <StackPanel x:Name="RowSmart" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkSmart" IsChecked="True" Style="{StaticResource Toggle}" Foreground="{StaticResource Text}"/><Border x:Name="InfoSmart" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border></StackPanel>
               <StackPanel x:Name="RowGrow" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkGrow" IsChecked="True" Style="{StaticResource Toggle}" Foreground="{StaticResource Text}"/><Border x:Name="InfoGrow" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border></StackPanel>
               <StackPanel x:Name="RowVerifyWrite" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkVerifyWrite" IsChecked="False" Style="{StaticResource Toggle}" Foreground="{StaticResource Text}"/><Border x:Name="InfoVerifyWrite" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border></StackPanel>
+              <StackPanel x:Name="RowCheckFirst" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkCheckFirst" IsChecked="True" Style="{StaticResource Toggle}" Foreground="{StaticResource Text}"/><Border x:Name="InfoCheckFirst" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border></StackPanel>
               <StackPanel x:Name="RowSound" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkSound" IsChecked="True" Style="{StaticResource Toggle}" Foreground="{StaticResource Text}"/></StackPanel>
               <StackPanel x:Name="RowShutdown" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkShutdown" IsChecked="False" Style="{StaticResource Toggle}" Foreground="{StaticResource Text}"/></StackPanel>
             </StackPanel>

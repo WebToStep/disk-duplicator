@@ -60,7 +60,12 @@ namespace DiskDuplicator
         public string Bus = "";
         public long Size;
         public int SectorSize = 512;
-        public bool IsSystem;
+        public bool IsSystem;           // holds the Windows folder
+        // T11: other reasons why the running Windows needs this disk (Protect.Mark); none of them can be a restore or clone target.
+        public bool IsBoot;             // holds the system partition: EFI system partition or active partition with the boot manager
+        public List<string> PageFiles = new List<string>();     // page files on it, in use or configured
+        public bool HoldsProgram;       // this program runs from it
+        public bool Protected { get { return IsSystem || IsBoot || PageFiles.Count > 0 || HoldsProgram; } }
         public List<VolumeInfo> Volumes = new List<VolumeInfo>();
 
         public string LettersText
@@ -88,8 +93,20 @@ namespace DiskDuplicator
             }
         }
 
-        public string Badge { get { return L.T("badge.system"); } }
-        public Visibility BadgeVisibility { get { return IsSystem ? Visibility.Visible : Visibility.Collapsed; } }
+        /// <summary>The most important reason (system, boot, page file, program); the tooltip lists them all.</summary>
+        public string Badge { get { List<string> b = Badges(); return b.Count > 0 ? b[0] : L.T("badge.system"); } }
+        public Visibility BadgeVisibility { get { return Protected ? Visibility.Visible : Visibility.Collapsed; } }
+        public string BadgeTip { get { return Protected ? string.Join(", ", Badges().ToArray()) + "\n" + L.T("badge.tip") : null; } }
+
+        List<string> Badges()
+        {
+            List<string> b = new List<string>();
+            if (IsSystem) b.Add(L.T("badge.system"));
+            if (IsBoot) b.Add(L.T("badge.boot"));
+            if (PageFiles.Count > 0) b.Add(L.T("badge.pagefile"));
+            if (HoldsProgram) b.Add(L.T("badge.program"));
+            return b;
+        }
     }
 
     internal static class Fmt
@@ -141,6 +158,7 @@ namespace DiskDuplicator
                     disks.Add(d);
                 }
             }
+            Protect.Mark(disks);
             return disks;
         }
 
@@ -981,11 +999,14 @@ namespace DiskDuplicator
             {
                 SafeFileHandle h = Native.CreateFileW(v.Name.TrimEnd('\\'), Native.GENERIC_READ | Native.GENERIC_WRITE, Native.SHARE_RW, IntPtr.Zero, Native.OPEN_EXISTING, 0, IntPtr.Zero);
                 if (h.IsInvalid) { h.Dispose(); continue; }
-                for (int i = 0; i < 5; i++)
+                bool locked = false;
+                for (int i = 0; i < 5 && !locked; i++)
                 {
-                    if (Native.Ioctl(h, Native.FSCTL_LOCK_VOLUME)) break;
-                    Thread.Sleep(300);
+                    locked = Native.Ioctl(h, Native.FSCTL_LOCK_VOLUME);
+                    if (!locked) Thread.Sleep(300);
                 }
+                // T11: dismounted anyway (the disk is being overwritten), but not silently: programs with files open there lose them.
+                if (!locked && log != null) log(L.F("log.lockfailed", v.Letters.Length > 0 ? v.Letters : v.Name.TrimEnd('\\'), d.Number));
                 Native.Ioctl(h, Native.FSCTL_DISMOUNT_VOLUME);
                 locks.Add(h);
                 n++;
@@ -1204,7 +1225,7 @@ namespace DiskDuplicator
                     foreach (DiskInfo x in DiskEnumerator.List())
                         if (x.Number == diskNumber) info = x;
                 if (s.Length == 0 || info == null || d.Length <= 0) { d.Dispose(); return null; }       // still coming up
-                same = s == serial && info.Serial == serial && d.Length == Length && !info.IsSystem;
+                same = s == serial && info.Serial == serial && d.Length == Length && !info.Protected;
                 if (same)
                 {
                     int n = LockVolumes(info);

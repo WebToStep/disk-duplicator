@@ -34,8 +34,8 @@ namespace DiskDuplicator
         readonly ListBox listSrc, listDst;
         readonly TextBox txtSrcFile, txtDstFile, txtLog;
         readonly PasswordBox pwd1, pwd2;
-        readonly CheckBox chkCompress, chkVss, chkSmart, chkConfirm, chkGrow, chkVerifyWrite;
-        readonly FrameworkElement rowCompress, rowVss, rowSmart, rowGrow, rowVerifyWrite, optionsBody;
+        readonly CheckBox chkCompress, chkVss, chkSmart, chkConfirm, chkGrow, chkVerifyWrite, chkCheckFirst;
+        readonly FrameworkElement rowCompress, rowVss, rowSmart, rowGrow, rowVerifyWrite, rowCheckFirst, optionsBody;
         readonly System.Windows.Shapes.Path optArrow;
         readonly Button btnOptions, btnEye;
         readonly TextBox txtPwd1, txtPwd2;
@@ -174,7 +174,8 @@ namespace DiskDuplicator
             pwd1 = Get<PasswordBox>("Pwd1"); pwd2 = Get<PasswordBox>("Pwd2");
             chkCompress = Get<CheckBox>("ChkCompress"); chkVss = Get<CheckBox>("ChkVss");
             chkSmart = Get<CheckBox>("ChkSmart"); chkConfirm = Get<CheckBox>("ChkConfirm");
-            chkGrow = Get<CheckBox>("ChkGrow"); chkVerifyWrite = Get<CheckBox>("ChkVerifyWrite"); rowVerifyWrite = Get<FrameworkElement>("RowVerifyWrite"); chkShutdown = Get<CheckBox>("ChkShutdown");
+            chkGrow = Get<CheckBox>("ChkGrow"); chkVerifyWrite = Get<CheckBox>("ChkVerifyWrite"); rowVerifyWrite = Get<FrameworkElement>("RowVerifyWrite");
+            chkCheckFirst = Get<CheckBox>("ChkCheckFirst"); rowCheckFirst = Get<FrameworkElement>("RowCheckFirst"); chkShutdown = Get<CheckBox>("ChkShutdown");
             rowCompress = Get<FrameworkElement>("RowCompress"); rowVss = Get<FrameworkElement>("RowVss");
             rowSmart = Get<FrameworkElement>("RowSmart"); rowGrow = Get<FrameworkElement>("RowGrow");
             optionsBody = Get<FrameworkElement>("OptionsBody"); optArrow = Get<System.Windows.Shapes.Path>("OptArrow");
@@ -400,6 +401,7 @@ namespace DiskDuplicator
             rowSmart.Visibility = rowVss.Visibility;
             rowGrow.Visibility = Vis(mode == JobMode.Restore || mode == JobMode.Clone);
             rowVerifyWrite.Visibility = rowGrow.Visibility;
+            rowCheckFirst.Visibility = Vis(mode == JobMode.Restore);
 
             lblSrcDisk.Text = L.T("lbl.srcdisk"); lblDstDisk.Text = L.T("lbl.dstdisk");
             lblSrcFile.Text = L.T("lbl.srcfile"); lblDstFile.Text = L.T("lbl.dstfile");
@@ -409,6 +411,7 @@ namespace DiskDuplicator
             chkCompress.Content = L.T("opt.compress"); chkVss.Content = L.T("opt.vss"); chkSmart.Content = L.T("opt.smart");
             chkGrow.Content = L.T("opt.grow"); chkVerifyWrite.Content = L.T("opt.verifywrite");
             Get<FrameworkElement>("InfoVerifyWrite").ToolTip = L.T("hint.verifywrite");
+            chkCheckFirst.Content = L.T("opt.checkfirst"); Get<FrameworkElement>("InfoCheckFirst").ToolTip = L.T("hint.checkfirst");
             Get<FrameworkElement>("InfoCompress").ToolTip = L.T("hint.compress"); Get<FrameworkElement>("InfoVss").ToolTip = L.T("hint.vss");
             Get<FrameworkElement>("InfoSmart").ToolTip = L.T("hint.smart"); Get<FrameworkElement>("InfoGrow").ToolTip = L.T("hint.grow");
             btnEye.ToolTip = L.T(pwdShown ? "tip.hidepwd" : "tip.showpwd");
@@ -432,7 +435,7 @@ namespace DiskDuplicator
             try { disks = Program.Demo ? DemoDisks() : DiskEnumerator.List(); }
             catch (Exception) { disks = new List<DiskInfo>(); }
             List<DiskInfo> targets = new List<DiskInfo>();
-            foreach (DiskInfo d in disks) if (!d.IsSystem) targets.Add(d);
+            foreach (DiskInfo d in disks) if (!d.Protected) targets.Add(d);      // T11: also boot, page file and program disks
             estimates.Clear();
             listSrc.ItemsSource = disks;
             listDst.ItemsSource = targets;
@@ -841,6 +844,7 @@ namespace DiskDuplicator
             s.Smart = chkSmart.IsChecked == true;
             s.Grow = chkGrow.IsChecked == true;
             s.VerifyWrite = chkVerifyWrite.IsChecked == true && (mode == JobMode.Restore || mode == JobMode.Clone);
+            s.CheckFirst = chkCheckFirst.IsChecked == true && mode == JobMode.Restore;
             DiskInfo src = listSrc.SelectedItem as DiskInfo;
             DiskInfo dst = listDst.SelectedItem as DiskInfo;
             string srcFile = txtSrcFile.Text.Trim(), dstFile = txtDstFile.Text.Trim();

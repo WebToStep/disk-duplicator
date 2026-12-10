@@ -19,6 +19,7 @@ namespace DiskDuplicator
         public bool Smart = true;
         public bool Grow = true;        // let the main partition take the extra space of a larger target
         public bool VerifyWrite;        // restore and clone: read the target back after writing it
+        public bool CheckFirst;         // restore: read the whole image first and open the target only if it is intact (T11)
         // The disks as the user saw them when choosing (null from the command line: Run takes them from the list at job start).
         public DiskIdentity SourceId, TargetId;
     }
@@ -140,10 +141,23 @@ namespace DiskDuplicator
 #endif
                 return DiskTarget.OpenFile(spec.Target, required);
             }
-            DiskInfo d = FindDisk(spec.Target, spec.TargetId);
-            if (d.IsSystem) throw new IOException(L.T("err.systemtarget"));
-            if (IsDisk(spec.Source) && FindDisk(spec.Source, spec.SourceId).Number == d.Number) throw new IOException(L.T("err.same"));
+            DiskInfo d = CheckTargetDisk(spec);
             if (d.Size < required) throw new IOException(L.F("err.small", Fmt.Size(d.Size), Fmt.Size(required)));
+            ctx.Log(L.F("log.target", d.Title, Fmt.Size(d.Size)));
+            if (d.Size > required && !spec.Grow) ctx.Log(L.T("log.larger"));
+            return DiskTarget.OpenDisk(d, spec.TargetId ?? DiskIdentity.Of(d), sectorSize, required, spec.Grow, ctx.Log);
+        }
+
+        /// <summary>
+        /// The checks of a disk target that need no size: what the running Windows needs (system, boot, page file, this program),
+        /// the same disk as the source, the image stored on it. Returns the disk; throws when it must not be written.
+        /// </summary>
+        static DiskInfo CheckTargetDisk(JobSpec spec)
+        {
+            DiskInfo d = FindDisk(spec.Target, spec.TargetId);
+            string refusal = Protect.Refusal(d);
+            if (refusal != null) throw new IOException(refusal);
+            if (IsDisk(spec.Source) && FindDisk(spec.Source, spec.SourceId).Number == d.Number) throw new IOException(L.T("err.same"));
             if (!IsDisk(spec.Source))
             {
                 // The physical disks under the image file (seen through subst, mount points, loopback shares and VHDs) ...
@@ -157,9 +171,7 @@ namespace DiskDuplicator
                     if (root.Length > 0 && (" " + v.Letters.ToUpperInvariant() + " ").Contains(" " + root + " "))
                         throw new IOException(L.T("err.imageontarget"));
             }
-            ctx.Log(L.F("log.target", d.Title, Fmt.Size(d.Size)));
-            if (d.Size > required && !spec.Grow) ctx.Log(L.T("log.larger"));
-            return DiskTarget.OpenDisk(d, spec.TargetId ?? DiskIdentity.Of(d), sectorSize, required, spec.Grow, ctx.Log);
+            return d;
         }
 
         /// <summary>Logs how big the image can get and how much room the target has; a warning when it may not fit.</summary>
@@ -204,6 +216,15 @@ namespace DiskDuplicator
                     // The image's sector size is read here, as Engine.Restore passes only the size to the target opener. An unreadable
                     // header gives -1; the restore then fails on that header before it would open the target.
                     int imageSector = DiskIdentity.ImageSectorSize(spec.Source);
+                    if (spec.CheckFirst)
+                    {
+                        // T11: the target is erased as soon as it is opened, so a damaged or incomplete image must be found before
+                        // that. A disk that can never be written is refused first, not after the whole image has been read.
+                        if (IsDisk(spec.Target)) CheckTargetDisk(spec);
+                        ctx.Log(L.T("log.stage1"));
+                        Engine.Restore(spec.Source, spec.Password, null, ctx);      // stops here on any damage or on cancel: nothing opened
+                        ctx.Log(L.T("log.stage2"));
+                    }
                     Engine.Restore(spec.Source, spec.Password, delegate(long size)
                     {
                         DiskTarget dst = OpenTarget(spec, size, imageSector, ctx);

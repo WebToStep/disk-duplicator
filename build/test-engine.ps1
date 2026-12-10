@@ -253,5 +253,22 @@ $wme = WhereOf ("\\" + $env:COMPUTERNAME + "\share\x.ddup") 'wh7.log'
 Check 'path to disks: loopback shares cannot be verified' (($wl[0] -eq 'False') -and ($wl[1] -eq 'True') -and ($w127[1] -eq 'True') -and ($wme[1] -eq 'True'))
 $wrem = WhereOf '\\backup-server.invalid\share\x.ddup' 'wh8.log'
 Check 'path to disks: a share on another computer is on no local disk' (($wrem[0] -eq 'True') -and ($wrem[2] -eq 'True') -and ($wrem[3] -eq ''))
+
+# T11
+# Restore with --check-first: a damaged image is found before the target is opened; a good one is checked, then written.
+$cb = New-Object byte[] (3MB); (New-Object Random 11).NextBytes($cb)
+$cf = "$Dir\cf.out"; [IO.File]::WriteAllBytes($cf, $cb); $cfh = Hash $cf
+$cn = "$Dir\cn.out"; [IO.File]::WriteAllBytes($cn, $cb)
+$pi = [IO.File]::ReadAllBytes("$Dir\b.ddup"); $pi[5000000] = $pi[5000000] -bxor 1; [IO.File]::WriteAllBytes("$Dir\cf.ddup", $pi)
+Check 'restore --check-first, damaged image: fails' ((Run @('restore',"`"$Dir\cf.ddup`"","`"$cf`"",'--check-first','--lang','en','--log',"`"$Dir\cf1.log`"")) -eq 1)
+Check 'restore --check-first, damaged image: target unchanged' ((Hash $cf) -eq $cfh)
+Check 'restore --check-first, damaged image: stopped in stage 1' ((LogHas "$Dir\cf1.log" 'Stage 1 of 2: checking the image') -and -not (LogHas "$Dir\cf1.log" 'Stage 2 of 2'))
+Check 'restore without --check-first, damaged image: fails after changing the target' (((Run @('restore',"`"$Dir\cf.ddup`"","`"$cn`"")) -eq 1) -and ((Hash $cn) -ne $cfh))
+Check 'restore --check-first, good image: succeeds, identical' (((Run @('restore',"`"$Dir\b.ddup`"","`"$cf`"",'--check-first','--lang','en','--log',"`"$Dir\cf2.log`"")) -eq 0) -and ((Hash $cf) -eq $h))
+Check 'restore --check-first, good image: both stages logged' ((Test-Path "$Dir\cf2.log") -and ((Get-Content "$Dir\cf2.log" -Raw) -match '(?s)Stage 1 of 2: checking the image.*The image is intact\..*Stage 2 of 2: writing\..*The disk has been written\.'))
+# Protection flags of the real disks (read-only): the disk with the Windows folder and the disk of the exe must be protected.
+$pr = Run @('protect-selftest','--log',"`"$Dir\pr.log`"")
+if (LogHas "$Dir\pr.log" 'SKIP: no disks') { "SKIP  protected disks: enumeration needs elevation here" }
+else { Check 'protected disks: Windows disk and exe disk flagged' (($pr -eq 0) -and (LogHas "$Dir\pr.log" 'selftest OK')) }
 "--- log of first backup ---"; Get-Content "$Dir\a.log"
 "FAILED: $fail"
