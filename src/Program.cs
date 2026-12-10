@@ -11,9 +11,10 @@ namespace DiskDuplicator
 #if OLDVERSION
         public const string Version = "1.9.0";      // test builds only: lets the updater be tried against a real release
 #else
-        public const string Version = "2.2.0";
+        public const string Version = "2.3.0";
 #endif
         public static bool Demo, DemoUpdate, DemoOptions;
+        public static string DemoRun = "";      // screenshot of the run screen: "", "verifyok" or "verifyfail"
 
         public static bool IsAdmin()
         {
@@ -25,14 +26,23 @@ namespace DiskDuplicator
         static int Main(string[] args)
         {
             Native.SetErrorMode(1);
-            if (args.Length > 0 && args[0] != "--screenshot") return Cli.Run(args);
+
+            // One existing .ddup file as the only argument ("Open with", or dropped on the exe) opens the window, not the command line.
+            string openImage = null;
+            if (args.Length == 1 && args[0].EndsWith(".ddup", StringComparison.OrdinalIgnoreCase))
+            {
+                try { if (File.Exists(args[0])) openImage = Path.GetFullPath(args[0]); }
+                catch (Exception) { }
+            }
+            if (openImage == null && args.Length > 0 && args[0] != "--screenshot") return Cli.Run(args);
 
             // The window always runs elevated: without administrator rights Windows refuses raw disk access.
-            if (args.Length == 0 && !IsAdmin())
+            if ((args.Length == 0 || openImage != null) && !IsAdmin())
             {
                 try
                 {
                     System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location);
+                    if (openImage != null) psi.Arguments = "\"" + openImage + "\"";     // the full path, so the elevated copy finds it
                     psi.UseShellExecute = true;
                     psi.Verb = "runas";
                     System.Diagnostics.Process.Start(psi);
@@ -51,13 +61,15 @@ namespace DiskDuplicator
                 e.Handled = true;
             };
             // --screenshot <file.png> [backup|restore|clone|verify|run] [en|ru]
-            if (args.Length > 3) L.Ru = args[3] == "ru";
-            Demo = args.Length > 0;
-            DemoUpdate = args.Length > 4 && args[4] == "update";
-            DemoOptions = args.Length > 4 && args[4] == "options";
+            if (openImage == null && args.Length > 3) L.Ru = args[3] == "ru";
+            Demo = args.Length > 0 && openImage == null;
+            DemoUpdate = Demo && args.Length > 4 && args[4] == "update";
+            DemoOptions = Demo && args.Length > 4 && args[4] == "options";
+            if (Demo && args.Length > 4 && args[4].StartsWith("verify")) DemoRun = args[4];
             Updater.CleanupOld();
             MainUi ui = new MainUi();
-            if (args.Length > 1)
+            if (openImage != null) ui.OpenImage(openImage, false);
+            else if (args.Length > 1)
             {
                 string view = args.Length > 2 ? args[2] : "backup";
                 JobMode m;
@@ -76,18 +88,50 @@ namespace DiskDuplicator
     ///   health
     ///   update [check]
     ///   backup  &lt;disk:N|file&gt; &lt;image.ddup&gt; [--password P] [--no-compress] [--no-vss] [--no-smart]
-    ///   restore &lt;image.ddup&gt; &lt;disk:N|file&gt; [--password P] --yes
-    ///   clone   &lt;disk:N|file&gt; &lt;disk:N|file&gt; [--no-vss] [--no-smart] --yes
+    ///   restore &lt;image.ddup&gt; &lt;disk:N|file&gt; [--password P] [--verify-write] --yes
+    ///   clone   &lt;disk:N|file&gt; &lt;disk:N|file&gt; [--no-vss] [--no-smart] [--verify-write] --yes
     ///   verify  &lt;image.ddup&gt; [--password P]
     /// Common: --log &lt;file&gt;, --lang en|ru. Exit code 0 on success.
     /// </summary>
     internal static class Cli
     {
+        /// <summary>Hidden command: checks the health score formula on synthetic reports (no hardware needed).</summary>
+        static int HealthSelfTest(Action<string> log)
+        {
+            string[] names = new string[9];
+            int[] want = new int[9];
+            HealthReport[] reps = new HealthReport[9];
+            for (int i = 0; i < reps.Length; i++) reps[i] = new HealthReport();
+
+            names[0] = "good disk, no counters"; want[0] = 100; reps[0].Status = 0;
+            names[1] = "hdd 2 pending, caution"; want[1] = 75; reps[1].Status = 1; reps[1].Pending = 2;
+            names[2] = "nvme 1 media error, caution"; want[2] = 75; reps[2].Status = 1; reps[2].NvmeMedia = 1;
+            names[3] = "ssd life 55, good"; want[3] = 55; reps[3].Status = 0; reps[3].Life = 55;
+            names[4] = "100 reallocated, bad"; want[4] = 35; reps[4].Status = 2; reps[4].Realloc = 100;
+            names[5] = "unknown status"; want[5] = -1; reps[5].Status = -1; reps[5].Life = 50;
+            names[6] = "1 reallocated, good"; want[6] = 95; reps[6].Status = 0; reps[6].Realloc = 1;
+            names[7] = "bad, nothing else"; want[7] = 35; reps[7].Status = 2;
+            names[8] = "ssd life 0"; want[8] = 0; reps[8].Status = 1; reps[8].Life = 0;
+
+            string failed = null;
+            for (int i = 0; i < reps.Length; i++)
+            {
+                Health.ComputeScore(reps[i]);
+                log(names[i] + ": " + reps[i].Score);
+                if (reps[i].Score != want[i] && failed == null) failed = "selftest FAILED: " + names[i] + " expected " + want[i] + " got " + reps[i].Score;
+            }
+            // colour bands
+            if (failed == null && (Health.Band(80) != 0 || Health.Band(79) != 1 || Health.Band(40) != 1 || Health.Band(39) != 2 || Health.Band(-1) != -1))
+                failed = "selftest FAILED: colour bands expected 0/1/1/2/-1";
+            log(failed ?? "selftest OK");
+            return failed == null ? 0 : 1;
+        }
+
         public static int Run(string[] args)
         {
             List<string> pos = new List<string>();
             string password = null, logPath = null;
-            bool yes = false, compress = true, vss = true, smart = true, growDisk = true, shutdown = false;
+            bool yes = false, compress = true, vss = true, smart = true, growDisk = true, shutdown = false, verifyWrite = false;
             for (int i = 0; i < args.Length; i++)
             {
                 string a = args[i];
@@ -100,6 +144,7 @@ namespace DiskDuplicator
                 else if (a == "--no-smart") smart = false;
                 else if (a == "--no-grow") growDisk = false;
                 else if (a == "--shutdown") shutdown = true;
+                else if (a == "--verify-write") verifyWrite = true;
                 else pos.Add(a);
             }
 
@@ -149,8 +194,10 @@ namespace DiskDuplicator
                     return 0;
                 }
 
+                if (cmd == "health-selftest") return HealthSelfTest(log);
+
                 JobSpec spec = new JobSpec();
-                spec.Password = password; spec.Compress = compress; spec.Vss = vss; spec.Smart = smart; spec.Grow = growDisk;
+                spec.Password = password; spec.Compress = compress; spec.Vss = vss; spec.Smart = smart; spec.Grow = growDisk; spec.VerifyWrite = verifyWrite;
                 if (cmd == "backup" && pos.Count == 3) { spec.Mode = JobMode.Backup; spec.Source = pos[1]; spec.Target = pos[2]; }
                 else if (cmd == "restore" && pos.Count == 3) { spec.Mode = JobMode.Restore; spec.Source = pos[1]; spec.Target = pos[2]; }
                 else if (cmd == "clone" && pos.Count == 3) { spec.Mode = JobMode.Clone; spec.Source = pos[1]; spec.Target = pos[2]; }
@@ -158,7 +205,7 @@ namespace DiskDuplicator
                 else
                 {
                     log("Usage: list | health | update [check] | backup <disk:N|file> <image.ddup> | restore <image.ddup> <disk:N|file> --yes | clone <src> <dst> --yes | verify <image.ddup>");
-                    log("Options: --password P  --no-compress  --no-vss  --no-smart  --no-grow  --shutdown  --log file  --lang en|ru");
+                    log("Options: --password P  --no-compress  --no-vss  --no-smart  --no-grow  --verify-write  --shutdown  --log file  --lang en|ru");
                     return 2;
                 }
                 if ((spec.Mode == JobMode.Restore || spec.Mode == JobMode.Clone) && Jobs.IsDisk(spec.Target) && !yes)
@@ -171,7 +218,7 @@ namespace DiskDuplicator
                 ctx.Cancel = CancellationToken.None;
                 ctx.Log = log;
                 DateTime t0 = DateTime.UtcNow;
-                Jobs.Run(spec, ctx);
+                using (new KeepAwake()) Jobs.Run(spec, ctx);
                 if (shutdown && spec.Mode != JobMode.Verify)
                 {
                     log(L.T("log.shutdown"));

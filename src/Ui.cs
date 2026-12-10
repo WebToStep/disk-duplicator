@@ -31,13 +31,14 @@ namespace DiskDuplicator
         readonly ListBox listSrc, listDst;
         readonly TextBox txtSrcFile, txtDstFile, txtLog;
         readonly PasswordBox pwd1, pwd2;
-        readonly CheckBox chkCompress, chkVss, chkSmart, chkConfirm, chkGrow;
-        readonly FrameworkElement rowCompress, rowVss, rowSmart, rowGrow, optionsBody;
+        readonly CheckBox chkCompress, chkVss, chkSmart, chkConfirm, chkGrow, chkVerifyWrite;
+        readonly FrameworkElement rowCompress, rowVss, rowSmart, rowGrow, rowVerifyWrite, optionsBody;
         readonly System.Windows.Shapes.Path optArrow;
         readonly Button btnOptions, btnEye;
         readonly TextBox txtPwd1, txtPwd2;
         bool pwdShown;
-        readonly CheckBox chkShutdown, chkSound;
+        readonly CheckBox chkShutdown, chkSound, tglSound, tglShutdown;
+        readonly FrameworkElement runToggles;
         readonly DispatcherTimer soundTimer = new DispatcherTimer();
         readonly DispatcherTimer shutdownTimer = new DispatcherTimer();
         int shutdownLeft;
@@ -52,6 +53,14 @@ namespace DiskDuplicator
         readonly System.Windows.Shapes.Path iconSrc, iconDst;
         readonly TextBlock txtSrcName, txtSrcSub, txtDstName, txtDstSub;
         readonly Button btnDetails;
+        readonly Border runCard, verifyBox;
+        readonly FrameworkElement progressRow;
+        readonly System.Windows.Shapes.Path verifyIcon;
+        readonly TextBlock txtVerifyHead, txtVerifyLine;
+        readonly System.Windows.Shell.TaskbarItemInfo taskbar = new System.Windows.Shell.TaskbarItemInfo();
+        KeepAwake awake;
+        JobSpec runSpec;
+        int badgeRequest;
         readonly RadioButton navHealth;
         readonly FrameworkElement healthPanel;
         readonly StackPanel healthList;
@@ -67,6 +76,8 @@ namespace DiskDuplicator
         const int MapCells = 192;
         bool flowActive;
         string growingFile;
+        int lastPhase;                  // job phase seen by the last tick: 0 copying, 1 reading the target back
+        long phase0Done, phase0Total;   // last counters seen while copying
         int mapFilled = -1;
 
         // running job
@@ -126,7 +137,7 @@ namespace DiskDuplicator
             pwd1 = Get<PasswordBox>("Pwd1"); pwd2 = Get<PasswordBox>("Pwd2");
             chkCompress = Get<CheckBox>("ChkCompress"); chkVss = Get<CheckBox>("ChkVss");
             chkSmart = Get<CheckBox>("ChkSmart"); chkConfirm = Get<CheckBox>("ChkConfirm");
-            chkGrow = Get<CheckBox>("ChkGrow"); chkShutdown = Get<CheckBox>("ChkShutdown");
+            chkGrow = Get<CheckBox>("ChkGrow"); chkVerifyWrite = Get<CheckBox>("ChkVerifyWrite"); rowVerifyWrite = Get<FrameworkElement>("RowVerifyWrite"); chkShutdown = Get<CheckBox>("ChkShutdown");
             rowCompress = Get<FrameworkElement>("RowCompress"); rowVss = Get<FrameworkElement>("RowVss");
             rowSmart = Get<FrameworkElement>("RowSmart"); rowGrow = Get<FrameworkElement>("RowGrow");
             optionsBody = Get<FrameworkElement>("OptionsBody"); optArrow = Get<System.Windows.Shapes.Path>("OptArrow");
@@ -139,6 +150,10 @@ namespace DiskDuplicator
             txtPwd2.TextChanged += delegate { if (pwdShown) pwd2.Password = txtPwd2.Text; };
             if (Program.DemoOptions) ShowOptions(true);
             chkSound = Get<CheckBox>("ChkSound");
+            tglSound = Get<CheckBox>("TglSound"); tglShutdown = Get<CheckBox>("TglShutdown"); runToggles = Get<FrameworkElement>("RunToggles");
+            // The setup checkboxes stay the single source of truth: a switch only writes through to its checkbox.
+            tglSound.Click += delegate { chkSound.IsChecked = tglSound.IsChecked; };
+            tglShutdown.Click += delegate { chkShutdown.IsChecked = tglShutdown.IsChecked; };
             // The "done" signal repeats once a minute until the user comes back to the window.
             soundTimer.Interval = TimeSpan.FromMinutes(1);
             soundTimer.Tick += delegate { if (Window.IsActive) soundTimer.Stop(); else Sounds.PlayDone(); };
@@ -154,7 +169,13 @@ namespace DiskDuplicator
                     DwmSetWindowAttribute(new System.Windows.Interop.WindowInteropHelper(Window).Handle, 33, ref round, 4);
                 }
                 catch (Exception) { }
+                // Files dropped on the window (see Native.AllowFileDrops for why this is not the usual WPF drag-and-drop).
+                IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(Window).Handle;
+                Native.AllowFileDrops(hwnd);
+                System.Windows.Interop.HwndSource hs = System.Windows.Interop.HwndSource.FromHwnd(hwnd);
+                if (hs != null) hs.AddHook(WndProc);
             };
+            Window.Loaded += delegate { Native.AllowFileDrops(new System.Windows.Interop.WindowInteropHelper(Window).Handle); };
             progress = Get<ProgressBar>("Progress");
             flow = Get<Canvas>("Flow"); map = Get<UniformGrid>("Map");
             tileSrcBox = Get<Border>("TileSrcBox"); tileDstBox = Get<Border>("TileDstBox"); logBox = Get<Border>("LogBox");
@@ -162,12 +183,18 @@ namespace DiskDuplicator
             txtSrcName = Get<TextBlock>("TxtSrcName"); txtSrcSub = Get<TextBlock>("TxtSrcSub");
             txtDstName = Get<TextBlock>("TxtDstName"); txtDstSub = Get<TextBlock>("TxtDstSub");
             btnDetails = Get<Button>("BtnDetails");
+            runCard = Get<Border>("RunCard"); verifyBox = Get<Border>("VerifyBox"); progressRow = Get<FrameworkElement>("ProgressRow");
+            verifyIcon = Get<System.Windows.Shapes.Path>("VerifyIcon");
+            txtVerifyHead = Get<TextBlock>("TxtVerifyHead"); txtVerifyLine = Get<TextBlock>("TxtVerifyLine");
+            Window.TaskbarItemInfo = taskbar;
             navHealth = Get<RadioButton>("NavHealth"); healthPanel = Get<FrameworkElement>("HealthPanel");
             healthList = Get<StackPanel>("HealthList");
             txtHealthTitle = Get<TextBlock>("TxtHealthTitle"); txtHealthSub = Get<TextBlock>("TxtHealthSub");
             btnHealthRefresh = Get<Button>("BtnHealthRefresh");
             navHealth.Checked += delegate { healthView = true; setupPanel.Visibility = Visibility.Collapsed; healthPanel.Visibility = Visibility.Visible; LoadHealth(); };
             btnHealthRefresh.Click += delegate { LoadHealth(); };
+            listSrc.AddHandler(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, new RoutedEventHandler(OnDiskListButton));
+            listDst.AddHandler(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, new RoutedEventHandler(OnDiskListButton));
             btnDetails.Click += delegate { ShowDetails(logBox.Visibility != Visibility.Visible); };
             flow.SizeChanged += delegate { BuildFlow(); };
             for (int i = 0; i < MapCells; i++)
@@ -323,6 +350,7 @@ namespace DiskDuplicator
             rowVss.Visibility = Vis(mode == JobMode.Backup || mode == JobMode.Clone);
             rowSmart.Visibility = rowVss.Visibility;
             rowGrow.Visibility = Vis(mode == JobMode.Restore || mode == JobMode.Clone);
+            rowVerifyWrite.Visibility = rowGrow.Visibility;
 
             lblSrcDisk.Text = L.T("lbl.srcdisk"); lblDstDisk.Text = L.T("lbl.dstdisk");
             lblSrcFile.Text = L.T("lbl.srcfile"); lblDstFile.Text = L.T("lbl.dstfile");
@@ -330,11 +358,13 @@ namespace DiskDuplicator
             lblOptions.Text = L.T("lbl.options");
             txtPwdHint.Text = L.T(mode == JobMode.Backup ? "hint.password" : "hint.password.open");
             chkCompress.Content = L.T("opt.compress"); chkVss.Content = L.T("opt.vss"); chkSmart.Content = L.T("opt.smart");
-            chkGrow.Content = L.T("opt.grow");
+            chkGrow.Content = L.T("opt.grow"); chkVerifyWrite.Content = L.T("opt.verifywrite");
+            Get<FrameworkElement>("InfoVerifyWrite").ToolTip = L.T("hint.verifywrite");
             Get<FrameworkElement>("InfoCompress").ToolTip = L.T("hint.compress"); Get<FrameworkElement>("InfoVss").ToolTip = L.T("hint.vss");
             Get<FrameworkElement>("InfoSmart").ToolTip = L.T("hint.smart"); Get<FrameworkElement>("InfoGrow").ToolTip = L.T("hint.grow");
             btnEye.ToolTip = L.T(pwdShown ? "tip.hidepwd" : "tip.showpwd");
             chkShutdown.Content = L.T("opt.shutdown"); chkSound.Content = L.T("opt.sound");
+            tglSound.Content = L.T("run.tgl.sound"); tglShutdown.Content = L.T("run.tgl.shutdown");
             btnBrowseSrc.Content = L.T("btn.browse"); btnBrowseDst.Content = L.T("btn.browse");
             btnRefresh.Content = L.T("btn.refresh");
             txtNoSrc.Text = L.T("nodisks"); txtNoDst.Text = L.T("nodisks");
@@ -358,6 +388,80 @@ namespace DiskDuplicator
             foreach (DiskInfo d in targets) if (d.Number == dst) listDst.SelectedItem = d;
             txtNoSrc.Visibility = Vis(disks.Count == 0);
             txtNoDst.Visibility = Vis(targets.Count == 0);
+            LoadBadges(disks);
+        }
+
+        /// <summary>The health percentage on a disk card: opens the Disk health page (not while a job runs, when navigation is off).</summary>
+        void OnDiskListButton(object sender, RoutedEventArgs e)
+        {
+            FrameworkElement b = e.OriginalSource as FrameworkElement;
+            if (b == null || !"health".Equals(b.Tag)) return;
+            e.Handled = true;
+            if (navHealth.IsEnabled) navHealth.IsChecked = true;
+        }
+
+        /// <summary>Reads drive health in the background and shows the health percentage on the cards; the list is never held up.</summary>
+        void LoadBadges(List<DiskInfo> disks)
+        {
+            int request = ++badgeRequest;
+            if (disks.Count == 0) return;
+            if (Program.Demo) { ApplyBadges(disks, DemoHealth()); return; }
+            Task<List<HealthReport>> t = Task.Factory.StartNew<List<HealthReport>>(delegate { return Health.ReadAll(); });
+            t.ContinueWith(delegate(Task<List<HealthReport>> done)
+            {
+                if (done.Exception != null) return;     // not readable (for example without administrator rights): no percentage
+                Window.Dispatcher.BeginInvoke(new Action(delegate { if (request == badgeRequest) ApplyBadges(disks, done.Result); }));
+            });
+        }
+
+        static void ApplyBadges(List<DiskInfo> disks, List<HealthReport> reports)
+        {
+            foreach (HealthReport r in reports)
+            {
+                if (r.Disk == null) continue;
+                foreach (DiskInfo d in disks)
+                {
+                    if (d.Number != r.Disk.Number) continue;
+                    string why = r.Notes.Count > 0 ? r.Notes[0] : Health.StatusText(r.Status);
+                    d.SetHealth(r.Score, why + "\n" + L.T("health.badge.hint"));
+                }
+            }
+        }
+
+        /// <summary>Opens an image in the source field, as the Browse button would. Used for the command line and for drops.</summary>
+        public void OpenImage(string path, bool stayInVerify)
+        {
+            SelectMode(stayInVerify && mode == JobMode.Verify ? JobMode.Verify : JobMode.Restore);
+            txtSrcFile.Text = path;
+            UpdateImageInfo();
+        }
+
+        IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (msg == Native.WM_DROPFILES)
+            {
+                string file = Native.FirstDroppedFile(wParam);
+                handled = true;
+                Window.Dispatcher.BeginInvoke(new Action(delegate { OnFileDropped(file); }));      // after Explorer has been released
+            }
+            return IntPtr.Zero;
+        }
+
+        void OnFileDropped(string path)
+        {
+            // Not while a job runs, a result is on screen, or the erase confirmation is open.
+            if (running || updating || overlay.Visibility == Visibility.Visible || runPanel.Visibility == Visibility.Visible) return;
+            try { if (path == null || !path.EndsWith(".ddup", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return; }
+            catch (Exception) { return; }
+            OpenImage(path, true);
+            if (Window.WindowState == WindowState.Minimized) Window.WindowState = WindowState.Normal;
+            Window.Activate();
+        }
+
+        void SetTaskbar(System.Windows.Shell.TaskbarItemProgressState state, double value)
+        {
+            taskbar.ProgressState = state;
+            taskbar.ProgressValue = value;
         }
 
         /// <summary>Sample disks for documentation screenshots, so they show nothing about the real machine.</summary>
@@ -443,9 +547,11 @@ namespace DiskDuplicator
             left.Children.Add(subText);
             head.Children.Add(left);
             Border badge = new Border();
-            badge.BorderBrush = status; badge.BorderThickness = new Thickness(1); badge.CornerRadius = new CornerRadius(6);
+            int band = Health.Band(r.Score);
+            Brush badgeBrush = band < 0 ? status : Res(band == 0 ? "Good" : band == 1 ? "Warn" : "Danger");     // same colour as the percentage on the disk cards
+            badge.BorderBrush = badgeBrush; badge.BorderThickness = new Thickness(1); badge.CornerRadius = new CornerRadius(6);
             badge.Padding = new Thickness(10, 4, 10, 4); badge.VerticalAlignment = VerticalAlignment.Top; badge.Margin = new Thickness(12, 0, 0, 0);
-            badge.Child = Tb(Health.StatusText(r.Status), status, 11.5, true, false);
+            badge.Child = Tb(r.Score >= 0 ? r.Score + "%  ·  " + Health.StatusText(r.Status) : Health.StatusText(r.Status), badgeBrush, 11.5, true, false);
             Grid.SetColumn(badge, 1);
             head.Children.Add(badge);
             sp.Children.Add(head);
@@ -558,7 +664,7 @@ namespace DiskDuplicator
             HealthReport b = new HealthReport();
             b.Disk = disks[1]; b.Status = 1; b.Kind = "HDD"; b.Firmware = "01.01A01"; b.Ata = true;
             b.Temp = 36; b.Hours = 31544; b.Cycles = 2210;
-            b.Notes.Add(L.F("health.note.realloc", 8));
+            b.Notes.Add(L.F("health.note.realloc", 8)); b.Realloc = 8;
             string[][] rows =
             {
                 new string[] { "01", "1", "200", "200", "51", "0" }, new string[] { "03", "3", "173", "170", "21", "4316" },
@@ -576,6 +682,13 @@ namespace DiskDuplicator
                 b.Attrs.Add(x);
             }
             list.Add(b);
+
+            HealthReport c = new HealthReport();
+            c.Disk = disks[2]; c.Status = 0; c.Kind = "SSD"; c.Firmware = "2.01";
+            c.Temp = 33; c.Hours = 1204; c.Cycles = 310;
+            list.Add(c);
+
+            foreach (HealthReport r in list) Health.ComputeScore(r);
             return list;
         }
 
@@ -642,6 +755,7 @@ namespace DiskDuplicator
             s.Vss = chkVss.IsChecked == true;
             s.Smart = chkSmart.IsChecked == true;
             s.Grow = chkGrow.IsChecked == true;
+            s.VerifyWrite = chkVerifyWrite.IsChecked == true && (mode == JobMode.Restore || mode == JobMode.Clone);
             DiskInfo src = listSrc.SelectedItem as DiskInfo;
             DiskInfo dst = listDst.SelectedItem as DiskInfo;
             string srcFile = txtSrcFile.Text.Trim(), dstFile = txtDstFile.Text.Trim();
@@ -695,6 +809,7 @@ namespace DiskDuplicator
             btnUpdate.IsEnabled = false;
             soundTimer.Stop();
             if (chkSound.IsChecked == true && !Program.Demo) Sounds.PlayStart();
+            ShowToggles(spec.Mode);
             txtRunStatus.Text = L.T("run.preparing");
             txtRunStatus.Foreground = (Brush)Window.FindResource("Muted");
             progress.Foreground = (Brush)Window.FindResource("Accent");
@@ -703,10 +818,17 @@ namespace DiskDuplicator
             txtStats.Text = "";
             txtLog.Clear();
             ShowDetails(false);
+            runSpec = spec;
+            verifyBox.Visibility = Visibility.Collapsed;
+            runCard.Visibility = txtRunStatus.Visibility = progressRow.Visibility = txtStats.Visibility = Visibility.Visible;
+            SetTaskbar(System.Windows.Shell.TaskbarItemProgressState.Indeterminate, 0);
+            if (awake != null) awake.Dispose();
+            awake = new KeepAwake();
             PrepareVisual(spec);
             btnCancel.Content = L.T("btn.stop");
             btnCancel.IsEnabled = true;
             samples.Clear();
+            lastPhase = 0; phase0Done = 0; phase0Total = 0;
 
             cts = new CancellationTokenSource();
             ctx = new JobContext();
@@ -722,6 +844,15 @@ namespace DiskDuplicator
         const string IconDisk = "M4,5 h16 a2,2 0 0 1 2,2 v10 a2,2 0 0 1 -2,2 h-16 a2,2 0 0 1 -2,-2 v-10 a2,2 0 0 1 2,-2 z M2,13 h20 M17.5,16 h0.5 M6,16 h5";
         const string IconFile = "M6,2 h8 l5,5 v13 a2,2 0 0 1 -2,2 h-11 a2,2 0 0 1 -2,-2 v-16 a2,2 0 0 1 2,-2 z M14,2 v5 h5 M8,13 h8 M8,17 h5";
         const string IconCheck = "M12,2 a10,10 0 1 0 0.01,0 z M7.5,12.5 l3,3 l6,-6.5";
+
+        /// <summary>Shows the end-of-job switches mirroring the setup options; shutdown does not apply to an image check.</summary>
+        void ShowToggles(JobMode mode)
+        {
+            tglSound.IsChecked = chkSound.IsChecked;
+            tglShutdown.IsChecked = chkShutdown.IsChecked;
+            tglShutdown.Visibility = mode == JobMode.Verify ? Visibility.Collapsed : Visibility.Visible;
+            runToggles.Visibility = Visibility.Visible;
+        }
 
         void ShowDetails(bool on)
         {
@@ -856,20 +987,34 @@ namespace DiskDuplicator
         void OnTick()
         {
             DrainLog();
+            int phase = ctx.Phase;
             long done = ctx.Done, total = ctx.Total;
             DateTime now = DateTime.UtcNow;
+            if (phase == 1 && lastPhase == 0)
+            {
+                // Reading the target back: the counters restart from zero. Forget the copy's speed samples, keep the map full and the flow running.
+                lastPhase = 1;
+                samples.Clear();
+                UpdateMap(1, false);
+                if (!flowActive && !task.IsCompleted) { flowActive = true; BuildFlow(); }
+                if (!task.IsCompleted) txtRunStatus.Text = L.T("run.verifying");
+                // Phase is set a moment before the counters restart; do not show the last copy values as read-back progress.
+                if (done == phase0Done && total == phase0Total) done = 0;
+            }
+            else if (phase == 0) { phase0Done = done; phase0Total = total; }
             if (total > 0)
             {
                 double f = Math.Min(1.0, (double)done / total);
                 progress.Value = f * 1000;
                 txtPercent.Text = (f * 100).ToString("0.0") + "%";
+                if (done > 0 && !task.IsCompleted) SetTaskbar(System.Windows.Shell.TaskbarItemProgressState.Normal, f);
                 if (!flowActive && done > 0 && !task.IsCompleted) { flowActive = true; BuildFlow(); }
-                UpdateMap(f, true);
+                if (phase == 0) UpdateMap(f, true);
                 if (growingFile != null)
                 {
                     try { FileInfo fi = new FileInfo(growingFile); if (fi.Exists) txtDstSub.Text = Fmt.Size(fi.Length); } catch (Exception) { }
                 }
-                if (!task.IsCompleted && done > 0 && txtRunStatus.Text == L.T("run.preparing")) txtRunStatus.Text = L.T("run.working");
+                if (phase == 0 && !task.IsCompleted && done > 0 && txtRunStatus.Text == L.T("run.preparing")) txtRunStatus.Text = L.T("run.working");
 
                 samples.Enqueue(new KeyValuePair<DateTime, long>(now, done));
                 while (samples.Count > 2 && (now - samples.Peek().Key).TotalSeconds > 8) samples.Dequeue();
@@ -888,15 +1033,21 @@ namespace DiskDuplicator
         {
             timer.Stop();
             running = false;
+            if (awake != null) { awake.Dispose(); awake = null; }
             Exception err = task.Exception != null ? task.Exception.GetBaseException() : null;
             bool cancelled = task.IsCanceled || err is OperationCanceledException;
             if (cancelled)
             {
-                txtRunStatus.Text = L.T("run.cancelled");
+                SetTaskbar(System.Windows.Shell.TaskbarItemProgressState.None, 0);
+                bool inReadBack = ctx != null && ctx.Phase == 1;
+                txtRunStatus.Text = L.T("run.cancelled") + (inReadBack ? ". " + L.T("run.cancelled.verify") : "");
                 logQueue.Enqueue(L.T("log.cancelled"));
+                if (inReadBack) logQueue.Enqueue(L.T("run.cancelled.verify"));
             }
             else if (err != null)
             {
+                // A red bar needs some length to be seen at all.
+                SetTaskbar(System.Windows.Shell.TaskbarItemProgressState.Error, Math.Max(0.1, taskbar.ProgressValue));
                 txtRunStatus.Text = L.T("run.failed") + ": " + err.Message;
                 txtRunStatus.Foreground = (Brush)Window.FindResource("Danger");
                 progress.Foreground = (Brush)Window.FindResource("Danger");
@@ -904,12 +1055,14 @@ namespace DiskDuplicator
             }
             else
             {
+                SetTaskbar(System.Windows.Shell.TaskbarItemProgressState.Normal, 1);       // stays full until the user presses Back
                 txtRunStatus.Text = L.T("run.done") + "  ·  " + Fmt.Time(DateTime.UtcNow - started);
                 txtRunStatus.Foreground = (Brush)Window.FindResource("Good");
                 progress.Foreground = (Brush)Window.FindResource("Good");
                 progress.Value = 1000;
                 txtPercent.Text = "100%";
             }
+            runToggles.Visibility = Visibility.Collapsed;       // the choice is final once the job has ended
             flowActive = false;
             BuildFlow();
             bool good = !cancelled && err == null;
@@ -920,6 +1073,22 @@ namespace DiskDuplicator
             tileDstBox.BorderBrush = end;
             iconDst.Stroke = end;
             DrainLog();
+            if (runSpec != null && runSpec.Mode == JobMode.Verify && !cancelled)
+            {
+                if (err == null)
+                {
+                    long fileLen = 0;
+                    try { fileLen = new FileInfo(runSpec.Source).Length; } catch (Exception) { }
+                    ShowVerifyResult(true, L.T("verify.ok"), L.F("verify.ok.line", Fmt.Size(ctx.Total), Fmt.Size(fileLen), Fmt.Time(DateTime.UtcNow - started)));
+                }
+                else
+                {
+                    // Damage is told apart from "could not even open it": wrong password, not an image, a newer format, a locked file.
+                    string m = err.Message;
+                    bool cantOpen = !(err is ImageException) || m == L.T("err.password") || m == L.T("err.needpassword") || m == L.T("err.notimage") || m == L.T("err.version");
+                    ShowVerifyResult(false, L.T(cantOpen ? "verify.cantopen" : "verify.bad"), m);
+                }
+            }
             btnCancel.Content = L.T("btn.back");
             btnCancel.IsEnabled = true;
             cts.Dispose();
@@ -929,7 +1098,7 @@ namespace DiskDuplicator
                 Sounds.PlayDone();
                 if (!Window.IsActive) soundTimer.Start();
             }
-            if (good && chkShutdown.IsChecked == true && !Program.Demo)
+            if (good && chkShutdown.IsChecked == true && !Program.Demo && runSpec.Mode != JobMode.Verify)     // the option is hidden for verification
             {
                 // A minute to change one's mind; only after a successful run, so an error stays on screen.
                 doneText = txtRunStatus.Text;
@@ -938,6 +1107,23 @@ namespace DiskDuplicator
                 btnCancel.Content = L.T("btn.noshutdown");
                 shutdownTimer.Start();
             }
+        }
+
+        const string IconCross = "M12,2 a10,10 0 1 0 0.01,0 z M8.5,8.5 l7,7 M15.5,8.5 l-7,7";
+
+        /// <summary>The outcome of an image check, shown in place of the copy animation. Damage opens the details at once.</summary>
+        void ShowVerifyResult(bool ok, string head, string line)
+        {
+            Brush c = Res(ok ? "Good" : "Danger");
+            verifyIcon.Data = Geometry.Parse(ok ? IconCheck : IconCross);
+            verifyIcon.Stroke = c;
+            txtVerifyHead.Text = head;
+            txtVerifyHead.Foreground = ok ? Res("Text") : c;
+            txtVerifyLine.Text = line;
+            runCard.Visibility = txtRunStatus.Visibility = progressRow.Visibility = txtStats.Visibility = Visibility.Collapsed;
+            verifyBox.Visibility = Visibility.Visible;
+            verifyBox.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromSeconds(0.45)));
+            ShowDetails(!ok);
         }
 
         void ShowOptions(bool open)
@@ -988,6 +1174,7 @@ namespace DiskDuplicator
                 btnCancel.Content = L.T("btn.back");
                 return;
             }
+            SetTaskbar(System.Windows.Shell.TaskbarItemProgressState.None, 0);
             runPanel.Visibility = Visibility.Collapsed;
             setupPanel.Visibility = Visibility.Visible;
             SetNavEnabled(true);
@@ -1017,7 +1204,28 @@ namespace DiskDuplicator
             {
                 if (listSrc.Items.Count > 0) listSrc.SelectedIndex = 0;
                 if (listDst.Items.Count > 1) listDst.SelectedIndex = 1;
-                if (demoRun)
+                if (demoRun && Program.DemoRun.Length > 0)
+                {
+                    // Result of an image check: "verifyok" or "verifyfail".
+                    setupPanel.Visibility = Visibility.Collapsed;
+                    runPanel.Visibility = Visibility.Visible;
+                    txtRunTitle.Text = L.T("run.verify");
+                    runToggles.Visibility = Visibility.Collapsed;
+                    btnCancel.Content = L.T("btn.back");
+                    string img = @"D:\Backups\system.ddup";
+                    txtLog.Text = L.F("log.reading", img) + "\r\n" + L.F("info.disk", "Samsung SSD 990 PRO 1TB", Fmt.Size(931L << 30), "GPT") + "\r\n";
+                    if (Program.DemoRun == "verifyok")
+                    {
+                        txtLog.AppendText(L.T("log.verified"));
+                        ShowVerifyResult(true, L.T("verify.ok"), L.F("verify.ok.line", Fmt.Size(931L << 30), Fmt.Size(118L << 30), "09:41"));
+                    }
+                    else
+                    {
+                        txtLog.AppendText(L.F("log.error", L.F("err.chunk", 48213)));
+                        ShowVerifyResult(false, L.T("verify.bad"), L.F("err.chunk", 48213));
+                    }
+                }
+                else if (demoRun)
                 {
                     setupPanel.Visibility = Visibility.Collapsed;
                     runPanel.Visibility = Visibility.Visible;
@@ -1027,6 +1235,7 @@ namespace DiskDuplicator
                     txtStats.Text = L.F("run.stats", Fmt.Size(398L << 30), Fmt.Size(931L << 30), Fmt.Size(412L << 20), "11:02");
                     JobSpec demo = new JobSpec(); demo.Mode = JobMode.Backup; demo.Source = "disk:0"; demo.Target = @"D:\Backups\system.ddup";
                     ShowDetails(false);
+                    ShowToggles(JobMode.Backup);
                     PrepareVisual(demo);
                     txtDstSub.Text = Fmt.Size(118L << 30);
                     btnCancel.Content = L.T("btn.stop");

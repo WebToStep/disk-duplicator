@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Management;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Windows;
@@ -23,8 +24,36 @@ namespace DiskDuplicator
         public bool SingleExtent;
     }
 
-    public sealed class DiskInfo
+    public sealed class DiskInfo : INotifyPropertyChanged
     {
+        public event PropertyChangedEventHandler PropertyChanged;
+
+        // Health arrives later than the list, so the card is told to redraw its percentage.
+        int healthScore = -1;
+        string healthTip = "";
+        static readonly System.Windows.Media.Brush GoodBrush = Frozen(0x8D, 0xBF, 0x8B), WarnBrush = Frozen(0xE2, 0xB4, 0x55), DangerBrush = Frozen(0xE5, 0x60, 0x4D);
+
+        static System.Windows.Media.Brush Frozen(byte r, byte g, byte b)
+        {
+            System.Windows.Media.SolidColorBrush br = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(r, g, b));
+            br.Freeze();
+            return br;
+        }
+
+        /// <summary>Called on the UI thread with the drive's health score (0..100, -1 unknown) and the tooltip text.</summary>
+        public void SetHealth(int score, string tip)
+        {
+            healthScore = score; healthTip = tip ?? "";
+            if (PropertyChanged == null) return;
+            foreach (string n in new string[] { "HealthText", "HealthVisibility", "HealthBrush", "HealthTip" })
+                PropertyChanged(this, new PropertyChangedEventArgs(n));
+        }
+
+        public string HealthText { get { return healthScore >= 0 ? healthScore + "%" : ""; } }
+        public Visibility HealthVisibility { get { return healthScore >= 0 ? Visibility.Visible : Visibility.Collapsed; } }
+        public System.Windows.Media.Brush HealthBrush { get { int b = Health.Band(healthScore); return b == 2 ? DangerBrush : b == 1 ? WarnBrush : GoodBrush; } }
+        public string HealthTip { get { return healthTip; } }
+
         public int Number;
         public string Model = "";
         public string Serial = "";
@@ -509,7 +538,7 @@ namespace DiskDuplicator
         public int TableLength;                     // bytes at the start of the disk that hold the partition table
         public long GrowOffset = -1, GrowLength;    // partition to extend, in bytes
         public List<long[]> Moves = new List<long[]>();     // { start, end, delta } in bytes of the source layout
-        public long DropFrom = -1;                  // source bytes from here on (the old backup GPT) are not written
+        public long DropFrom = -1;                  // source bytes from here on are not written, except those inside a move
         public bool NothingToGrow;
 
         static readonly byte[] BasicData = new Guid("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7").ToByteArray();
@@ -601,7 +630,10 @@ namespace DiskDuplicator
                     Put(ent, target.Index * size + 40, target.Last + delta);
                     plan.GrowOffset = target.First * S;
                     plan.GrowLength = (target.Last + delta - target.First + 1) * S;
-                    plan.DropFrom = (oldLastUsable + 1) * S;
+                    // Everything after the old end of the grown partition is either a moved partition or unallocated space
+                    // (gaps, the old backup GPT). Written unshifted, the unallocated bytes would land in the new space or,
+                    // when the shift is small, on top of a moved partition; so only the moves are written there.
+                    plan.DropFrom = (target.Last + 1) * S;
                 }
                 else plan.NothingToGrow = true;
             }
@@ -691,6 +723,9 @@ namespace DiskDuplicator
         bool deferFirst, grow;
         byte[] first;
         int firstLen;
+        int headLen;                // bytes of the first chunk that Complete writes (all of it unless verifying)
+        int headCheck;              // bytes at the start of the disk read back after the table is live
+        WriteCheck check;           // null unless the write is verified
         byte[] zeros;
         long sourceSize;
         int diskNumber = -1;
@@ -757,6 +792,7 @@ namespace DiskDuplicator
                 first = new byte[len];
                 Buffer.BlockCopy(buf, 0, first, 0, len);
                 firstLen = len;
+                headLen = len;
                 if (Length > sourceSize)
                 {
                     plan = PartitionPlan.Build(first, len, dev.SectorSize, sourceSize, Length, grow);
@@ -764,9 +800,50 @@ namespace DiskDuplicator
                     else if (plan != null && plan.NothingToGrow) log(L.T("log.grow.none"));
                     else if (plan == null && grow) log(L.T("log.grow.none"));
                 }
+                if (check != null) SplitFirst();
                 return;
             }
             Put(offset, buf, 0, len, false);
+        }
+
+        /// <summary>
+        /// Verified writes only. Once the table is live, Windows may mount the volumes and change their sectors, so only the
+        /// table itself is read back afterwards. Whatever follows the table in the first chunk (on small disks the start of the
+        /// first partition) is written now, with the rest of the data, and read back before the table goes live.
+        /// The bytes are the same as Complete would write there; without a table nothing on the disk is valid yet.
+        /// </summary>
+        void SplitFirst()
+        {
+            int t = plan != null ? plan.TableLength : TableBytes(first, firstLen, dev.SectorSize);
+            if (t < 0) { headCheck = 0; return; }       // a file system starts at sector 0: nothing here is safe to read back late
+            if (t < firstLen)
+            {
+                dev.WriteAt(t, first, t, firstLen - t);
+                check.Add(t, first, t, firstLen - t);
+                headLen = t;
+            }
+            headCheck = headLen;
+        }
+
+        /// <summary>Length of the partition table at the start of a chunk: the whole chunk if there is none, -1 if a file system starts there.</summary>
+        static int TableBytes(byte[] b, int len, int S)
+        {
+            if (len < 512 || b[510] != 0x55 || b[511] != 0xAA) return len;
+            string oem = Encoding.ASCII.GetString(b, 3, 8);
+            if (oem == "NTFS    " || oem == "EXFAT   " || Encoding.ASCII.GetString(b, 54, 3) == "FAT" || Encoding.ASCII.GetString(b, 82, 3) == "FAT") return -1;
+            if (S > len) return len;
+            bool gpt = false;
+            for (int i = 0; i < 4; i++) if (b[446 + i * 16 + 4] == 0xEE) gpt = true;
+            if (!gpt || len < S * 2 || Encoding.ASCII.GetString(b, S, 8) != "EFI PART") return S;
+            long end = BitConverter.ToInt64(b, S + 72) * S + (long)BitConverter.ToInt32(b, S + 80) * BitConverter.ToInt32(b, S + 84);
+            if (end <= S * 2 || end >= len) return len;
+            return (int)((end + S - 1) / S * S);
+        }
+
+        /// <summary>Turns on read-back verification. Must be called before the first write.</summary>
+        public void EnableVerify()
+        {
+            if (check == null) check = new WriteCheck();
         }
 
         /// <summary>Writes a piece of the source layout, shifted or dropped where the partition plan says so.</summary>
@@ -783,6 +860,8 @@ namespace DiskDuplicator
                         if (offset >= plan.DropFrom) drop = true;
                         else if (stop > plan.DropFrom) stop = plan.DropFrom;
                     }
+                    // Each step ends at the drop point and at every boundary of a move, so a step lies wholly inside one move
+                    // or outside all of them, whatever the order of the moves; a move overrides the drop.
                     foreach (long[] m in plan.Moves)
                     {
                         if (offset >= m[0] && offset < m[1]) { delta = m[2]; drop = false; if (stop > m[1]) stop = m[1]; break; }
@@ -790,7 +869,11 @@ namespace DiskDuplicator
                     }
                 }
                 int n = (int)(stop - offset);
-                if (!drop) dev.WriteAt(offset + delta, zero ? zeros : buf, zero ? 0 : bufOff, n);
+                if (!drop)
+                {
+                    dev.WriteAt(offset + delta, zero ? zeros : buf, zero ? 0 : bufOff, n);
+                    if (check != null) check.Add(offset + delta, zero ? null : buf, bufOff, n);
+                }
                 offset += n; bufOff += n; len -= n;
             }
         }
@@ -816,9 +899,10 @@ namespace DiskDuplicator
 
         public void Complete()
         {
+            // headLen is the whole first chunk, except with verification, where the part after the table is already written.
             if (first == null || plan == null)
             {
-                if (first != null) dev.WriteAt(0, first, 0, firstLen);
+                if (first != null) dev.WriteAt(0, first, 0, headLen);
                 dev.Flush();
                 if (dev.IsDevice) Native.Ioctl(dev.Handle, Native.IOCTL_DISK_UPDATE_PROPERTIES);
                 return;
@@ -826,7 +910,7 @@ namespace DiskDuplicator
             Unlock();
             if (plan.TempFirst != null)
             {
-                WriteTable(plan.TempFirst, plan.TempBackup, firstLen);
+                WriteTable(plan.TempFirst, plan.TempBackup, headLen);
                 bool ok = false;
                 try { ok = ExtendFileSystem(); } catch (Exception) { }
                 log(L.F(ok ? "log.grow.ok" : "log.grow.fsfail", Fmt.Size(plan.GrowLength)));
@@ -835,7 +919,46 @@ namespace DiskDuplicator
             }
             // After the file system was extended only the table itself is rewritten: on small disks the first chunk
             // also holds the start of the first partition, whose boot sector has just been updated.
-            WriteTable(plan.FinalFirst, plan.FinalBackup, plan.TempFirst != null ? plan.TableLength : firstLen);
+            WriteTable(plan.FinalFirst, plan.FinalBackup, plan.TempFirst != null ? plan.TableLength : headLen);
+        }
+
+        /// <summary>
+        /// Completes the disk; with verification turned on, reads back what was written. Coverage:
+        ///  - before the table goes live: every piece written through Put (data at its final, shifted offset; zeros as zeros)
+        ///    and the part of the first chunk after the table (see SplitFirst);
+        ///  - after: the table bytes at the start of the disk and the backup GPT, against the final bytes.
+        /// Not read: skipped free space, the dropped old backup GPT, the temporary table of the grow step, and the first chunk
+        /// when a file system starts at sector 0 (no partition table). After the table is live the volumes may legitimately change.
+        /// </summary>
+        public void Finish(JobContext ctx)
+        {
+            if (check == null) { Complete(); return; }
+            dev.Flush();
+#if VERIFYTEST
+            // Test builds only: damages one byte of a file target between writing and reading back.
+            string hook = Environment.GetEnvironmentVariable("DDUP_TEST_CORRUPT");
+            long at;
+            if (hook != null && !dev.IsDevice && long.TryParse(hook, out at) && at >= 0 && at < Length)
+            {
+                byte[] b = new byte[1];
+                dev.ReadAt(at, b, 0, 1);
+                b[0] ^= 0x5A;
+                dev.WriteAt(at, b, 0, 1);
+                dev.Flush();
+            }
+#endif
+            byte[] head = first == null ? null : plan != null ? plan.FinalFirst : first;
+            byte[] backup = first != null && plan != null ? plan.FinalBackup : null;
+            int headBytes = head != null ? headCheck : 0;
+            long total = check.Bytes + headBytes + (backup != null ? backup.Length : 0);
+            ctx.Phase = 1;
+            ctx.Report(0, total);
+            long done = check.Verify(dev, ctx, total);
+            Complete();
+            if (headBytes > 0) { WriteCheck.Compare(dev, 0, head, headBytes); done += headBytes; ctx.Report(done, total); }
+            if (backup != null) { WriteCheck.Compare(dev, plan.BackupOffset, backup, backup.Length); done += backup.Length; }
+            ctx.Report(done, total);
+            ctx.Log(L.F("log.writeverified", Fmt.Size(done)));
         }
 
         /// <summary>Waits for Windows to mount the grown partition, then asks NTFS to take the new space.</summary>
@@ -878,7 +1001,152 @@ namespace DiskDuplicator
         public void Dispose()
         {
             if (dev != null) { dev.Dispose(); dev = null; }
+            if (check != null) { check.Dispose(); check = null; }
             Unlock();
         }
+    }
+
+    /// <summary>
+    /// Record of what was written to a target, kept for reading it back: per written piece its offset, length and
+    /// SHA-256 (first 128 bits), or just the range for zeros. 32 bytes per piece of up to a chunk; zero ranges are merged.
+    /// SHA-256 rather than a CRC because the check has to catch any damage, including whole misplaced or stale sectors.
+    /// </summary>
+    internal sealed unsafe class WriteCheck : IDisposable
+    {
+        struct Piece
+        {
+            public long Off;
+            public int Len;
+            public bool Zero;
+            public ulong H0, H1;
+        }
+
+        const int SegBits = 16;                     // 65536 pieces (2 MiB) per segment: no huge reallocations on big disks
+        const int Block = 16 << 20;                 // read-back size
+        readonly List<Piece[]> segs = new List<Piece[]>();
+        int count, maxLen;
+        readonly SHA256 sha = new SHA256Cng();
+        public long Bytes;
+
+        public void Add(long off, byte[] buf, int bufOff, int len)
+        {
+            if (len <= 0) return;
+            Bytes += len;
+            bool zero = buf == null || IsZero(buf, bufOff, len);
+            if (zero && count > 0)
+            {
+                Piece[] s = segs[(count - 1) >> SegBits];
+                int k = (count - 1) & ((1 << SegBits) - 1);
+                if (s[k].Zero && s[k].Off + s[k].Len == off && (long)s[k].Len + len <= 1 << 30) { s[k].Len += len; return; }
+            }
+            Piece p = new Piece();
+            p.Off = off; p.Len = len; p.Zero = zero;
+            if (!zero)
+            {
+                byte[] h = sha.ComputeHash(buf, bufOff, len);
+                p.H0 = BitConverter.ToUInt64(h, 0); p.H1 = BitConverter.ToUInt64(h, 8);
+                if (len > maxLen) maxLen = len;
+            }
+            if ((count >> SegBits) == segs.Count) segs.Add(new Piece[1 << SegBits]);
+            segs[count >> SegBits][count & ((1 << SegBits) - 1)] = p;
+            count++;
+        }
+
+        Piece At(int i) { return segs[i >> SegBits][i & ((1 << SegBits) - 1)]; }
+
+        static bool IsZero(byte[] buf, int off, int len)
+        {
+            fixed (byte* b = buf)
+            {
+                byte* p = b + off;
+                int i = 0;
+                for (; i + 8 <= len; i += 8)
+                    if (*(ulong*)(p + i) != 0) return false;
+                for (; i < len; i++)
+                    if (p[i] != 0) return false;
+            }
+            return true;
+        }
+
+        static void Read(RawDevice dev, long off, byte[] buf, int len)
+        {
+            try { dev.ReadAt(off, buf, 0, len); }
+            catch (Exception ex)
+            {
+                if (ex is Win32Exception || ex is EndOfStreamException) throw new IOException(L.F("err.verifyread", off, ex.Message));
+                throw;
+            }
+        }
+
+        static IOException Mismatch(long off) { return new IOException(L.F("err.verifywrite", off)); }
+
+        /// <summary>
+        /// Reads every recorded piece back, in the order written (sequential apart from moved partitions), and compares it.
+        /// The offset in a mismatch is the first wrong byte for zeros, otherwise the start of the piece. Returns the bytes checked.
+        /// </summary>
+        public long Verify(RawDevice dev, JobContext ctx, long total)
+        {
+            byte[] buf = new byte[Math.Max(Block, maxLen)];
+            long done = 0;
+            int i = 0;
+            while (i < count)
+            {
+                ctx.Cancel.ThrowIfCancellationRequested();
+                Piece p = At(i);
+                if (p.Zero)
+                {
+                    for (long o = 0; o < p.Len; o += Block)
+                    {
+                        ctx.Cancel.ThrowIfCancellationRequested();
+                        int n = (int)Math.Min(Block, p.Len - o);
+                        Read(dev, p.Off + o, buf, n);
+                        if (!IsZero(buf, 0, n))
+                        {
+                            int k = 0;
+                            while (buf[k] == 0) k++;
+                            throw Mismatch(p.Off + o + k);
+                        }
+                        done += n;
+                        ctx.Report(done, total);
+                    }
+                    i++;
+                    continue;
+                }
+                // Adjacent hashed pieces are read together and hashed in parallel.
+                int j = i, fill = 0;
+                while (j < count)
+                {
+                    Piece q = At(j);
+                    if (q.Zero || q.Off != p.Off + fill || fill + q.Len > buf.Length) break;
+                    fill += q.Len; j++;
+                }
+                Read(dev, p.Off, buf, fill);
+                int first = i, bad = -1;
+                Engine.Each(j - i, delegate(int x)
+                {
+                    Piece q = At(first + x);
+                    byte[] h;
+                    using (SHA256 s = new SHA256Cng()) h = s.ComputeHash(buf, (int)(q.Off - p.Off), q.Len);
+                    if (BitConverter.ToUInt64(h, 0) != q.H0 || BitConverter.ToUInt64(h, 8) != q.H1)
+                        lock (buf) { if (bad < 0 || x < bad) bad = x; }
+                });
+                if (bad >= 0) throw Mismatch(At(first + bad).Off);
+                done += fill;
+                ctx.Report(done, total);
+                i = j;
+            }
+            return done;
+        }
+
+        /// <summary>Reads len bytes at off and compares them with want, byte for byte.</summary>
+        public static void Compare(RawDevice dev, long off, byte[] want, int len)
+        {
+            byte[] got = new byte[len];
+            Read(dev, off, got, len);
+            for (int k = 0; k < len; k++)
+                if (got[k] != want[k]) throw Mismatch(off + k);
+        }
+
+        public void Dispose() { sha.Dispose(); }
     }
 }

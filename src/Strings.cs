@@ -115,7 +115,14 @@ namespace DiskDuplicator
             A("opt.compress", "Compress the image", "Сжимать образ");
             A("opt.vss", "Use a snapshot (VSS) to copy volumes that are in use", "Использовать снимок (VSS) для копирования занятых томов");
             A("opt.sound", "Play a sound when finished", "Воспроизвести звук по завершении");
+            A("run.tgl.sound", "Sound when finished", "Звук по завершении");
+            A("run.tgl.shutdown", "Shut down when finished", "Выключить по завершении");
             A("opt.shutdown", "Shut down the computer when finished", "Выключить компьютер по завершении");
+            A("health.badge.hint", "Estimate from S.M.A.R.T. data. Click for details.", "Оценка по данным S.M.A.R.T. Нажмите, чтобы открыть подробности.");
+            A("verify.ok", "The image is intact", "Образ цел");
+            A("verify.ok.line", "Disk in the image: {0}  ·  file: {1}  ·  checked in {2}", "Диск в образе: {0}  ·  файл: {1}  ·  проверено за {2}");
+            A("verify.bad", "The image is damaged", "Образ повреждён");
+            A("verify.cantopen", "The image cannot be checked", "Не удалось проверить образ");
             A("tip.showpwd", "Show the password", "Показать пароль");
             A("tip.hidepwd", "Hide the password", "Скрыть пароль");
             A("hint.compress", "Makes the image file smaller at the cost of a little more processor time. Data that is already compressed, such as video and archives, barely shrinks.",
@@ -130,6 +137,12 @@ namespace DiskDuplicator
             A("opt.grow", "Use all the space of the target disk", "Использовать всё пространство целевого диска");
             A("hint.grow", "When the target is larger, the main partition is extended to fill it. Turn off to keep the original partition sizes and leave the rest unallocated.",
                            "Если целевой диск больше, основной раздел расширяется на всё место. Отключите, чтобы сохранить исходные размеры разделов, а остальное оставить нераспределённым.");
+            A("opt.verifywrite", "Verify after writing", "Проверять после записи");
+            A("hint.verifywrite", "After writing, everything that was written is read back from the target disk and compared with what was written. This confirms that the data really reached the disk. It takes about as long as the copy itself.",
+                                  "После записи всё записанное читается обратно с целевого диска и сравнивается с тем, что было записано. Так можно убедиться, что данные действительно попали на диск. Это занимает примерно столько же времени, сколько само копирование.");
+            A("run.verifying", "Verifying what was written…", "Проверка записанного…");
+            A("run.cancelled.verify", "The target disk has no partition table now and cannot be used. Run the job again.",
+                                      "На целевом диске сейчас нет таблицы разделов, использовать его нельзя. Запустите задание заново.");
             A("opt.smart", "Skip free space on NTFS volumes", "Пропускать свободное место на томах NTFS");
             A("btn.browse", "Browse", "Обзор");
             A("btn.refresh", "Refresh", "Обновить");
@@ -180,6 +193,11 @@ namespace DiskDuplicator
                                  "Раздел увеличен до {0}, но расширить файловую систему автоматически не удалось. Расширьте том в «Управлении дисками».");
             A("log.grow.none", "No partition on this disk can be extended automatically; the extra space stays unallocated.",
                                "На этом диске нет раздела, который можно расширить автоматически; лишнее место останется нераспределённым.");
+            A("log.writeverified", "Write verified: {0} read back from the target matches what was written.", "Запись проверена: {0} прочитано с цели и совпадает с записанным.");
+            A("err.verifywrite", "Write verification failed: the data read back from the target at byte offset {0} differs from what was written.",
+                                 "Проверка записи не пройдена: данные, прочитанные с цели по смещению {0} байт, отличаются от записанных.");
+            A("err.verifyread", "Write verification failed: the target could not be read back at byte offset {0}: {1}",
+                                "Проверка записи не пройдена: не удалось прочитать цель по смещению {0} байт: {1}");
             A("log.vss", "Creating a snapshot of volume {0}…", "Создаётся снимок тома {0}…");
             A("log.vssfail", "Snapshot of {0} failed ({1}); the volume is copied as is.", "Снимок тома {0} не создан ({1}); том копируется как есть.");
             A("log.used", "Volume {0} — {1} in use of {2}", "Том {0} — занято {1} из {2}");

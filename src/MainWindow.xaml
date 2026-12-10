@@ -184,6 +184,40 @@
       </Setter>
     </Style>
 
+    <Style x:Key="Toggle" TargetType="CheckBox">
+      <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+      <Setter Property="Margin" Value="0"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <StackPanel Orientation="Horizontal" Background="Transparent">
+              <Border x:Name="track" Width="34" Height="18" CornerRadius="9" BorderThickness="1" BorderBrush="{StaticResource Line}" Background="{StaticResource Input}" VerticalAlignment="Center">
+                <Ellipse x:Name="thumb" Width="12" Height="12" Fill="{StaticResource Muted}" HorizontalAlignment="Left" Margin="2,0,0,0">
+                  <Ellipse.RenderTransform><TranslateTransform x:Name="shift" X="0"/></Ellipse.RenderTransform>
+                </Ellipse>
+              </Border>
+              <ContentPresenter Margin="10,0,0,0" VerticalAlignment="Center"/>
+            </StackPanel>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="track" Property="Background" Value="{StaticResource Accent}"/>
+                <Setter TargetName="track" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                <Setter TargetName="thumb" Property="Fill" Value="#1F1E1D"/>
+                <Trigger.EnterActions>
+                  <BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="shift" Storyboard.TargetProperty="X" To="16" Duration="0:0:0.12"/></Storyboard></BeginStoryboard>
+                </Trigger.EnterActions>
+                <Trigger.ExitActions>
+                  <BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="shift" Storyboard.TargetProperty="X" To="0" Duration="0:0:0.12"/></Storyboard></BeginStoryboard>
+                </Trigger.ExitActions>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
     <Style x:Key="Info" TargetType="Border">
       <Setter Property="Width" Value="16"/>
       <Setter Property="Height" Value="16"/>
@@ -285,9 +319,14 @@
           <TextBlock Text="{Binding Title}" FontWeight="SemiBold" Foreground="{StaticResource Text}" TextTrimming="CharacterEllipsis"/>
           <TextBlock Text="{Binding Subtitle}" Foreground="{StaticResource Muted}" FontFamily="{StaticResource Mono}" FontSize="12" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
         </StackPanel>
-        <Border Grid.Column="1" Visibility="{Binding BadgeVisibility}" BorderBrush="{StaticResource Accent}" BorderThickness="1" CornerRadius="5" Padding="7,2" VerticalAlignment="Center" Margin="12,0,0,0">
-          <TextBlock Text="{Binding Badge}" Foreground="{StaticResource Accent}" FontSize="10.5" FontWeight="SemiBold"/>
-        </Border>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+          <Border Visibility="{Binding BadgeVisibility}" BorderBrush="{StaticResource Accent}" BorderThickness="1" CornerRadius="5" Padding="7,2" Margin="0,0,6,0">
+            <TextBlock Text="{Binding Badge}" Foreground="{StaticResource Accent}" FontSize="10.5" FontWeight="SemiBold"/>
+          </Border>
+          <Button Tag="health" Style="{StaticResource Flat}" Padding="6,2" Visibility="{Binding HealthVisibility}" ToolTip="{Binding HealthTip}">
+            <TextBlock Text="{Binding HealthText}" Foreground="{Binding HealthBrush}" FontSize="13.5" FontWeight="SemiBold"/>
+          </Button>
+        </StackPanel>
       </Grid>
     </DataTemplate>
 
@@ -464,12 +503,13 @@
               </StackPanel>
             </Button>
             <StackPanel x:Name="OptionsBody" Visibility="Collapsed" Margin="0,2,0,0">
-              <StackPanel x:Name="RowCompress" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkCompress" IsChecked="True" Margin="0"/><Border x:Name="InfoCompress" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border></StackPanel>
-              <StackPanel x:Name="RowVss" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkVss" IsChecked="True" Margin="0"/><Border x:Name="InfoVss" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border></StackPanel>
-              <StackPanel x:Name="RowSmart" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkSmart" IsChecked="True" Margin="0"/><Border x:Name="InfoSmart" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border></StackPanel>
-              <StackPanel x:Name="RowGrow" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkGrow" IsChecked="True" Margin="0"/><Border x:Name="InfoGrow" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border></StackPanel>
-              <StackPanel x:Name="RowSound" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkSound" IsChecked="True" Margin="0"/></StackPanel>
-              <StackPanel x:Name="RowShutdown" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkShutdown" IsChecked="False" Margin="0"/></StackPanel>
+              <StackPanel x:Name="RowCompress" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkCompress" IsChecked="True" Style="{StaticResource Toggle}" Foreground="{StaticResource Text}"/><Border x:Name="InfoCompress" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border></StackPanel>
+              <StackPanel x:Name="RowVss" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkVss" IsChecked="True" Style="{StaticResource Toggle}" Foreground="{StaticResource Text}"/><Border x:Name="InfoVss" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border></StackPanel>
+              <StackPanel x:Name="RowSmart" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkSmart" IsChecked="True" Style="{StaticResource Toggle}" Foreground="{StaticResource Text}"/><Border x:Name="InfoSmart" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border></StackPanel>
+              <StackPanel x:Name="RowGrow" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkGrow" IsChecked="True" Style="{StaticResource Toggle}" Foreground="{StaticResource Text}"/><Border x:Name="InfoGrow" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border></StackPanel>
+              <StackPanel x:Name="RowVerifyWrite" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkVerifyWrite" IsChecked="False" Style="{StaticResource Toggle}" Foreground="{StaticResource Text}"/><Border x:Name="InfoVerifyWrite" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border></StackPanel>
+              <StackPanel x:Name="RowSound" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkSound" IsChecked="True" Style="{StaticResource Toggle}" Foreground="{StaticResource Text}"/></StackPanel>
+              <StackPanel x:Name="RowShutdown" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkShutdown" IsChecked="False" Style="{StaticResource Toggle}" Foreground="{StaticResource Text}"/></StackPanel>
             </StackPanel>
           </StackPanel>
 
@@ -501,8 +541,8 @@
           <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <TextBlock x:Name="TxtRunTitle" FontSize="24" FontWeight="SemiBold"/>
-        <TextBlock x:Name="TxtRunStatus" Grid.Row="1" Foreground="{StaticResource Muted}" Margin="0,8,0,26"/>
-        <Grid Grid.Row="2">
+        <TextBlock x:Name="TxtRunStatus" Grid.Row="1" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,8,0,26"/>
+        <Grid x:Name="ProgressRow" Grid.Row="2">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*"/>
             <ColumnDefinition Width="Auto"/>
@@ -514,9 +554,17 @@
         <Grid Grid.Row="4">
           <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
           </Grid.RowDefinitions>
-          <Border Background="{StaticResource Side}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="24,28,24,24">
+          <Border x:Name="VerifyBox" Visibility="Collapsed" Margin="0,18,0,0" Background="{StaticResource Side}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="24,40,24,36">
+            <StackPanel HorizontalAlignment="Center">
+              <Path x:Name="VerifyIcon" Width="64" Height="64" Stretch="Uniform" StrokeThickness="1.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center"/>
+              <TextBlock x:Name="TxtVerifyHead" FontSize="22" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" Margin="0,20,0,0"/>
+              <TextBlock x:Name="TxtVerifyLine" Foreground="{StaticResource Muted}" TextAlignment="Center" TextWrapping="Wrap" Margin="0,8,0,0" LineHeight="20"/>
+            </StackPanel>
+          </Border>
+          <Border x:Name="RunCard" Background="{StaticResource Side}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="24,28,24,24">
             <StackPanel>
               <Grid>
                 <Grid.ColumnDefinitions>
@@ -543,7 +591,11 @@
               <UniformGrid x:Name="Map" Columns="48" Margin="0,28,0,0"/>
             </StackPanel>
           </Border>
-          <Border x:Name="LogBox" Grid.Row="1" Margin="0,12,0,0" Visibility="Collapsed" Background="{StaticResource Side}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="10" Padding="4">
+          <StackPanel x:Name="RunToggles" Grid.Row="1" Orientation="Horizontal" Margin="0,14,0,0">
+            <CheckBox x:Name="TglSound" Style="{StaticResource Toggle}"/>
+            <CheckBox x:Name="TglShutdown" Style="{StaticResource Toggle}" Margin="28,0,0,0"/>
+          </StackPanel>
+          <Border x:Name="LogBox" Grid.Row="2" Margin="0,12,0,0" Visibility="Collapsed" Background="{StaticResource Side}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="10" Padding="4">
             <TextBox x:Name="TxtLog" IsReadOnly="True" Height="Auto" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" BorderThickness="0" Background="Transparent"
                      FontFamily="{StaticResource Mono}" FontSize="12" Foreground="#BEBBB2" VerticalContentAlignment="Top" Padding="10,8"/>
           </Border>

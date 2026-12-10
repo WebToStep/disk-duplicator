@@ -75,6 +75,71 @@ namespace DiskDuplicator
         [DllImport("kernel32.dll")]
         public static extern bool AttachConsole(int pid);
 
+        // Dropping files from a non-elevated Explorer onto this elevated window: OLE drag-and-drop is blocked, the old WM_DROPFILES way is not.
+        public const int WM_DROPFILES = 0x0233;
+
+        [DllImport("ole32.dll")]
+        public static extern int RevokeDragDrop(IntPtr hwnd);
+
+        [DllImport("shell32.dll")]
+        public static extern void DragAcceptFiles(IntPtr hwnd, bool accept);
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        public static extern uint DragQueryFileW(IntPtr hDrop, uint index, StringBuilder file, uint size);
+
+        [DllImport("shell32.dll")]
+        public static extern void DragFinish(IntPtr hDrop);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool ChangeWindowMessageFilterEx(IntPtr hwnd, uint message, uint action, IntPtr change);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern IntPtr PowerCreateRequest(ref ReasonContext context);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool PowerSetRequest(IntPtr request, int type);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool PowerClearRequest(IntPtr request, int type);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool CloseHandle(IntPtr h);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct ReasonContext
+        {
+            public uint Version, Flags;
+            public IntPtr SimpleReason;
+        }
+
+        /// <summary>Lets the window receive file drops although it runs elevated. Never throws.</summary>
+        public static void AllowFileDrops(IntPtr hwnd)
+        {
+            try
+            {
+                RevokeDragDrop(hwnd);                       // WPF's OLE drop target would swallow the drop
+                foreach (uint msg in new uint[] { WM_DROPFILES, 0x004A, 0x0049 })
+                    ChangeWindowMessageFilterEx(hwnd, msg, 1, IntPtr.Zero);
+                DragAcceptFiles(hwnd, true);
+            }
+            catch (Exception) { }
+        }
+
+        /// <summary>The first file of a WM_DROPFILES message, or null.</summary>
+        public static string FirstDroppedFile(IntPtr hDrop)
+        {
+            try
+            {
+                uint len = DragQueryFileW(hDrop, 0, null, 0);
+                if (len == 0) return null;
+                StringBuilder sb = new StringBuilder((int)len + 1);
+                DragQueryFileW(hDrop, 0, sb, len + 1);
+                return sb.ToString();
+            }
+            catch (Exception) { return null; }
+            finally { try { DragFinish(hDrop); } catch (Exception) { } }
+        }
+
         public static bool Ioctl(SafeFileHandle h, uint code)
         {
             int ret;
@@ -231,6 +296,39 @@ namespace DiskDuplicator
         public void Dispose()
         {
             if (Handle != null) { Handle.Dispose(); Handle = null; }
+        }
+    }
+
+    /// <summary>Keeps the computer from going to sleep while it exists (the display may still turn off). Never throws.</summary>
+    internal sealed class KeepAwake : IDisposable
+    {
+        // A power request belongs to the process, not to a thread, so it survives the job running on a worker thread.
+        IntPtr request = IntPtr.Zero;
+
+        public KeepAwake()
+        {
+            IntPtr text = IntPtr.Zero;
+            try
+            {
+                text = Marshal.StringToHGlobalUni("Disk Duplicator is copying");
+                Native.ReasonContext rc = new Native.ReasonContext();
+                rc.Version = 0; rc.Flags = 1; rc.SimpleReason = text;      // POWER_REQUEST_CONTEXT_SIMPLE_STRING
+                IntPtr h = Native.PowerCreateRequest(ref rc);
+                if (h == IntPtr.Zero || h == new IntPtr(-1)) return;
+                if (Native.PowerSetRequest(h, 1)) request = h;              // PowerRequestSystemRequired
+                else Native.CloseHandle(h);
+            }
+            catch (Exception) { request = IntPtr.Zero; }
+            finally { if (text != IntPtr.Zero) Marshal.FreeHGlobal(text); }
+        }
+
+        public void Dispose()
+        {
+            IntPtr h = request;
+            request = IntPtr.Zero;
+            if (h == IntPtr.Zero) return;
+            try { Native.PowerClearRequest(h, 1); Native.CloseHandle(h); }
+            catch (Exception) { }
         }
     }
 }
