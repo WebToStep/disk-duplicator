@@ -135,6 +135,12 @@ namespace DiskDuplicator
             A("opt.grow", "Use all the space of the target disk", "Использовать всё пространство целевого диска");
             A("hint.grow", "When the target is larger, the main partition is extended to fill it. Turn off to keep the original partition sizes and leave the rest unallocated.",
                            "Если целевой диск больше, основной раздел расширяется на всё место. Отключите, чтобы сохранить исходные размеры разделов, а остальное оставить нераспределённым.");
+            A("opt.verifywrite", "Verify after writing", "Проверять после записи");
+            A("hint.verifywrite", "After writing, everything that was written is read back from the target disk and compared with the source. This confirms that the data really reached the disk. It takes about as long as the copy itself.",
+                                  "После записи всё записанное читается обратно с целевого диска и сравнивается с исходным. Так можно убедиться, что данные действительно попали на диск. Это занимает примерно столько же времени, сколько само копирование.");
+            A("run.verifying", "Verifying what was written…", "Проверка записанного…");
+            A("run.cancelled.verify", "The target disk has no partition table now and cannot be used. Run the job again.",
+                                      "На целевом диске сейчас нет таблицы разделов, использовать его нельзя. Запустите задание заново.");
             A("opt.smart", "Skip free space on NTFS volumes", "Пропускать свободное место на томах NTFS");
             A("btn.browse", "Browse", "Обзор");
             A("btn.refresh", "Refresh", "Обновить");

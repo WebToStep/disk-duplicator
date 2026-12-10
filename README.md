@@ -22,6 +22,10 @@ One file, about 160 KB, Windows 10/11 x64. No installation — download and run.
 
 - **The system disk is copied while Windows is running.** NTFS volumes are read from a Volume Shadow Copy (VSS) snapshot, so the copy is consistent.
 - **Fits a larger disk**: when the target is bigger than the source, the main partition is extended to use all of it. One switch turns this off.
+- **Verify after writing** (optional): after a restore or clone, everything written is read back from the target disk and compared.
+- **Drives in poor health are flagged**: a **CAUTION** or **BAD** badge appears on the disk cards in every mode, so you see it before you pick a disk.
+- **Progress on the taskbar icon**, and the computer does not go to sleep while a job runs.
+- **Opening an image**: drop a `.ddup` file on the program window or on `DiskDuplicator.exe`.
 - **Whole disk, every partition**: partition table (GPT or MBR), EFI system partition, Windows, recovery partition, and anything else, including non-Windows partitions.
 - **Free space is skipped** on NTFS volumes, so image size and copy time follow the used space, not the disk size.
 - **Encryption**: AES-256-GCM with a key derived from your password (PBKDF2-HMAC-SHA256).
@@ -120,6 +124,12 @@ Options:
 - **Use a snapshot (VSS)** — required for a consistent copy of volumes that are in use, such as `C:`.
 - **Skip free space on NTFS volumes** — needs the snapshot option.
 
+The result of **Verify image** is shown as a clear screen, "The image is intact" or "The image is damaged". The details are opened only when there is a problem.
+
+### Opening an image
+
+Drop a `.ddup` file on the program window or on `DiskDuplicator.exe`, or choose **Open with** in Explorer. The program opens in **File → Disk** with the file already chosen.
+
 ### Restore a disk from a file
 
 1. Open **File → Disk** and choose the `.ddup` file.
@@ -153,7 +163,7 @@ When it does not apply, the disk is still written correctly and the extra space 
 - the disk has no partition of a suitable type (for example Linux partitions, or an MBR disk with an extended partition);
 - the partition was enlarged but its file system could not be extended (not NTFS, or a locked BitLocker volume). Extend the volume in Disk Management.
 
-With a target of the same size nothing is changed.
+With a target of the same size nothing is changed. A target only slightly larger than the source is handled correctly since 2.3.0; in 2.2.0 the moved recovery partition could be damaged in that case.
 
 ### Restoring the system disk
 
@@ -165,6 +175,16 @@ Windows cannot be overwritten from inside itself, and the program refuses to try
 ### Options
 
 The options are folded away under **Options**; click the heading to open them. The small **i** next to an option explains it when you point at it. The password field has an eye button that shows what you typed.
+
+### Verify after writing
+
+**File → Disk** and **Disk → Disk** have the option **Verify after writing**. It is off by default.
+
+- After the data is written, everything that was written is read back from the target disk and compared with the source. This happens before the partition table is made active; afterwards the partition table itself is read back and checked too.
+- It roughly doubles the time of the job.
+- Free space that was skipped is not read, because nothing was written there.
+- It confirms what the drive returns after the write. On a physical drive that answer may partly come from the drive's own cache, so this is a strong check, not an absolute one.
+- If you stop the job during the read-back, the target disk is left without a partition table and cannot be used. Run the job again.
 
 ### When the job is finished
 
@@ -196,13 +216,13 @@ Writing to a disk then requires an explicit confirmation: a dialog naming the di
 
 ## Testing status
 
-Automated tests cover the image format and the copy engine (20 checks) and a real-disk run on two virtual disks: clone, image, restore, file-by-file comparison and `chkdsk`. Writing to a larger disk was tested on virtual disks, 1 GB to 3 GB, with GPT (data partition followed by a recovery partition) and MBR layouts, with the option on and off (55 checks). A live 477 GB NVMe system disk was imaged and verified.
+Automated tests cover the image format and the copy engine (31 checks) and a real-disk run on two virtual disks: clone, image, restore, file-by-file comparison and `chkdsk` ({DISKS} checks). Writing to a larger disk was tested on virtual disks, 1 GB to 3 GB, with GPT (data partition followed by a recovery partition) and MBR layouts, with the option on and off ({GROW} checks). Verify after writing was exercised in these tests, and the engine test confirms that a deliberately damaged target is detected. A live 477 GB NVMe system disk was imaged and verified.
 
 The self-update was run end to end against a real release: download, verification, replacement, restart of the new file.
 
 The disk health page was checked on one SATA hard disk and one NVMe SSD.
 
-Not yet covered: restoring onto physical hardware and booting from the result, disks with 4K native sectors, MBR system disks. Test a restore before you rely on a backup.
+Not yet covered: restoring onto physical hardware and booting from the result, disks with 4K native sectors, MBR system disks. Dropping a file into the elevated window, the taskbar progress and the sleep prevention were not machine-tested. Test a restore before you rely on a backup.
 
 ## Command line
 
@@ -211,8 +231,8 @@ DiskDuplicator.exe list
 DiskDuplicator.exe health
 DiskDuplicator.exe update [check]
 DiskDuplicator.exe backup  disk:1 D:\backup.ddup --password "secret" [--no-compress] [--no-vss] [--no-smart]
-DiskDuplicator.exe restore D:\backup.ddup disk:2 --password "secret" --yes [--no-grow]
-DiskDuplicator.exe clone   disk:1 disk:2 --yes [--no-grow]
+DiskDuplicator.exe restore D:\backup.ddup disk:2 --password "secret" --yes [--no-grow] [--verify-write]
+DiskDuplicator.exe clone   disk:1 disk:2 --yes [--no-grow] [--verify-write]
 DiskDuplicator.exe verify  D:\backup.ddup --password "secret"
 ```
 
@@ -223,6 +243,7 @@ DiskDuplicator.exe verify  D:\backup.ddup --password "secret"
 | `--no-vss` | Read volumes directly, without a snapshot |
 | `--no-smart` | Copy free space too |
 | `--no-grow` | Keep the original partition sizes on a larger target |
+| `--verify-write` | After writing, read the target back and compare (restore and clone) |
 | `--shutdown` | Shut the computer down one minute after a successful run |
 | `--yes` | Required to overwrite a disk |
 | `--log file` | Write the log to a file |

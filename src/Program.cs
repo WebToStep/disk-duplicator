@@ -11,7 +11,7 @@ namespace DiskDuplicator
 #if OLDVERSION
         public const string Version = "1.9.0";      // test builds only: lets the updater be tried against a real release
 #else
-        public const string Version = "2.2.0";
+        public const string Version = "2.3.0";
 #endif
         public static bool Demo, DemoUpdate, DemoOptions;
         public static string DemoRun = "";      // screenshot of the run screen: "", "verifyok" or "verifyfail"
@@ -184,7 +184,7 @@ namespace DiskDuplicator
                 ctx.Cancel = CancellationToken.None;
                 ctx.Log = log;
                 DateTime t0 = DateTime.UtcNow;
-                Jobs.Run(spec, ctx);
+                using (new KeepAwake()) Jobs.Run(spec, ctx);
                 if (shutdown && spec.Mode != JobMode.Verify)
                 {
                     log(L.T("log.shutdown"));

@@ -31,8 +31,8 @@ namespace DiskDuplicator
         readonly ListBox listSrc, listDst;
         readonly TextBox txtSrcFile, txtDstFile, txtLog;
         readonly PasswordBox pwd1, pwd2;
-        readonly CheckBox chkCompress, chkVss, chkSmart, chkConfirm, chkGrow;
-        readonly FrameworkElement rowCompress, rowVss, rowSmart, rowGrow, optionsBody;
+        readonly CheckBox chkCompress, chkVss, chkSmart, chkConfirm, chkGrow, chkVerifyWrite;
+        readonly FrameworkElement rowCompress, rowVss, rowSmart, rowGrow, rowVerifyWrite, optionsBody;
         readonly System.Windows.Shapes.Path optArrow;
         readonly Button btnOptions, btnEye;
         readonly TextBox txtPwd1, txtPwd2;
@@ -75,6 +75,8 @@ namespace DiskDuplicator
         const int MapCells = 192;
         bool flowActive;
         string growingFile;
+        int lastPhase;                  // job phase seen by the last tick: 0 copying, 1 reading the target back
+        long phase0Done, phase0Total;   // last counters seen while copying
         int mapFilled = -1;
 
         // running job
@@ -134,7 +136,7 @@ namespace DiskDuplicator
             pwd1 = Get<PasswordBox>("Pwd1"); pwd2 = Get<PasswordBox>("Pwd2");
             chkCompress = Get<CheckBox>("ChkCompress"); chkVss = Get<CheckBox>("ChkVss");
             chkSmart = Get<CheckBox>("ChkSmart"); chkConfirm = Get<CheckBox>("ChkConfirm");
-            chkGrow = Get<CheckBox>("ChkGrow"); chkShutdown = Get<CheckBox>("ChkShutdown");
+            chkGrow = Get<CheckBox>("ChkGrow"); chkVerifyWrite = Get<CheckBox>("ChkVerifyWrite"); rowVerifyWrite = Get<FrameworkElement>("RowVerifyWrite"); chkShutdown = Get<CheckBox>("ChkShutdown");
             rowCompress = Get<FrameworkElement>("RowCompress"); rowVss = Get<FrameworkElement>("RowVss");
             rowSmart = Get<FrameworkElement>("RowSmart"); rowGrow = Get<FrameworkElement>("RowGrow");
             optionsBody = Get<FrameworkElement>("OptionsBody"); optArrow = Get<System.Windows.Shapes.Path>("OptArrow");
@@ -341,6 +343,7 @@ namespace DiskDuplicator
             rowVss.Visibility = Vis(mode == JobMode.Backup || mode == JobMode.Clone);
             rowSmart.Visibility = rowVss.Visibility;
             rowGrow.Visibility = Vis(mode == JobMode.Restore || mode == JobMode.Clone);
+            rowVerifyWrite.Visibility = rowGrow.Visibility;
 
             lblSrcDisk.Text = L.T("lbl.srcdisk"); lblDstDisk.Text = L.T("lbl.dstdisk");
             lblSrcFile.Text = L.T("lbl.srcfile"); lblDstFile.Text = L.T("lbl.dstfile");
@@ -348,7 +351,8 @@ namespace DiskDuplicator
             lblOptions.Text = L.T("lbl.options");
             txtPwdHint.Text = L.T(mode == JobMode.Backup ? "hint.password" : "hint.password.open");
             chkCompress.Content = L.T("opt.compress"); chkVss.Content = L.T("opt.vss"); chkSmart.Content = L.T("opt.smart");
-            chkGrow.Content = L.T("opt.grow");
+            chkGrow.Content = L.T("opt.grow"); chkVerifyWrite.Content = L.T("opt.verifywrite");
+            Get<FrameworkElement>("InfoVerifyWrite").ToolTip = L.T("hint.verifywrite");
             Get<FrameworkElement>("InfoCompress").ToolTip = L.T("hint.compress"); Get<FrameworkElement>("InfoVss").ToolTip = L.T("hint.vss");
             Get<FrameworkElement>("InfoSmart").ToolTip = L.T("hint.smart"); Get<FrameworkElement>("InfoGrow").ToolTip = L.T("hint.grow");
             btnEye.ToolTip = L.T(pwdShown ? "tip.hidepwd" : "tip.showpwd");
@@ -725,6 +729,7 @@ namespace DiskDuplicator
             s.Vss = chkVss.IsChecked == true;
             s.Smart = chkSmart.IsChecked == true;
             s.Grow = chkGrow.IsChecked == true;
+            s.VerifyWrite = chkVerifyWrite.IsChecked == true && (mode == JobMode.Restore || mode == JobMode.Clone);
             DiskInfo src = listSrc.SelectedItem as DiskInfo;
             DiskInfo dst = listDst.SelectedItem as DiskInfo;
             string srcFile = txtSrcFile.Text.Trim(), dstFile = txtDstFile.Text.Trim();
@@ -796,8 +801,9 @@ namespace DiskDuplicator
             btnCancel.Content = L.T("btn.stop");
             btnCancel.IsEnabled = true;
             samples.Clear();
+            lastPhase = 0; phase0Done = 0; phase0Total = 0;
 
-            cts = new CancellationTokenSource();
+            cts =new CancellationTokenSource();
             ctx = new JobContext();
             ctx.Cancel = cts.Token;
             ctx.Log = delegate(string line) { logQueue.Enqueue(line); };
@@ -945,8 +951,21 @@ namespace DiskDuplicator
         void OnTick()
         {
             DrainLog();
+            int phase = ctx.Phase;
             long done = ctx.Done, total = ctx.Total;
             DateTime now = DateTime.UtcNow;
+            if (phase == 1 && lastPhase == 0)
+            {
+                // Reading the target back: the counters restart from zero. Forget the copy's speed samples, keep the map full and the flow running.
+                lastPhase = 1;
+                samples.Clear();
+                UpdateMap(1, false);
+                if (!flowActive && !task.IsCompleted) { flowActive = true; BuildFlow(); }
+                if (!task.IsCompleted) txtRunStatus.Text = L.T("run.verifying");
+                // Phase is set a moment before the counters restart; do not show the last copy values as read-back progress.
+                if (done == phase0Done && total == phase0Total) done = 0;
+            }
+            else if (phase == 0) { phase0Done = done; phase0Total = total; }
             if (total > 0)
             {
                 double f = Math.Min(1.0, (double)done / total);
@@ -954,12 +973,12 @@ namespace DiskDuplicator
                 txtPercent.Text = (f * 100).ToString("0.0") + "%";
                 if (done > 0 && !task.IsCompleted) SetTaskbar(System.Windows.Shell.TaskbarItemProgressState.Normal, f);
                 if (!flowActive && done > 0 && !task.IsCompleted) { flowActive = true; BuildFlow(); }
-                UpdateMap(f, true);
+                if (phase == 0) UpdateMap(f, true);
                 if (growingFile != null)
                 {
                     try { FileInfo fi = new FileInfo(growingFile); if (fi.Exists) txtDstSub.Text = Fmt.Size(fi.Length); } catch (Exception) { }
                 }
-                if (!task.IsCompleted && done > 0 && txtRunStatus.Text == L.T("run.preparing")) txtRunStatus.Text = L.T("run.working");
+                if (phase == 0 && !task.IsCompleted && done > 0 && txtRunStatus.Text == L.T("run.preparing")) txtRunStatus.Text = L.T("run.working");
 
                 samples.Enqueue(new KeyValuePair<DateTime, long>(now, done));
                 while (samples.Count > 2 && (now - samples.Peek().Key).TotalSeconds > 8) samples.Dequeue();
@@ -984,8 +1003,10 @@ namespace DiskDuplicator
             if (cancelled)
             {
                 SetTaskbar(System.Windows.Shell.TaskbarItemProgressState.None, 0);
-                txtRunStatus.Text = L.T("run.cancelled");
+                bool inReadBack = ctx != null && ctx.Phase == 1;
+                txtRunStatus.Text = L.T("run.cancelled") + (inReadBack ? ". " + L.T("run.cancelled.verify") : "");
                 logQueue.Enqueue(L.T("log.cancelled"));
+                if (inReadBack) logQueue.Enqueue(L.T("run.cancelled.verify"));
             }
             else if (err != null)
             {

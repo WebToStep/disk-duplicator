@@ -473,6 +473,7 @@
               <StackPanel x:Name="RowVss" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkVss" IsChecked="True" Margin="0"/><Border x:Name="InfoVss" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border></StackPanel>
               <StackPanel x:Name="RowSmart" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkSmart" IsChecked="True" Margin="0"/><Border x:Name="InfoSmart" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border></StackPanel>
               <StackPanel x:Name="RowGrow" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkGrow" IsChecked="True" Margin="0"/><Border x:Name="InfoGrow" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border></StackPanel>
+              <StackPanel x:Name="RowVerifyWrite" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkVerifyWrite" IsChecked="False" Margin="0"/><Border x:Name="InfoVerifyWrite" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border></StackPanel>
               <StackPanel x:Name="RowSound" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkSound" IsChecked="True" Margin="0"/></StackPanel>
               <StackPanel x:Name="RowShutdown" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkShutdown" IsChecked="False" Margin="0"/></StackPanel>
             </StackPanel>
@@ -506,7 +507,7 @@
           <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <TextBlock x:Name="TxtRunTitle" FontSize="24" FontWeight="SemiBold"/>
-        <TextBlock x:Name="TxtRunStatus" Grid.Row="1" Foreground="{StaticResource Muted}" Margin="0,8,0,26"/>
+        <TextBlock x:Name="TxtRunStatus" Grid.Row="1" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,8,0,26"/>
         <Grid x:Name="ProgressRow" Grid.Row="2">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*"/>
