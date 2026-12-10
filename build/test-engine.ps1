@@ -317,9 +317,39 @@ try {
     $ft = if ($d18 -match 'rescue result: .*failed-read time (\d+) ms') { [long]$Matches[1] } else { -1 }
     Faults $null $null
     Check 'in-place image rescue of a large slow area: exit 3, failed-read time bounded, image verifies' ($c -eq 3 -and $d18.Contains('time budget used up') -and $ft -ge 60000 -and $ft -le 200000 -and (FileText "$Dir\r18.log").Contains('not read because of the time limit') -and ((Run @('verify',"`"$Dir\r18.ddup`"")) -eq 0))
+
+    #   DDUP_TEST_NOFLUSH=1       every strict flush of the file target fails while writes work (a bridge that rejects SYNCHRONIZE CACHE)
+    #   DDUP_TEST_MARKER=value    a file source gets one pretend volume with this change marker
+    # 19. a target that rejects cache flushes: the copy completes, no map, said once
+    $env:DDUP_TEST_LOGDIR = "$Dir\r19"; Faults 'none' $null; $env:DDUP_TEST_NOFLUSH = '1'; $env:DDUP_TEST_PERSISTMS = '0'
+    $c = Run @('clone',"`"$src`"","`"$Dir\r19.out`"",'--lang','en','--log',"`"$Dir\r19.log`"")
+    $t19 = FileText "$Dir\r19.log"
+    Check 'target rejects flushes: exit 0, identical, no map, the user told once' ($c -eq 0 -and (Hash "$Dir\r19.out") -eq $h -and (Maps "$Dir\r19").Count -eq 0 -and ([regex]::Matches($t19, 'does not confirm')).Count -eq 1 -and (NewestDiag "$Dir\r19").Contains('INFO  RESULT: success'))
+    $env:DDUP_TEST_CANCEL = "$lostAt"
+    $c = Run @('clone',"`"$src`"","`"$Dir\r19b.out`"",'--lang','en','--log',"`"$Dir\r19b.log`"")
+    Remove-Item Env:\DDUP_TEST_CANCEL, Env:\DDUP_TEST_NOFLUSH, Env:\DDUP_TEST_PERSISTMS
+    Check 'target rejects flushes, then cancelled: no map, --resume starts over' ($c -eq 1 -and (Maps "$Dir\r19").Count -eq 0 -and ((Run @('clone',"`"$src`"","`"$Dir\r19b.out`"",'--resume','--lang','en','--log',"`"$Dir\r19c.log`"")) -eq 0) -and (FileText "$Dir\r19c.log").Contains('No unfinished copy') -and (Hash "$Dir\r19b.out") -eq $h)
+
+    # 20. change markers of the source volumes between runs
+    $env:DDUP_TEST_LOGDIR = "$Dir\r20"; $env:DDUP_TEST_MARKER = 'A'
+    Faults $null $lostAt; $null = Run @('clone',"`"$src`"","`"$Dir\r20.out`"")
+    $mt = MapText "$Dir\r20"; $mc = MapCopied $mt
+    Faults 'none' $null
+    Check 'markers unchanged: saved in the map, the copy is continued, exact' ($mt.Contains("source-markers=test=A`n") -and ((Run @('clone',"`"$src`"","`"$Dir\r20.out`"",'--resume','--lang','en','--log',"`"$Dir\r20a.log`"")) -eq 0) -and (FileText "$Dir\r20a.log").Contains('Continuing an unfinished copy') -and (LowestRead (NewestDiag "$Dir\r20")) -ge $mc -and (Hash "$Dir\r20.out") -eq $h)
+    Faults $null $lostAt; $null = Run @('clone',"`"$src`"","`"$Dir\r20.out`"")
+    $env:DDUP_TEST_MARKER = 'B'; Faults 'none' $null
+    $c = Run @('clone',"`"$src`"","`"$Dir\r20.out`"",'--resume','--lang','en','--log',"`"$Dir\r20b.log`"")
+    Check 'markers changed: --resume refuses, says why, starts over, exact' ($c -eq 0 -and (FileText "$Dir\r20b.log").Contains('the source was written to since the copy was interrupted') -and (LowestRead (NewestDiag "$Dir\r20")) -eq 0 -and (Hash "$Dir\r20.out") -eq $h)
+    $env:DDUP_TEST_MARKER = 'A'; Faults $null $lostAt; $null = Run @('clone',"`"$src`"","`"$Dir\r20.out`"")
+    $mc = MapCopied (MapText "$Dir\r20")
+    $env:DDUP_TEST_MARKER = 'B'; Faults 'none' $null
+    $c = Run @('clone',"`"$src`"","`"$Dir\r20.out`"",'--resume-changed','--lang','en','--log',"`"$Dir\r20c.log`"")
+    $t20 = FileText "$Dir\r20c.log"; $d20 = NewestDiag "$Dir\r20"
+    Check 'markers changed, --resume-changed: continued, exit 3 with the warning line' ($c -eq 3 -and $t20.Contains('Continuing an unfinished copy') -and $t20.Contains('The source changed between runs of this copy') -and $t20.Contains('Completed with a warning') -and (LowestRead $d20) -ge $mc -and $d20 -match 'WARN  RESULT: completed with a warning' -and (Maps "$Dir\r20").Count -eq 0)
+    Remove-Item Env:\DDUP_TEST_MARKER
 } finally {
     Faults $null $null
-    foreach ($v in 'DDUP_TEST_NOSPACE','DDUP_TEST_LOGDIR','DDUP_TEST_TLOST','DDUP_TEST_CANCEL','DDUP_TEST_PERSISTMS','DDUP_TEST_CORRUPT') { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue }
+    foreach ($v in 'DDUP_TEST_NOSPACE','DDUP_TEST_LOGDIR','DDUP_TEST_TLOST','DDUP_TEST_CANCEL','DDUP_TEST_PERSISTMS','DDUP_TEST_CORRUPT','DDUP_TEST_NOFLUSH','DDUP_TEST_MARKER') { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue }
 }
 
 "--- log of first backup ---"; Get-Content "$Dir\a.log"

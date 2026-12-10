@@ -307,6 +307,8 @@ namespace DiskDuplicator
         public bool Rescue;             // set by RescueJob: media errors are raised as MediaErrorException instead of being zero-filled
         public bool HasSerial;          // the identity names this very disk (a serial number, or a file path)
         public readonly List<string> Unlocked = new List<string>();    // volumes read live that could not be locked (see LockLive)
+        public readonly List<string> Locked = new List<string>();      // volumes locked for the rest of the job
+        public readonly List<string> Dropped = new List<string>();     // volumes whose snapshot was dropped during the job
         bool smart;
 #if VERIFYTEST
         public long TestCancelAt = -1;  // test builds only: the job is cancelled when the first pass reaches this offset
@@ -337,13 +339,22 @@ namespace DiskDuplicator
             s.HasSerial = true;
 #if VERIFYTEST
             // Test builds only: a file source with simulated faults goes through the same rescue code as a disk.
-            s.disk.Faults = TestFaults.FromEnvironment();
-            if (s.disk.Faults != null) { s.RescueCapable = true; DiagLog.Info("test hook: simulated faults on the source file: " + s.disk.Faults); }
-            string ca = Environment.GetEnvironmentVariable("DDUP_TEST_CANCEL");
-            if (!string.IsNullOrEmpty(ca)) { s.TestCancelAt = long.Parse(ca, System.Globalization.CultureInfo.InvariantCulture); DiagLog.Info("test hook: the job is cancelled at offset " + s.TestCancelAt); }
+            s.ApplyTestHooks();
+            if (s.disk.Faults != null) s.RescueCapable = true;
 #endif
             return s;
         }
+
+#if VERIFYTEST
+        /// <summary>Test builds only (build\test-engine.ps1, build\test-disks.ps1 -Rescue): simulated faults and cancel point from the environment.</summary>
+        void ApplyTestHooks()
+        {
+            disk.Faults = TestFaults.FromEnvironment();
+            if (disk.Faults != null) DiagLog.Info("test hook: simulated faults on the source: " + disk.Faults);
+            string ca = Environment.GetEnvironmentVariable("DDUP_TEST_CANCEL");
+            if (!string.IsNullOrEmpty(ca)) { TestCancelAt = long.Parse(ca, System.Globalization.CultureInfo.InvariantCulture); DiagLog.Info("test hook: the job is cancelled at offset " + TestCancelAt); }
+        }
+#endif
 
         /// <summary>
         /// Opens a disk as a source. useVss: NTFS volumes are read from snapshots (smart: their free clusters are skipped).
@@ -361,12 +372,17 @@ namespace DiskDuplicator
                 s.disk = RawDevice.OpenRead(@"\\.\PhysicalDrive" + d.Number);
                 s.disk.Role = "source";
                 s.disk.WatchLoss = true;
+#if VERIFYTEST
+                s.ApplyTestHooks();
+#endif
                 s.Length = s.disk.Length;
                 s.SectorSize = s.disk.SectorSize;
                 s.RescueCapable = true;
                 s.Identity = RescueSession.DiskIdentity(d);
                 s.Description = RescueSession.DiskText(d);
                 s.vols.AddRange(d.Volumes);
+                // Before this job creates snapshots or takes locks (both write to the volumes): what a stopped copy is compared with.
+                s.openMarkers = SourceMarkers.Query(d.Volumes, null);
 
                 StringBuilder meta = new StringBuilder();
                 meta.Append("created=").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")).Append('\n');
@@ -389,6 +405,9 @@ namespace DiskDuplicator
                             r.Shadow = ShadowCopy.Create(v.Name);
                             r.Dev = RawDevice.OpenRead(r.Shadow.DevicePath);
                             r.Dev.Role = "source snapshot of " + VolLabel(v);
+#if VERIFYTEST
+                            if (s.disk.Faults != null) r.Dev.Faults = s.disk.Faults.View(v.Offset);    // a failed snapshot read falls back to the disk, where the fault is judged
+#endif
                             // Lets reads reach the sectors after the last cluster (the NTFS backup boot sector).
                             Native.Ioctl(r.Dev.Handle, Native.FSCTL_ALLOW_EXTENDED_DASD_IO);
                             r.Start = v.Offset;
@@ -413,13 +432,14 @@ namespace DiskDuplicator
                         r.Start = v.Offset;
                         r.Length = v.Length;
                         r.Vol = v;
-                        if (s.LockLive(r, smart, log)) s.regions.Add(r);
+                        if (s.LockLive(r, smart, log)) { s.regions.Add(r); s.Locked.Add(VolLabel(v)); }
                         else s.Unlocked.Add(VolLabel(v));
                     }
                     meta.Append("volume=").Append(v.Letters).Append('|').Append(v.FileSystem).Append('|').Append(v.Label.Replace('|', ' ').Replace('\n', ' '))
                         .Append('|').Append(v.Offset).Append('|').Append(v.Length).Append('|').Append(snap ? "vss" : "raw").Append('\n');
                 }
                 s.regions.Sort(delegate(Region a, Region b) { return a.Start.CompareTo(b.Start); });
+                if (s.Locked.Count > 0) log(L.F("log.rescue.locked", string.Join(", ", s.Locked.ToArray())));
                 if (s.Unlocked.Count > 0) log(L.F("log.rescue.inuse", string.Join(", ", s.Unlocked.ToArray())));
                 s.Metadata = meta.ToString();
                 return s;
@@ -457,6 +477,49 @@ namespace DiskDuplicator
         /// <summary>Test builds only: the read counters of the "test hook: source reads" line start from here.</summary>
         public void ResetTestCounters() { if (disk.Faults != null) disk.Faults.ResetCounters(); }
 #endif
+
+        /// <summary>
+        /// A stopped job: deletes its snapshots now (nothing is read any more), so the change markers saved with the map are
+        /// taken after the snapshot store on the volumes has been cleaned up. Never throws.
+        /// </summary>
+        public void ReleaseSnapshots()
+        {
+            foreach (Region r in regions)
+            {
+                try { if (r.Dev != null) r.Dev.Dispose(); } catch (Exception) { }
+                try { if (r.Shadow != null) r.Shadow.Dispose(); } catch (Exception) { }
+                r.Dev = null; r.Shadow = null;
+            }
+        }
+
+        string openMarkers = "";
+
+        /// <summary>The change markers as the source was opened, before this job's snapshots and locks.</summary>
+        public string OpenMarkers
+        {
+            get
+            {
+#if VERIFYTEST
+                string t = SourceMarkers.TestMarker();
+                if (t != null && DiskNumber < 0) return t;
+#endif
+                return openMarkers;
+            }
+        }
+
+        /// <summary>Change markers of this source's NTFS volumes now (see SourceMarkers); a locked volume is queried through its lock.</summary>
+        public string ChangeMarkers()
+        {
+#if VERIFYTEST
+            string t = SourceMarkers.TestMarker();
+            if (t != null && DiskNumber < 0) return t;
+#endif
+            return SourceMarkers.Query(vols, delegate(VolumeInfo v)
+            {
+                foreach (Region r in regions) if (r.Vol != null && r.Lock != null && r.Vol.Name == v.Name) return r.Lock;
+                return null;
+            });
+        }
 
         /// <summary>True when the path lies on a volume of this source disk (never for a file source).</summary>
         public bool Holds(string path) { return RescueSession.OnDisk(vols, path); }
@@ -553,7 +616,9 @@ namespace DiskDuplicator
                 try { if (r.Shadow != null) r.Shadow.Dispose(); } catch (Exception) { }
                 r.Dev = null; r.Shadow = null;
                 if (r.Vol == null) continue;
-                if (!LockLive(r, r.Bitmap != null, delegate(string s) { DiagLog.Info(s); }))
+                Dropped.Add(VolLabel(r.Vol));
+                if (LockLive(r, r.Bitmap != null, delegate(string s) { DiagLog.Info(s); })) Locked.Add(VolLabel(r.Vol));
+                else
                 {
                     r.Bitmap = null;
                     Unlocked.Add(VolLabel(r.Vol));
@@ -998,15 +1063,17 @@ namespace DiskDuplicator
             if (log == null) log = delegate(string s) { DiagLog.Info(s); };
         }
 
+        /// <summary>Set when Complete starts: from here on sector 0 (the rescue token) is being replaced by the real table.</summary>
+        public bool Completing;
+
         /// <summary>
         /// Rescue copy: marks the target as a copy in progress by writing a sector at offset 0 (the first chunk, with the real
         /// partition table, replaces it at the very end). The sector has no boot signature and no table, so neither Windows
-        /// nor firmware takes a stopped copy for a valid disk. Flushed before it returns.
+        /// nor firmware takes a stopped copy for a valid disk. The caller confirms it with Flush (RescueSession.TryConfirm).
         /// </summary>
         public void WriteToken(byte[] sector)
         {
             dev.WriteAt(0, sector, 0, sector.Length);
-            dev.FlushStrict();
         }
 
         /// <summary>Makes everything written so far durable; throws when the target cannot confirm it.</summary>
@@ -1213,6 +1280,7 @@ namespace DiskDuplicator
 
         public void Complete()
         {
+            Completing = true;
             // headLen is the whole first chunk, except with verification, where the part after the table is already written.
             if (first == null || plan == null)
             {

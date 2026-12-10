@@ -331,12 +331,16 @@ namespace DiskDuplicator
         /// <summary>Writes the final line and closes the log: success, cancelled, or failed with the exception in full.</summary>
         public static void EndJob(Exception err, bool cancelled)
         {
-            EndJob(err, cancelled, false);
+            EndJob(err, cancelled, null);
         }
 
-        /// <summary>As EndJob; damaged: the job finished, but unreadable areas of the source are zeros in the copy.</summary>
-        public static void EndJob(Exception err, bool cancelled, bool damaged)
+        /// <summary>
+        /// As EndJob, for a job that may have used the rescue strategy: unreadable areas of the source (zeros in the copy) or
+        /// a note that the copy may be inconsistent end it with a warning.
+        /// </summary>
+        public static void EndJob(Exception err, bool cancelled, RescueResult rescue)
         {
+            bool damaged = rescue != null && rescue.HasLoss, noted = rescue != null && rescue.Notes.Count > 0;
             lock (sync)
             {
                 if (w == null) return;
@@ -351,7 +355,8 @@ namespace DiskDuplicator
                         Write("ERROR", "exception: " + err.ToString());
                         Write("ERROR", "RESULT: failed: " + err.GetType().FullName + ": " + err.Message + "; total time " + time);
                     }
-                    else if (damaged) Write("WARN", "RESULT: completed with unreadable areas (zeros in the copy); total time " + time);
+                    else if (damaged) Write("WARN", "RESULT: completed with unreadable areas (zeros in the copy)" + (noted ? "; the copy may also be inconsistent (see the result lines above)" : "") + "; total time " + time);
+                    else if (noted) Write("WARN", "RESULT: completed with a warning: the copy may be inconsistent (see the result lines above); total time " + time);
                     else Write("INFO", "RESULT: success; total time " + time);
                 }
                 catch (Exception) { }

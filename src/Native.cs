@@ -19,6 +19,7 @@ namespace DiskDuplicator
         public const uint FSCTL_LOCK_VOLUME = 0x00090018;
         public const uint FSCTL_DISMOUNT_VOLUME = 0x00090020;
         public const uint FSCTL_GET_NTFS_VOLUME_DATA = 0x00090064;
+        public const uint FSCTL_QUERY_USN_JOURNAL = 0x000900F4;
         public const uint FSCTL_GET_VOLUME_BITMAP = 0x0009006F;
         public const uint FSCTL_ALLOW_EXTENDED_DASD_IO = 0x00090083;
         public const uint IOCTL_DISK_GET_DRIVE_GEOMETRY_EX = 0x000700A0;

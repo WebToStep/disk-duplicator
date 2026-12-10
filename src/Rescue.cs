@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace DiskDuplicator
 {
@@ -187,9 +188,113 @@ namespace DiskDuplicator
         public long BadBytes, BudgetBytes, Largest;
         public int Areas;
         public List<long[]> Losses = new List<long[]>();
+        public List<string> Notes = new List<string>();     // reasons the copy may be inconsistent although everything was read
         public string MapPath;
         public long Lost { get { return BadBytes + BudgetBytes; } }
         public bool HasLoss { get { return Lost > 0; } }
+        /// <summary>Not a clean success: unreadable areas, or a note (exit code 3, Warn colour).</summary>
+        public bool Warn { get { return HasLoss || Notes.Count > 0; } }
+    }
+
+    /// <summary>
+    /// Change markers of a source disk's NTFS volumes, to notice between two runs of a copy that the source was written to
+    /// (Windows mounted it again, files were changed). Read-only queries; a USN journal is never created.
+    ///   usn:&lt;journal id&gt;:&lt;next USN&gt;:&lt;NTFS serial&gt;   when the volume has a USN journal (FSCTL_QUERY_USN_JOURNAL)
+    ///   ntfs:&lt;NTFS serial&gt;:&lt;MFT valid data length&gt;:&lt;free clusters&gt;   otherwise (FSCTL_GET_NTFS_VOLUME_DATA)
+    ///   ?   the volume could not be queried
+    /// Text form: "volume=marker|volume=marker", volumes sorted.
+    /// </summary>
+    internal static class SourceMarkers
+    {
+        public static string Query(List<VolumeInfo> vols, Func<VolumeInfo, SafeFileHandle> held)
+        {
+            SortedDictionary<string, string> m = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (vols != null)
+                foreach (VolumeInfo v in vols)
+                {
+                    if (v.FileSystem != "NTFS" || string.IsNullOrEmpty(v.Name) || m.ContainsKey(v.Name)) continue;
+                    m[v.Name] = One(v, held != null ? held(v) : null);
+                }
+            return Join(m);
+        }
+
+        static string One(VolumeInfo v, SafeFileHandle h)
+        {
+            bool own = false;
+            try
+            {
+                if (h == null)
+                {
+                    h = Native.CreateFileW(v.Name.TrimEnd('\\'), Native.GENERIC_READ, Native.SHARE_RW, IntPtr.Zero, Native.OPEN_EXISTING, 0, IntPtr.Zero);
+                    own = true;
+                    if (h.IsInvalid) return "?";
+                }
+                byte[] nt = new byte[128], u = new byte[128];
+                bool ntOk = Native.IoctlOut(h, Native.FSCTL_GET_NTFS_VOLUME_DATA, nt);
+                bool uOk = Native.IoctlOut(h, Native.FSCTL_QUERY_USN_JOURNAL, u);
+                string serial = ntOk ? BitConverter.ToUInt64(nt, 0).ToString("x16", CultureInfo.InvariantCulture) : "-";
+                if (uOk)
+                    return "usn:" + BitConverter.ToUInt64(u, 0).ToString("x16", CultureInfo.InvariantCulture) + ":" +
+                           BitConverter.ToInt64(u, 16).ToString(CultureInfo.InvariantCulture) + ":" + serial;
+                if (ntOk)
+                    return "ntfs:" + serial + ":" + BitConverter.ToInt64(nt, 48).ToString(CultureInfo.InvariantCulture) + ":" +
+                           BitConverter.ToInt64(nt, 24).ToString(CultureInfo.InvariantCulture);
+                return "?";
+            }
+            catch (Exception) { return "?"; }
+            finally { if (own && h != null) h.Dispose(); }
+        }
+
+        static SortedDictionary<string, string> Parse(string s)
+        {
+            SortedDictionary<string, string> m = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string part in (s ?? "").Split(new char[] { '|' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                int eq = part.IndexOf('=');
+                if (eq > 0) m[part.Substring(0, eq)] = part.Substring(eq + 1);
+            }
+            return m;
+        }
+
+        static string Join(SortedDictionary<string, string> m)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (KeyValuePair<string, string> kv in m) { if (sb.Length > 0) sb.Append('|'); sb.Append(kv.Key).Append('=').Append(kv.Value); }
+            return sb.ToString();
+        }
+
+        /// <summary>New markers, keeping the earlier one of a volume that cannot be queried now (e.g. the source just dropped out).</summary>
+        public static string Merge(string before, string now)
+        {
+            SortedDictionary<string, string> a = Parse(before), b = Parse(now);
+            foreach (KeyValuePair<string, string> kv in b)
+                if (kv.Value != "?" || !a.ContainsKey(kv.Key)) a[kv.Key] = kv.Value;
+            return Join(a);
+        }
+
+        /// <summary>Null when every volume that had a marker still has the same one; otherwise what changed.</summary>
+        public static string Diff(string saved, string now)
+        {
+            SortedDictionary<string, string> a = Parse(saved), b = Parse(now);
+            foreach (KeyValuePair<string, string> kv in a)
+            {
+                if (kv.Value == "?") continue;      // never known: nothing to compare
+                string n;
+                if (!b.TryGetValue(kv.Key, out n)) return "volume " + kv.Key + " is no longer there";
+                if (n == "?") return "volume " + kv.Key + " cannot be queried any more";
+                if (n != kv.Value) return "volume " + kv.Key + " changed (" + kv.Value + " -> " + n + ")";
+            }
+            return null;
+        }
+
+#if VERIFYTEST
+        /// <summary>Test builds only: DDUP_TEST_MARKER=value gives a file source one pretend volume with this marker.</summary>
+        public static string TestMarker()
+        {
+            string t = Environment.GetEnvironmentVariable("DDUP_TEST_MARKER");
+            return string.IsNullOrEmpty(t) ? null : "test=" + t;
+        }
+#endif
     }
 
     internal delegate void RescueSink(long offset, byte[] buf, int bufOffset, int count);
@@ -220,7 +325,7 @@ namespace DiskDuplicator
         readonly long size, budgetMs;
         readonly int budgetMin, sector;
         readonly byte[] pbuf = new byte[Piece];
-        long spentMs, skip = SkipMin, okRun, pass1Failures, skips;
+        long spentMs, skip = SkipMin, okRun, pass1Failures, skips, reopenedAt = long.MaxValue;
         int slowRun, sectorLogged, inPlace, lastPersist = Environment.TickCount, persistMs = PersistMs;
         bool slowWarned, seenMedia, budgetLogged;
         public Action Persist;          // called about every 30 s from the job thread
@@ -264,6 +369,7 @@ namespace DiskDuplicator
                 {
                     Map.Set(u[0], u[1] - u[0], RState.Untried);
                     n += u[1] - u[0];
+                    if (u[0] < reopenedAt) reopenedAt = u[0];
                 }
             DiagLog.Info("free space re-checked (" + why + "): " + n + " bytes classed free before may hold data now and are copied again");
             Publish();
@@ -314,10 +420,18 @@ namespace DiskDuplicator
             {
                 seenMedia = true;
                 ctx.Log(L.F(budgetMs == 0 ? "log.rescue.first0" : "log.rescue.first", Fmt.Size(off)));
+                int locked0 = src.Locked.Count, unlocked0 = src.Unlocked.Count;
                 if (src.DropSnapshots())
                 {
                     ctx.Log(L.T("log.rescue.snapdrop"));
-                    if (src.Unlocked.Count > 0) ctx.Log(L.F("log.rescue.inuse", string.Join(", ", src.Unlocked.ToArray())));
+                    if (src.Dropped.Count > 0)
+                    {
+                        string vols = string.Join(", ", src.Dropped.ToArray());
+                        ctx.Log(L.F("log.rescue.snapmixed", vols));
+                        DiagLog.Warn("snapshots dropped at offset " + off + " for " + vols + ": data copied before comes from the snapshots, the rest from the live volumes");
+                    }
+                    if (src.Locked.Count > locked0) ctx.Log(L.F("log.rescue.locked", string.Join(", ", src.Locked.GetRange(locked0, src.Locked.Count - locked0).ToArray())));
+                    if (src.Unlocked.Count > unlocked0) ctx.Log(L.F("log.rescue.inuse", string.Join(", ", src.Unlocked.GetRange(unlocked0, src.Unlocked.Count - unlocked0).ToArray())));
                     Revalidate("snapshots dropped");
                 }
             }
@@ -354,11 +468,16 @@ namespace DiskDuplicator
             long failed0 = pass1Failures, copied0 = Map.Bytes(RState.Copied), first, dummy;
             Map.Next(RState.Untried, 0, out first, out dummy);
             DiagLog.Info("pass 1 (fast copy) started: " + todo + " bytes not tried yet, from offset " + first);
-            long a, b;
+            long a, b, cursor = 0;
             int n = 0;
-            // From the start each time: free space reopened by Revalidate may lie behind the current position.
-            while (Map.Next(RState.Untried, 0, out a, out b))
+            reopenedAt = long.MaxValue;
+            // Forward from a cursor; back only to where Revalidate re-opened free space behind it.
+            while (true)
             {
+                if (reopenedAt < cursor) cursor = reopenedAt;
+                reopenedAt = long.MaxValue;
+                if (!Map.Next(RState.Untried, cursor, out a, out b)) break;
+                cursor = b;
                 long pos = a;
                 while (pos < b)
                 {
@@ -582,6 +701,7 @@ namespace DiskDuplicator
             r.Losses = Map.Losses();
             r.Areas = r.Losses.Count;
             foreach (long[] l in r.Losses) if (l[1] > r.Largest) r.Largest = l[1];
+            if (src.Dropped.Count > 0) r.Notes.Add(L.F("log.rescue.note.mixed", string.Join(", ", src.Dropped.ToArray())));
             return r;
         }
     }
@@ -608,8 +728,13 @@ namespace DiskDuplicator
         public RescueMap Map;
         public byte[] Head;
         public int HeadMode;            // 0 not yet, 1 read in pass 1 and handed to the target, 2 collected piece by piece (plain sector copy)
-        public bool HeadDirty, Resumed;
+        public bool Resumed;
+        public bool SourceChanged;      // continued although the source was written to between runs: never a clean success
+        public bool Unconfirmed;        // the target answers but does not confirm writes (flush or sample read fails): no map this run
+        public string Markers = "";     // change markers of the source volumes (SourceMarkers), as of the last saved state
         public DiskTarget Target;       // clone: flushed before every map write, sampled for the resume check
+        public DiskSource Source;       // clone: queried for change markers at every map write
+        public JobContext Ctx;
         string goodBody;                // the map of the last state the target confirmed
         byte[] goodHead;
         string goodHeadSha = "", writtenHeadSha = "";
@@ -730,7 +855,12 @@ namespace DiskDuplicator
                 ctx.Log(L.T("log.rescue.nomapfolder"));
                 DiagLog.Warn("rescue map: every folder for it is on the source disk; the map is not written there, resume is not available");
             }
-            else DiagLog.Warn("rescue map: no writable folder; progress is not saved");
+            else
+            {
+                ctx.Log(L.T("log.rescue.nofolder"));
+                DiagLog.Warn("rescue map: no writable folder; progress is not saved");
+            }
+            s.Ctx = ctx;
             return s;
         }
 
@@ -753,6 +883,21 @@ namespace DiskDuplicator
             try { rc = Find(src.Identity, src.Length, tId, spec.Target, spec, src.Volumes); }
             catch (DeviceLostException) { throw; }
             catch (Exception ex) { DiagLog.Warn("rescue map: resume check failed: " + ex.Message); }
+            bool changed = false;
+            if (rc != null && rc.Ok && spec.Resume)
+            {
+                // Before anything of the source is read: were its volumes written to since the copy was interrupted?
+                // (Markers taken when the source was opened, before this job's own snapshots or locks.)
+                string now = src.OpenMarkers;
+                string diff = SourceMarkers.Diff(rc.Session.Markers, now);
+                if (diff == null) DiagLog.Info("resume check: change markers of the source volumes unchanged: " + (now.Length > 0 ? now : "(no NTFS volumes)"));
+                else
+                {
+                    changed = true;
+                    DiagLog.Warn("resume check: the source was written to since the copy was interrupted: " + diff + "; saved markers: " + rc.Session.Markers + "; now: " + now);
+                    if (!spec.ResumeChanged) { rc.Ok = false; rc.Reason = L.T("log.rescue.why.modified"); }
+                }
+            }
             if (rc != null && rc.Ok && spec.Resume)
             {
                 string why;
@@ -769,7 +914,15 @@ namespace DiskDuplicator
                 RescueSession r = rc.Session;
                 r.SourceText = src.Description; r.TargetText = tText;
                 r.Resumed = true;
+                r.Ctx = ctx;
                 ctx.Log(L.F("log.rescue.resume", Fmt.Size(rc.Done), Fmt.Size(rc.Left)));
+                if (changed)
+                {
+                    r.SourceChanged = true;
+                    ctx.Log(L.T("log.rescue.modifiedgo"));
+                    DiagLog.Warn("resume: continued at the user's request (--resume-changed / Continue anyway) although the source changed; the copy may be inconsistent and the job ends with a warning");
+                }
+                else if (r.SourceChanged) DiagLog.Warn("resume: an earlier run of this copy was already continued after the source changed; the job ends with a warning");
                 DiagLog.Info("resume: continuing the copy in " + DiagLog.Clean(r.MapPath) + ": " + rc.Done + " bytes already settled are neither read nor written again; map: " + r.Map.Summary());
                 return r;
             }
@@ -829,7 +982,13 @@ namespace DiskDuplicator
             DiskInfo d = Jobs.FindDisk(spec.Source);
             string tText;
             string tId = TargetIdentity(spec.Target, out tText);
-            return Find(DiskIdentity(d), -1, tId, spec.Target, spec, d.Volumes);
+            ResumeCheck rc = Find(DiskIdentity(d), -1, tId, spec.Target, spec, d.Volumes);
+            if (rc != null && rc.Ok)
+            {
+                string diff = SourceMarkers.Diff(rc.Session.Markers, SourceMarkers.Query(d.Volumes, null));
+                if (diff != null) { rc.SourceChanged = true; DiagLog.Info("resume offer: the source was written to since the copy was interrupted: " + diff); }
+            }
+            return rc;
         }
 
         static ResumeCheck Find(string sourceId, long size, string targetId, string targetEndpoint, JobSpec spec, List<VolumeInfo> sourceVols)
@@ -879,6 +1038,8 @@ namespace DiskDuplicator
             if (int.TryParse(Get(h, "target-sector"), NumberStyles.None, CultureInfo.InvariantCulture, out ts) && ts >= 512 && ts <= 65536) s.TargetSector = ts;
             string hm = Get(h, "head");
             s.HeadMode = hm == "read" ? 1 : hm == "pieces" ? 2 : 0;
+            s.Markers = Get(h, "source-markers");
+            s.SourceChanged = Get(h, "source-changed") == "yes";
             rc.Session = s;
 
             if (s.Grow != spec.Grow || s.Smart != spec.Smart) { rc.Reason = L.T("log.rescue.why.options"); return rc; }
@@ -961,6 +1122,8 @@ namespace DiskDuplicator
             sb.Append("source=").Append(OneLine(SourceText)).Append('\n');
             sb.Append("source-id=").Append(OneLine(SourceId)).Append('\n');
             sb.Append("source-size=").Append(Size.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            sb.Append("source-markers=").Append(OneLine(Markers)).Append('\n');
+            sb.Append("source-changed=").Append(SourceChanged ? "yes" : "no").Append('\n');
             sb.Append("target=").Append(OneLine(TargetText)).Append('\n');
             sb.Append("target-id=").Append(OneLine(TargetId)).Append('\n');
             sb.Append("target-token=").Append(Token).Append('\n');
@@ -979,23 +1142,56 @@ namespace DiskDuplicator
         /// <summary>The state at the start of a run (nothing written yet, or what an earlier run had confirmed) is the first confirmed state.</summary>
         public void Baseline()
         {
+            TakeMarkers();
             goodBody = Body();
             goodHead = HeadMode != 0 ? (byte[])Head.Clone() : null;
             goodHeadSha = HeadMode != 0 ? Sha(Head, 0, Head.Length) : "";
             if (Resumed) writtenHeadSha = goodHeadSha;
         }
 
+        /// <summary>The change markers of the source now, keeping the earlier one of a volume that cannot be queried at the moment.</summary>
+        void TakeMarkers()
+        {
+            if (Source == null) return;
+            Markers = SourceMarkers.Merge(Markers, Source.ChangeMarkers());
+        }
+
         /// <summary>
-        /// Flushes the target, then writes the map of the state it now holds. When the flush (or the sampling read) fails,
-        /// the map of the last confirmed state is written instead and, with rethrow, the error is passed on.
-        /// Returns whether a map was written.
+        /// Flushes the target and reads the sampled blocks back. True: the target holds what was written. False: the target
+        /// still answers but rejects the flush or the read (some USB bridges and card readers do): progress cannot be
+        /// confirmed, so no map is kept for this run and the copy goes on (said once). A target that dropped out throws
+        /// DeviceLostException.
+        /// </summary>
+        public bool TryConfirm()
+        {
+            if (Unconfirmed) return false;
+            if (Target == null) return true;
+            try { Target.Flush(); Samples = TakeSamples(); return true; }
+            catch (DeviceLostException) { throw; }
+            catch (Exception ex)
+            {
+                Unconfirmed = true;
+                DiagLog.Warn("rescue map: the target answers but does not confirm written data (" + ex.Message + "); progress cannot be saved, this run cannot be continued later; the copy goes on");
+                if (MapPath != null)
+                {
+                    Delete();
+                    if (Ctx != null) Ctx.Log(L.T("log.rescue.noconfirm"));
+                }
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Flushes the target, then writes the map of the state it now holds. When the target dropped out, the map of the last
+        /// confirmed state is written instead and, with rethrow, the error is passed on. A target that answers but cannot
+        /// confirm switches the map off for this run (TryConfirm). Returns whether a map was written.
         /// </summary>
         public bool Checkpoint(string status, bool rethrow)
         {
-            if (MapPath == null) return false;
+            if (MapPath == null || Unconfirmed) return false;
             try
             {
-                if (Target != null) { Target.Flush(); Samples = TakeSamples(); }
+                if (!TryConfirm()) return false;
             }
             catch (Exception ex)
             {
@@ -1004,17 +1200,17 @@ namespace DiskDuplicator
                 if (rethrow) throw;
                 return ok;
             }
+            TakeMarkers();
             goodBody = Body();
             goodHead = HeadMode != 0 ? (byte[])Head.Clone() : null;
             goodHeadSha = HeadMode != 0 ? Sha(Head, 0, Head.Length) : "";
-            HeadDirty = false;
             return WriteFiles(status, goodBody, goodHead, goodHeadSha);
         }
 
         /// <summary>Writes the map of the last state the target confirmed (after the target failed).</summary>
         public bool WriteLastGood(string status)
         {
-            if (MapPath == null || goodBody == null) return false;
+            if (MapPath == null || goodBody == null || Unconfirmed) return false;
             return WriteFiles(status, goodBody, goodHead, goodHeadSha);
         }
 
@@ -1085,6 +1281,7 @@ namespace DiskDuplicator
     internal sealed class ResumeCheck
     {
         public bool Ok;
+        public bool SourceChanged;      // window: the source volumes were written to since (Start over is offered first)
         public string Reason;
         public long Done, Left;
         public RescueSession Session;
@@ -1102,11 +1299,12 @@ namespace DiskDuplicator
             rj.ReopenFree = true;
             rj.ReopenFrom = firstLen;
             rs.Target = dst;
+            rs.Source = src;
+            rs.Ctx = ctx;
             rj.Persist = delegate { rs.Checkpoint("running", true); };
             rj.HeadUnreadable = delegate
             {
                 rs.HeadMode = 2;
-                rs.HeadDirty = true;
                 dst.PlainCopy();
                 ctx.Log(L.T("log.rescue.notable"));
                 rj.SaveSoon();
@@ -1117,6 +1315,7 @@ namespace DiskDuplicator
                 dst.DeferFirst();
                 rs.TargetSector = Math.Max(512, dst.SectorSize);
                 dst.WriteToken(RescueSession.TokenSector(rs.Token, rs.TargetSector));
+                if (rs.TryConfirm()) DiagLog.Info("target: sector 0 marks this copy as in progress (token written and flushed)");
                 rs.Baseline();
                 if (rs.Resumed)
                 {
@@ -1134,7 +1333,7 @@ namespace DiskDuplicator
                         {
                             // Pass 1 read the first chunk: it goes the usual way (partition table last, partition plan).
                             Buffer.BlockCopy(b, 0, rs.Head, 0, n);
-                            rs.HeadMode = 1; rs.HeadDirty = true;
+                            rs.HeadMode = 1;
                             dst.Write(0, b, n);
                             rj.SaveSoon();
                             return;
@@ -1143,7 +1342,6 @@ namespace DiskDuplicator
                         if (rs.HeadMode != 2) throw new InvalidOperationException("rescue copy: a piece at offset " + off + " of the first chunk arrived in head mode " + rs.HeadMode);
                         int h = (int)Math.Min(n, firstLen - off);
                         Buffer.BlockCopy(b, bo, rs.Head, (int)off, h);
-                        rs.HeadDirty = true;
                         off += h; bo += h; n -= h;
                         if (n == 0) return;
                     }
@@ -1176,7 +1374,7 @@ namespace DiskDuplicator
             }
             catch (Exception ex)
             {
-                Stopped(rs, ex, ctx);
+                Stopped(rs, src, dst, ex, ctx);
                 throw;
             }
         }
@@ -1186,9 +1384,9 @@ namespace DiskDuplicator
         /// Continue. Anything else (a write or verification error, an unknown read error): the target's state is not known,
         /// so the map is deleted and the next run starts over.
         /// </summary>
-        static void Stopped(RescueSession rs, Exception ex, JobContext ctx)
+        static void Stopped(RescueSession rs, DiskSource src, DiskTarget dst, Exception ex, JobContext ctx)
         {
-            if (rs.MapPath == null) return;
+            if (rs.MapPath == null || rs.Unconfirmed) return;      // nothing saved; already said why
             DeviceLostException lost = ex as DeviceLostException;
             bool cancelled = ex is OperationCanceledException;
             if (lost == null && !cancelled)
@@ -1198,6 +1396,14 @@ namespace DiskDuplicator
                 return;
             }
             bool target = lost != null && lost.Role == "target";
+            if (dst.Completing)
+            {
+                // The token in sector 0 was being replaced by the real partition table: the next run cannot recognise the target.
+                rs.Discard("stopped while the partition table was being written (" + ex.Message + ")");
+                ctx.Log(L.T("log.rescue.lostfinal"));
+                return;
+            }
+            src.ReleaseSnapshots();     // before the markers of the stopped state are taken: deleting a snapshot writes to its volume
             bool saved = target ? rs.WriteLastGood("stopped") : rs.Checkpoint("stopped", false);
             if (!saved) ctx.Log(L.T("log.rescue.notsaved"));
             else ctx.Log(L.T(cancelled ? "log.rescue.savedstop" : target ? "log.rescue.saved.target" : "log.rescue.saved"));
@@ -1207,8 +1413,16 @@ namespace DiskDuplicator
         public static void Finish(RescueJob rj, RescueSession rs, DiskSource src, JobContext ctx)
         {
             RescueResult r = rj.Result();
+            if (rs.SourceChanged)
+            {
+                r.Notes.Add(L.T("log.rescue.note.changed"));
+                DiagLog.Warn("result: the source changed between runs; the copy may be inconsistent - check the file system (chkdsk) on the copy");
+            }
+            if (src.Dropped.Count > 0)
+                DiagLog.Warn("result: part of " + string.Join(", ", src.Dropped.ToArray()) + " was read from snapshots, the rest live after they were dropped; files changed in between may be inconsistent");
             DiagLog.Info("rescue result: unreadable " + r.Lost + " bytes (bad " + r.BadBytes + ", not read because of the time limit " + r.BudgetBytes + ") in " +
                          r.Areas + " areas, largest " + r.Largest + " bytes; failed-read time " + rj.SpentMs + " ms");
+            foreach (string note in r.Notes) ctx.Log(note);
             if (r.HasLoss)
             {
                 if (rs.SaveFinal()) r.MapPath = rs.MapPath;
@@ -1224,6 +1438,15 @@ namespace DiskDuplicator
         public static string SummaryLine(RescueResult r)
         {
             return L.F("log.rescue.summary", Fmt.Size(r.Lost), r.Lost, r.Areas, Fmt.Size(r.Largest));
+        }
+
+        /// <summary>The window's line under the progress bar at the end: the summary of unreadable areas and the notes.</summary>
+        public static string DamageText(RescueResult r)
+        {
+            List<string> parts = new List<string>();
+            if (r.HasLoss) parts.Add(SummaryLine(r));
+            parts.AddRange(r.Notes);
+            return string.Join("\r\n", parts.ToArray());
         }
 
         /// <summary>The lines shown at the end of a job with unreadable areas (up to 20 areas listed).</summary>
@@ -1351,8 +1574,20 @@ namespace DiskDuplicator
             return f;
         }
 
+        TestFaults parent;
+        long baseOff;
+
+        /// <summary>The same faults seen from a device that starts at disk offset b (a volume snapshot).</summary>
+        public TestFaults View(long b)
+        {
+            TestFaults v = new TestFaults();
+            v.parent = this; v.baseOff = b;
+            return v;
+        }
+
         public bool Fail(long off, int n, out int code, out int ms)
         {
+            if (parent != null) return parent.Fail(off + baseOff, n, out code, out ms);
             Reads++; ReadBytes += n;
             if (off < Lowest) Lowest = off;
             code = 0; ms = 0;
@@ -1381,15 +1616,17 @@ namespace DiskDuplicator
     /// </summary>
     internal sealed class TestTargetFaults
     {
-        long lostAt, discarded;
-        bool caching, failed;
+        long lostAt = long.MaxValue, discarded;
+        bool caching, failed, noFlush;
 
+        /// <summary>Also DDUP_TEST_NOFLUSH=1: every strict flush fails while writes work and the device still answers.</summary>
         public static TestTargetFaults FromEnvironment()
         {
-            string l = Environment.GetEnvironmentVariable("DDUP_TEST_TLOST");
-            if (string.IsNullOrEmpty(l)) return null;
+            string l = Environment.GetEnvironmentVariable("DDUP_TEST_TLOST"), nf = Environment.GetEnvironmentVariable("DDUP_TEST_NOFLUSH");
+            if (string.IsNullOrEmpty(l) && string.IsNullOrEmpty(nf)) return null;
             TestTargetFaults f = new TestTargetFaults();
-            f.lostAt = long.Parse(l, CultureInfo.InvariantCulture);
+            if (!string.IsNullOrEmpty(l)) f.lostAt = long.Parse(l, CultureInfo.InvariantCulture);
+            f.noFlush = !string.IsNullOrEmpty(nf);
             return f;
         }
 
@@ -1411,11 +1648,15 @@ namespace DiskDuplicator
             return true;
         }
 
-        public void Flush(string role) { if (caching || failed) Fail(role, -1); }
+        public void Flush(string role)
+        {
+            if (caching || failed) Fail(role, -1);
+            if (noFlush) throw new IOException(role + ": flush failed: test hook: the device rejects cache flushes (it still answers)");
+        }
 
         public void Read(string role, long off) { if (failed) Fail(role, off); }
 
-        public override string ToString() { return "write cache lost from offset " + lostAt; }
+        public override string ToString() { return (lostAt != long.MaxValue ? "write cache lost from offset " + lostAt : "") + (noFlush ? " flushes rejected" : ""); }
     }
 #endif
 }

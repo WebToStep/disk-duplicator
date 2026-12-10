@@ -262,10 +262,15 @@ namespace DiskDuplicator
             A("run.step.image", "Writing the rest of the image… {0}%", "Запись оставшейся части образа… {0}%");
             A("run.damage", "Unreadable so far: {0} in {1} areas  ·  skipped for later: {2}", "Не прочитано пока: {0} на {1} участках  ·  отложено на потом: {2}");
             A("run.donedamaged", "Completed with unreadable areas", "Завершено с нечитаемыми участками");
+            A("run.donewarn", "Completed with a warning: the copy may be inconsistent", "Завершено с предупреждением: копия может быть несогласованной");
             A("resume.title", "Continue the unfinished copy?", "Продолжить незавершённое копирование?");
             A("resume.body", "An unfinished copy of this disk to this target was found: {0} done, {1} left. Continue it?",
                              "Найдено незавершённое копирование этого диска на этот же целевой диск: готово {0}, осталось {1}. Продолжить его?");
             A("resume.continue", "Continue", "Продолжить");
+            A("resume.anyway", "Continue anyway", "Всё равно продолжить");
+            A("resume.changed.title", "The source disk was changed", "Исходный диск изменился");
+            A("resume.changed.body", "An unfinished copy of this disk to this target was found ({0} done, {1} left), but the source was modified since the copy was interrupted: Windows mounted it or files were changed. Continuing would mix old and new data in the copy. Starting over is recommended; if you continue anyway, the job ends with a warning and the copy must be checked (chkdsk).",
+                                     "Найдено незавершённое копирование этого диска на эту цель (готово {0}, осталось {1}), но после прерывания источник изменился: Windows подключала его или файлы менялись. Продолжение смешает в копии старые и новые данные. Рекомендуется начать заново; если всё равно продолжить, задание завершится с предупреждением и копию нужно будет проверить (chkdsk).");
             A("resume.restart", "Start over", "Начать заново");
             A("log.rescue.first", "Read error on the source at {0}. The damaged area is left for later and the copy goes on; it is read again at the end, carefully.",
                                   "Ошибка чтения источника на отметке {0}. Повреждённый участок отложен, копирование продолжается; в конце он будет перечитан бережно.");
@@ -300,10 +305,28 @@ namespace DiskDuplicator
             A("log.rescue.why.options", "the options that change the layout (enlarging partitions, skipping free space) differ", "отличаются параметры, влияющие на разметку (расширение разделов, пропуск свободного места)");
             A("log.rescue.why.head", "the saved start of the disk is missing or damaged", "сохранённое начало диска отсутствует или повреждено");
             A("log.rescue.why.target", "the target disk was changed since then", "целевой диск с тех пор изменился");
-            A("log.rescue.saved", "Progress is saved. Reconnect the source disk (or restart the computer), then start the same clone again and choose Continue (command line: --resume).",
-                                  "Ход работы сохранён. Переподключите исходный диск (или перезагрузите компьютер), затем запустите то же клонирование и выберите «Продолжить» (в командной строке: --resume).");
-            A("log.rescue.saved.target", "Progress is saved. Reconnect the target disk (or restart the computer), then start the same clone again and choose Continue (command line: --resume).",
-                                         "Ход работы сохранён. Переподключите целевой диск (или перезагрузите компьютер), затем запустите то же клонирование и выберите «Продолжить» (в командной строке: --resume).");
+            A("log.rescue.saved", "Progress is saved. Reconnect the source disk and do not open or write to its volumes before continuing; then start the same clone again and choose Continue (command line: --resume). If Windows mounted the volumes in between, the program detects it and asks.",
+                                  "Ход работы сохранён. Переподключите исходный диск и до продолжения не открывайте его тома и ничего на них не записывайте; затем запустите то же клонирование и выберите «Продолжить» (в командной строке: --resume). Если Windows за это время подключит тома, программа это обнаружит и спросит.");
+            A("log.rescue.saved.target", "Progress is saved. Reconnect the target disk, and do not open or write to the volumes of the source disk before continuing; then start the same clone again and choose Continue (command line: --resume). If the source was written to in between, the program detects it and asks.",
+                                         "Ход работы сохранён. Переподключите целевой диск и до продолжения не открывайте тома исходного диска и ничего на них не записывайте; затем запустите то же клонирование и выберите «Продолжить» (в командной строке: --resume). Если на источник за это время что-то записали, программа это обнаружит и спросит.");
+            A("log.rescue.noconfirm", "The target does not confirm that written data has reached it (it rejects cache flushes, as some USB adapters and card readers do). The copy goes on, but its progress cannot be saved: if it stops, it cannot be continued.",
+                                      "Целевой диск не подтверждает, что записанные данные дошли до него (отклоняет сброс кэша, как некоторые USB-адаптеры и кардридеры). Копирование продолжается, но его ход сохранить нельзя: если оно остановится, продолжить его не получится.");
+            A("log.rescue.nofolder", "There is no writable folder for the progress file, so progress is not saved: this copy cannot be continued if it stops.",
+                                     "Нет доступной для записи папки для файла хода работы, поэтому он не сохраняется: при остановке это копирование нельзя будет продолжить.");
+            A("log.rescue.locked", "Volumes locked for the copy: {0}. They are not accessible to Windows and programs until the job ends.",
+                                   "Тома заблокированы на время копирования: {0}. До конца задания они недоступны Windows и программам.");
+            A("log.rescue.snapmixed", "{0}: data copied before this point comes from the snapshot, the rest is read from the volume as it is now. Files written in between may be inconsistent in the copy.",
+                                      "{0}: данные, скопированные до этого момента, взяты из снимка, остальное читается с тома в текущем состоянии. Файлы, записанные в промежутке, могут оказаться в копии несогласованными.");
+            A("log.rescue.note.mixed", "Part of {0} was copied from snapshots and the rest from the live volumes after the snapshots were removed: files written in between may be inconsistent. Check the file system (chkdsk) on the copy.",
+                                       "Часть {0} скопирована из снимков, остальное — с работающих томов после удаления снимков: файлы, записанные в промежутке, могут быть несогласованными. Проверьте файловую систему (chkdsk) на копии.");
+            A("log.rescue.note.changed", "The source changed between runs of this copy; the copy may be inconsistent. Check the file system (chkdsk) on the copy.",
+                                         "Источник изменился между запусками этого копирования; копия может быть несогласованной. Проверьте файловую систему (chkdsk) на копии.");
+            A("log.rescue.why.modified", "the source was written to since the copy was interrupted (Windows mounted its volumes, or files were changed), and continuing would mix old and new data. To continue anyway: Continue anyway in the window, --resume-changed on the command line",
+                                         "на источник что-то записали после прерывания копирования (Windows подключала его тома или файлы менялись), и продолжение смешало бы старые и новые данные. Продолжить всё равно: «Всё равно продолжить» в окне или --resume-changed в командной строке");
+            A("log.rescue.modifiedgo", "The source was written to since the copy was interrupted. Continuing anyway, as asked: the copy may be inconsistent and the job will end with a warning.",
+                                       "На источник что-то записали после прерывания копирования. Копирование продолжается, как и запрошено: копия может быть несогласованной, задание завершится с предупреждением.");
+            A("log.rescue.lostfinal", "The disk dropped out while the partition table was being written at the end, so this copy cannot be continued: start the copy again from the beginning.",
+                                      "Диск отключился во время записи таблицы разделов в самом конце, поэтому это копирование продолжить нельзя: запустите копирование заново с начала.");
             A("log.rescue.verifyresume", "This copy is a continuation: only what this run writes is read back; the part written before is not verified.",
                                          "Это продолжение копирования: перечитывается только записанное в этот раз; записанное ранее не проверяется.");
             A("log.rescue.budgetout", "The time limit for damaged areas ({0} min) is used up: what is still unread stays unread.",
