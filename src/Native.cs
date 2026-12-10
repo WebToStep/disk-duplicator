@@ -155,6 +155,19 @@ namespace DiskDuplicator
             fixed (byte* p = output)
                 return DeviceIoControl(h, code, null, 0, p, output.Length, out ret, IntPtr.Zero);
         }
+
+        // T9: where a file physically lives, and which file backs a virtual disk.
+        public const uint FILE_READ_ATTRIBUTES = 0x80;
+        public const uint SHARE_ALL = 7;
+        public const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
+        public const uint VOLUME_NAME_DOS = 0, VOLUME_NAME_GUID = 1;
+        public const int WM_DEVICECHANGE = 0x0219;
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern int GetFinalPathNameByHandleW(SafeFileHandle h, StringBuilder path, int len, uint flags);
+
+        [DllImport("virtdisk.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetStorageDependencyInformation(SafeFileHandle h, int flags, int infoSize, IntPtr info, out int sizeUsed);
     }
 
     /// <summary>Win32 errors that mean the device itself is gone (unplugged, reset, powered off), not that a sector is bad.</summary>

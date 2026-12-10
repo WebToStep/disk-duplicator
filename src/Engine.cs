@@ -19,6 +19,8 @@ namespace DiskDuplicator
         public bool Smart = true;
         public bool Grow = true;        // let the main partition take the extra space of a larger target
         public bool VerifyWrite;        // restore and clone: read the target back after writing it
+        // The disks as the user saw them when choosing (null from the command line: Run takes them from the list at job start).
+        public DiskIdentity SourceId, TargetId;
     }
 
     internal sealed class JobContext
@@ -45,24 +47,80 @@ namespace DiskDuplicator
             throw new IOException(L.F("err.nodisk", n));
         }
 
+        /// <summary>
+        /// The disk under the endpoint's number, which must still be the disk described by <paramref name="expected"/>:
+        /// disk numbers shift when disks are swapped or a dock re-enumerates. Null expected: no check.
+        /// </summary>
+        static DiskInfo FindDisk(string endpoint, DiskIdentity expected)
+        {
+            if (expected == null) return FindDisk(endpoint);
+            int n;
+            if (!int.TryParse(endpoint.Substring(5), out n)) throw new IOException(L.F("err.nodisk", endpoint));
+            foreach (DiskInfo d in DiskEnumerator.List())
+            {
+                if (d.Number != n) continue;
+                if (!DiskIdentity.Matches(expected, DiskIdentity.Of(d))) throw new IOException(DiskIdentity.ChangedMessage(n, d));
+                return d;
+            }
+            throw new IOException(DiskIdentity.ChangedMessage(n, null));
+        }
+
+        /// <summary>
+        /// Before anything is touched: the disks of the job must be the ones the user chose. From the command line there is
+        /// nothing to compare with, so the identity is taken here from the list and checked again on the opened target handle.
+        /// </summary>
+        static void CheckDisks(JobSpec spec)
+        {
+            if (IsDisk(spec.Source))
+            {
+                DiskInfo d = FindDisk(spec.Source, spec.SourceId);
+                if (spec.SourceId == null) spec.SourceId = DiskIdentity.Of(d);
+            }
+            if (spec.Mode != JobMode.Backup && spec.Mode != JobMode.Verify && IsDisk(spec.Target))
+            {
+                DiskInfo d = FindDisk(spec.Target, spec.TargetId);
+                if (spec.TargetId == null) spec.TargetId = DiskIdentity.Of(d);
+            }
+        }
+
         static DiskSource OpenSource(JobSpec spec, JobContext ctx)
         {
             if (!IsDisk(spec.Source)) return DiskSource.OpenFile(spec.Source);
-            DiskInfo d = FindDisk(spec.Source);
+            DiskInfo d = FindDisk(spec.Source, spec.SourceId);
             ctx.Log(L.F("log.source", d.Title, Fmt.Size(d.Size)));
             return DiskSource.OpenDisk(d, spec.Vss, spec.Vss && spec.Smart, ctx.Log);
         }
 
-        /// <summary>Every safety check happens here, before anything on the target is touched.</summary>
-        static DiskTarget OpenTarget(JobSpec spec, long required, JobContext ctx)
+        /// <summary>
+        /// Every safety check happens here, before anything on the target is touched. <paramref name="sectorSize"/>: the logical
+        /// sector size the data was made with (0 = no check, below 0 = unknown, refused); a disk target must have the same.
+        /// </summary>
+        static DiskTarget OpenTarget(JobSpec spec, long required, int sectorSize, JobContext ctx)
         {
-            if (!IsDisk(spec.Target)) return DiskTarget.OpenFile(spec.Target, required);
-            DiskInfo d = FindDisk(spec.Target);
+            if (!IsDisk(spec.Target))
+            {
+#if VERIFYTEST
+                // Test builds only: a file target that pretends to have another sector size; refused before the file is touched.
+                if (DiskIdentity.TestTargetSector > 0)
+                {
+                    string why = DiskIdentity.SectorProblem(sectorSize, DiskIdentity.TestTargetSector);
+                    if (why != null) throw new IOException(why);
+                }
+#endif
+                return DiskTarget.OpenFile(spec.Target, required);
+            }
+            DiskInfo d = FindDisk(spec.Target, spec.TargetId);
             if (d.IsSystem) throw new IOException(L.T("err.systemtarget"));
-            if (IsDisk(spec.Source) && FindDisk(spec.Source).Number == d.Number) throw new IOException(L.T("err.same"));
+            if (IsDisk(spec.Source) && FindDisk(spec.Source, spec.SourceId).Number == d.Number) throw new IOException(L.T("err.same"));
             if (d.Size < required) throw new IOException(L.F("err.small", Fmt.Size(d.Size), Fmt.Size(required)));
             if (!IsDisk(spec.Source))
             {
+                // The physical disks under the image file (seen through subst, mount points, loopback shares and VHDs) ...
+                FileLocation.Where w = FileLocation.DisksOf(spec.Source);
+                if (w.LocalShare) throw new IOException(L.F("err.image.share", spec.Source));
+                if (!w.Known) throw new IOException(L.F("err.image.where", spec.Source));
+                if (w.Disks.Contains(d.Number)) throw new IOException(L.T("err.imageontarget"));
+                // ... and its drive letter, as before.
                 string root = Path.GetPathRoot(Path.GetFullPath(spec.Source)).TrimEnd('\\').ToUpperInvariant();
                 foreach (VolumeInfo v in d.Volumes)
                     if (root.Length > 0 && (" " + v.Letters.ToUpperInvariant() + " ").Contains(" " + root + " "))
@@ -70,7 +128,7 @@ namespace DiskDuplicator
             }
             ctx.Log(L.F("log.target", d.Title, Fmt.Size(d.Size)));
             if (d.Size > required && !spec.Grow) ctx.Log(L.T("log.larger"));
-            return DiskTarget.OpenDisk(d, required, spec.Grow, ctx.Log);
+            return DiskTarget.OpenDisk(d, spec.TargetId ?? DiskIdentity.Of(d), sectorSize, required, spec.Grow, ctx.Log);
         }
 
         /// <summary>Logs how big the image can get and how much room the target has; a warning when it may not fit.</summary>
@@ -88,13 +146,14 @@ namespace DiskDuplicator
             if (free < need) ctx.Log(L.F("log.freewarn", drive, Fmt.Size(free), Fmt.Size(need)));
             if (IsDisk(spec.Source))
             {
-                DiskInfo d = FindDisk(spec.Source);
+                DiskInfo d = FindDisk(spec.Source, spec.SourceId);
                 if (Space.IsOnDisk(d, spec.Target)) ctx.Log(L.F("log.onsource", drive));
             }
         }
 
         public static void Run(JobSpec spec, JobContext ctx)
         {
+            CheckDisks(spec);
             switch (spec.Mode)
             {
                 case JobMode.Backup:
@@ -104,16 +163,19 @@ namespace DiskDuplicator
                     break;
                 case JobMode.Clone:
                     using (DiskSource src = OpenSource(spec, ctx))
-                    using (DiskTarget dst = OpenTarget(spec, src.Length, ctx))
+                    using (DiskTarget dst = OpenTarget(spec, src.Length, IsDisk(spec.Source) ? src.SectorSize : 0, ctx))
                     {
                         if (spec.VerifyWrite) dst.EnableVerify();
                         Engine.Clone(src, dst, ctx);
                     }
                     break;
                 case JobMode.Restore:
+                    // The image's sector size is read here, as Engine.Restore passes only the size to the target opener. An unreadable
+                    // header gives -1; the restore then fails on that header before it would open the target.
+                    int imageSector = DiskIdentity.ImageSectorSize(spec.Source);
                     Engine.Restore(spec.Source, spec.Password, delegate(long size)
                     {
-                        DiskTarget dst = OpenTarget(spec, size, ctx);
+                        DiskTarget dst = OpenTarget(spec, size, imageSector, ctx);
                         if (spec.VerifyWrite) dst.EnableVerify();
                         return dst;
                     }, ctx);

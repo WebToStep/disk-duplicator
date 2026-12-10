@@ -220,7 +220,7 @@ Writing to a disk then requires an explicit confirmation: a dialog naming the di
 
 ## Testing status
 
-Automated tests cover the image format and the copy engine (68 checks) and a real-disk run on two virtual disks: clone, image, restore, file-by-file comparison and `chkdsk` (18 checks). Writing to a larger disk was tested on virtual disks, 1 GB to 3 GB, with GPT (data partition followed by a recovery partition) and MBR layouts, with the option on and off (75 checks). Verify after writing was exercised in these tests, and the engine test confirms that a deliberately damaged target is detected. A live 477 GB NVMe system disk was imaged and verified.
+Automated tests cover the image format and the copy engine (79 checks) and a real-disk run on two virtual disks: clone, image, restore, file-by-file comparison and `chkdsk` (18 checks). Writing to a larger disk was tested on virtual disks, 1 GB to 3 GB, with GPT (data partition followed by a recovery partition) and MBR layouts, with the option on and off (75 checks). Verify after writing was exercised in these tests, and the engine test confirms that a deliberately damaged target is detected. A live 477 GB NVMe system disk was imaged and verified.
 
 The self-update was run end to end against a real release: download, verification, replacement, restart of the new file.
 

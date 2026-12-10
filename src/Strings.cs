@@ -287,6 +287,21 @@ namespace DiskDuplicator
             A("err.needpassword", "The image is encrypted. Enter the password.", "Образ зашифрован. Введите пароль.");
             A("err.chunk", "The image is damaged (block {0}).", "Образ повреждён (блок {0}).");
             A("err.nodisk", "Disk {0} not found.", "Диск {0} не найден.");
+            // T9
+            A("err.diskchanged", "The disk list has changed since you chose the disk: Disk {0} is now {1}. Nothing was written. Press Refresh and choose again.",
+                                 "Список дисков изменился после того, как вы выбрали диск: под номером {0} теперь {1}. Ничего не записано. Нажмите «Обновить» и выберите диск заново.");
+            A("err.diskgone", "The disk list has changed since you chose the disk: Disk {0} is no longer connected. Nothing was written. Press Refresh and choose again.",
+                              "Список дисков изменился после того, как вы выбрали диск: диска {0} больше нет. Ничего не записано. Нажмите «Обновить» и выберите диск заново.");
+            A("err.sector", "The sector size does not match: the source uses {0}-byte sectors, the target disk uses {1}-byte sectors. The partitions would be unreadable on the target, so nothing was written.",
+                            "Размер сектора не совпадает: у источника сектор {0} байт, у целевого диска — {1} байт. Разделы на целевом диске были бы нечитаемы, поэтому ничего не записано.");
+            A("err.sector.unknown", "Could not compare the sector size of the source and the target disk, so nothing was written.",
+                                    "Не удалось сравнить размер сектора источника и целевого диска, поэтому ничего не записано.");
+            A("err.image.share", "The image is opened through a network share on this computer ({0}), so the program cannot tell which disk it is stored on. Nothing was written. Open the image by its local path (for example D:\\Backups\\...) and try again.",
+                                 "Образ открыт через сетевую папку этого же компьютера ({0}), поэтому программа не может определить, на каком диске он лежит. Ничего не записано. Откройте образ по локальному пути (например, D:\\Backups\\...) и попробуйте снова.");
+            A("err.image.where", "Could not determine which disk the image file is stored on ({0}). To be safe, nothing was written. Copy the image to an ordinary local drive or open it by its local path.",
+                                 "Не удалось определить, на каком диске лежит файл образа ({0}). Для безопасности ничего не записано. Скопируйте образ на обычный локальный диск или откройте его по локальному пути.");
+            A("note.diskschanged", "The disk list has changed (a disk was connected or removed). The operation was not started: check the disks and choose again.",
+                                   "Список дисков изменился (диск подключили или отключили). Операция не запущена: проверьте диски и выберите заново.");
             A("err.systemtarget", "The disk Windows is running from cannot be overwritten. Start the program from a rescue (WinPE) drive or connect the disk to another computer.",
                                   "Нельзя перезаписать диск, с которого запущена Windows. Запустите программу с загрузочного носителя (WinPE) или подключите диск к другому компьютеру.");
             A("err.same", "The source and the target are the same disk.", "Источник и цель — один и тот же диск.");
