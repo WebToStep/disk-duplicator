@@ -95,6 +95,38 @@ namespace DiskDuplicator
     /// </summary>
     internal static class Cli
     {
+        /// <summary>Hidden command: checks the health score formula on synthetic reports (no hardware needed).</summary>
+        static int HealthSelfTest(Action<string> log)
+        {
+            string[] names = new string[9];
+            int[] want = new int[9];
+            HealthReport[] reps = new HealthReport[9];
+            for (int i = 0; i < reps.Length; i++) reps[i] = new HealthReport();
+
+            names[0] = "good disk, no counters"; want[0] = 100; reps[0].Status = 0;
+            names[1] = "hdd 2 pending, caution"; want[1] = 75; reps[1].Status = 1; reps[1].Pending = 2;
+            names[2] = "nvme 1 media error, caution"; want[2] = 75; reps[2].Status = 1; reps[2].NvmeMedia = 1;
+            names[3] = "ssd life 55, good"; want[3] = 55; reps[3].Status = 0; reps[3].Life = 55;
+            names[4] = "100 reallocated, bad"; want[4] = 35; reps[4].Status = 2; reps[4].Realloc = 100;
+            names[5] = "unknown status"; want[5] = -1; reps[5].Status = -1; reps[5].Life = 50;
+            names[6] = "1 reallocated, good"; want[6] = 95; reps[6].Status = 0; reps[6].Realloc = 1;
+            names[7] = "bad, nothing else"; want[7] = 35; reps[7].Status = 2;
+            names[8] = "ssd life 0"; want[8] = 0; reps[8].Status = 1; reps[8].Life = 0;
+
+            string failed = null;
+            for (int i = 0; i < reps.Length; i++)
+            {
+                Health.ComputeScore(reps[i]);
+                log(names[i] + ": " + reps[i].Score);
+                if (reps[i].Score != want[i] && failed == null) failed = "selftest FAILED: " + names[i] + " expected " + want[i] + " got " + reps[i].Score;
+            }
+            // colour bands
+            if (failed == null && (Health.Band(80) != 0 || Health.Band(79) != 1 || Health.Band(40) != 1 || Health.Band(39) != 2 || Health.Band(-1) != -1))
+                failed = "selftest FAILED: colour bands expected 0/1/1/2/-1";
+            log(failed ?? "selftest OK");
+            return failed == null ? 0 : 1;
+        }
+
         public static int Run(string[] args)
         {
             List<string> pos = new List<string>();
@@ -161,6 +193,8 @@ namespace DiskDuplicator
                     }
                     return 0;
                 }
+
+                if (cmd == "health-selftest") return HealthSelfTest(log);
 
                 JobSpec spec = new JobSpec();
                 spec.Password = password; spec.Compress = compress; spec.Vss = vss; spec.Smart = smart; spec.Grow = growDisk; spec.VerifyWrite = verifyWrite;

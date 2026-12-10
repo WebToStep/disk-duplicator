@@ -116,7 +116,7 @@ namespace DiskDuplicator
             A("opt.vss", "Use a snapshot (VSS) to copy volumes that are in use", "Использовать снимок (VSS) для копирования занятых томов");
             A("opt.sound", "Play a sound when finished", "Воспроизвести звук по завершении");
             A("opt.shutdown", "Shut down the computer when finished", "Выключить компьютер по завершении");
-            A("health.badge.hint", "Details are on the Disk health page.", "Подробности — на странице «Состояние дисков».");
+            A("health.badge.hint", "Estimate from S.M.A.R.T. data. Click for details.", "Оценка по данным S.M.A.R.T. Нажмите, чтобы открыть подробности.");
             A("verify.ok", "The image is intact", "Образ цел");
             A("verify.ok.line", "Disk in the image: {0}  ·  file: {1}  ·  checked in {2}", "Диск в образе: {0}  ·  файл: {1}  ·  проверено за {2}");
             A("verify.bad", "The image is damaged", "Образ повреждён");
@@ -136,8 +136,8 @@ namespace DiskDuplicator
             A("hint.grow", "When the target is larger, the main partition is extended to fill it. Turn off to keep the original partition sizes and leave the rest unallocated.",
                            "Если целевой диск больше, основной раздел расширяется на всё место. Отключите, чтобы сохранить исходные размеры разделов, а остальное оставить нераспределённым.");
             A("opt.verifywrite", "Verify after writing", "Проверять после записи");
-            A("hint.verifywrite", "After writing, everything that was written is read back from the target disk and compared with the source. This confirms that the data really reached the disk. It takes about as long as the copy itself.",
-                                  "После записи всё записанное читается обратно с целевого диска и сравнивается с исходным. Так можно убедиться, что данные действительно попали на диск. Это занимает примерно столько же времени, сколько само копирование.");
+            A("hint.verifywrite", "After writing, everything that was written is read back from the target disk and compared with what was written. This confirms that the data really reached the disk. It takes about as long as the copy itself.",
+                                  "После записи всё записанное читается обратно с целевого диска и сравнивается с тем, что было записано. Так можно убедиться, что данные действительно попали на диск. Это занимает примерно столько же времени, сколько само копирование.");
             A("run.verifying", "Verifying what was written…", "Проверка записанного…");
             A("run.cancelled.verify", "The target disk has no partition table now and cannot be used. Run the job again.",
                                       "На целевом диске сейчас нет таблицы разделов, использовать его нельзя. Запустите задание заново.");

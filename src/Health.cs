@@ -21,6 +21,10 @@ namespace DiskDuplicator
         public int Temp = -1;           // °C
         public long Hours = -1, Cycles = -1, Written = -1;
         public int Life = -1;           // percent of SSD life left
+        public int Score = -1;          // 0..100 estimate from the counters below, -1 unknown (see Health.ComputeScore)
+        // Counters the score is built from (raw values; 0 when the drive does not report them)
+        public long Realloc, Pending, Uncorrectable, ReallocEvents, ReportedUncorrectable, NvmeMedia;
+        public bool NvmeSevere;         // spare below its threshold, or a critical warning other than temperature
         public bool Ata;                // attribute table has the six SMART columns
         public List<HealthAttr> Attrs = new List<HealthAttr>();
         public List<string> Notes = new List<string>();
@@ -45,9 +49,41 @@ namespace DiskDuplicator
                 HealthReport r = new HealthReport();
                 r.Disk = d;
                 try { Read(r); } catch (Exception) { }
+                ComputeScore(r);
                 list.Add(r);
             }
             return list;
+        }
+
+        static double Pen(long n, double b, double step, double cap)
+        {
+            if (n <= 0) return 0;
+            return Math.Min(cap, b + step * Math.Log(n, 2));
+        }
+
+        /// <summary>The program's own 0..100 estimate from the main S.M.A.R.T. counters (-1 when health is unknown). Call once after a report is complete.</summary>
+        public static void ComputeScore(HealthReport r)
+        {
+            if (r.Status < 0) { r.Score = -1; return; }
+            double s = 100;
+            if (r.Life >= 0) s = Math.Min(s, r.Life);
+            s -= Pen(r.Realloc, 5, 7, 60);
+            s -= Pen(r.Pending, 10, 10, 70);
+            s -= Pen(r.Uncorrectable, 10, 10, 70);
+            s -= Pen(r.ReallocEvents, 3, 4, 30);
+            s -= Pen(r.ReportedUncorrectable, 5, 7, 50);
+            s -= Pen(r.NvmeMedia, 5, 7, 60);
+            if (r.NvmeSevere) s -= 40;
+            s = Math.Max(0, Math.Min(100, s));
+            if (r.Status == 2) s = Math.Min(s, 35);
+            else if (r.Status == 1) s = Math.Min(s, 75);
+            r.Score = (int)Math.Floor(s + 0.5);
+        }
+
+        /// <summary>Colour band of a score: 0 good (80 and up), 1 caution (40 to 79), 2 bad (below 40), -1 unknown.</summary>
+        public static int Band(int score)
+        {
+            return score < 0 ? -1 : score >= 80 ? 0 : score >= 40 ? 1 : 2;
         }
 
         static void Read(HealthReport r)
@@ -142,6 +178,11 @@ namespace DiskDuplicator
                 else if (id == 9) { r.Hours = raw & 0xFFFFFFFF; rawText = r.Hours.ToString(); }
                 else if (id == 12) r.Cycles = raw & 0xFFFFFFFF;
                 else if (id == 241 && raw > 0 && raw < (1L << 40)) r.Written = raw * 512;
+                else if (id == 5) r.Realloc = raw;
+                else if (id == 187) r.ReportedUncorrectable = raw;
+                else if (id == 196) r.ReallocEvents = raw;
+                else if (id == 197) r.Pending = raw;
+                else if (id == 198) r.Uncorrectable = raw;
 
                 if (t > 0 && cur <= t && cur > 0) { a.State = 2; r.Raise(2, L.F("health.note.threshold", AtaName(id))); }
                 else if ((id == 5 || id == 197 || id == 198) && raw > 0)
@@ -271,6 +312,8 @@ namespace DiskDuplicator
             if (written < (1UL << 50)) r.Written = (long)written * 512000;
             ulong unsafeOff = BitConverter.ToUInt64(buf, B + 144), media = BitConverter.ToUInt64(buf, B + 160), errLog = BitConverter.ToUInt64(buf, B + 176);
 
+            r.NvmeMedia = media > long.MaxValue ? long.MaxValue : (long)media;
+            r.NvmeSevere = (warn & ~2) != 0 || spare < spareThr;
             if ((warn & ~2) != 0) r.Raise(2, L.F("health.note.critical", warn.ToString("X2")));
             if ((warn & 2) != 0) r.Raise(1, L.T("health.note.hot"));
             if (spare < spareThr) r.Raise(2, L.F("health.note.spare", spare, spareThr));
