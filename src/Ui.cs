@@ -27,6 +27,9 @@ namespace DiskDuplicator
         readonly Button btnLang, btnRefresh, btnBrowseSrc, btnBrowseDst, btnStart, btnCancel, btnConfirmCancel, btnConfirmOk;
         readonly TextBlock lblNav, txtVersion, txtTitle, txtSubtitle, lblSrcDisk, lblSrcFile, lblDstFile, lblDstDisk, lblPassword, lblPassword2,
             lblOptions, txtPwdHint, txtError, txtImageInfo, txtNoSrc, txtNoDst, txtRunTitle, txtRunStatus, txtPercent, txtStats, txtConfirmTitle, txtConfirmBody;
+        readonly FrameworkElement donateBar, donateOverlay;
+        readonly TextBlock txtDonateFree, txtDonateLink, txtDonateTitle, txtDonateBody, txtDonateHint;
+        readonly Button btnDonateClose;
         readonly FrameworkElement secSrcDisk, secSrcFile, secDstFile, secDstDisk, secPassword, secOptions, panelPwd2, setupPanel, runPanel, overlay;
         readonly ListBox listSrc, listDst;
         readonly TextBox txtSrcFile, txtDstFile, txtLog;
@@ -108,6 +111,39 @@ namespace DiskDuplicator
                     if (s != null) Window.Icon = BitmapFrame.Create(s, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
             }
             catch (Exception) { }
+
+            donateBar = Get<FrameworkElement>("DonateBar"); donateOverlay = Get<FrameworkElement>("DonateOverlay");
+            txtDonateFree = Get<TextBlock>("TxtDonateFree"); txtDonateLink = Get<TextBlock>("TxtDonateLink");
+            txtDonateTitle = Get<TextBlock>("TxtDonateTitle"); txtDonateBody = Get<TextBlock>("TxtDonateBody");
+            txtDonateHint = Get<TextBlock>("TxtDonateHint"); btnDonateClose = Get<Button>("BtnDonateClose");
+            bool donateOk = false;
+            try
+            {
+                using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("donate-qr.png"))
+                    if (s != null)
+                    {
+                        BitmapImage qr = new BitmapImage();
+                        qr.BeginInit();
+                        qr.CacheOption = BitmapCacheOption.OnLoad;
+                        qr.StreamSource = s;
+                        qr.EndInit();
+                        qr.Freeze();
+                        Get<Image>("ImgDonate").Source = qr;
+                        donateOk = true;
+                    }
+            }
+            catch (Exception) { donateOk = false; }
+            // No image: the link is hidden for good (a local value beats the run-screen trigger in the XAML).
+            if (!donateOk) donateBar.Visibility = Visibility.Collapsed;
+            Get<FrameworkElement>("DonateLink").MouseLeftButtonUp += delegate { donateOverlay.Visibility = Visibility.Visible; };
+            btnDonateClose.Click += delegate { donateOverlay.Visibility = Visibility.Collapsed; };
+            donateOverlay.MouseLeftButtonDown += delegate { donateOverlay.Visibility = Visibility.Collapsed; };
+            Get<FrameworkElement>("DonateCard").MouseLeftButtonDown += delegate(object s, System.Windows.Input.MouseButtonEventArgs e) { e.Handled = true; };
+            Window.PreviewKeyDown += delegate(object s, System.Windows.Input.KeyEventArgs e)
+            {
+                if (e.Key == System.Windows.Input.Key.Escape && donateOverlay.Visibility == Visibility.Visible) { donateOverlay.Visibility = Visibility.Collapsed; e.Handled = true; }
+            };
+            if (Program.DemoDonate && donateOk) donateOverlay.Visibility = Visibility.Visible;
 
             root = Get<FrameworkElement>("Root");
             navBackup = Get<RadioButton>("NavBackup"); navRestore = Get<RadioButton>("NavRestore");
@@ -330,6 +366,9 @@ namespace DiskDuplicator
             navBackup.Content = L.T("nav.backup"); navRestore.Content = L.T("nav.restore");
             navClone.Content = L.T("nav.clone"); navVerify.Content = L.T("nav.verify");
             btnLang.Content = L.Ru ? "English" : "Русский";
+            txtDonateFree.Text = L.T("donate.free"); txtDonateLink.Text = L.T("donate.link");
+            txtDonateTitle.Text = L.T("donate.title"); txtDonateBody.Text = L.T("donate.body");
+            txtDonateHint.Text = L.T("donate.hint"); btnDonateClose.Content = L.T("donate.close");
             navHealth.Content = L.T("nav.health");
             txtHealthTitle.Text = L.T("title.health"); txtHealthSub.Text = L.T("sub.health");
             btnHealthRefresh.Content = L.T("btn.refresh");

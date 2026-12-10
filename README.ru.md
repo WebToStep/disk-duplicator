@@ -6,7 +6,7 @@
 
 ## ⬇ [Скачать DiskDuplicator.exe](https://github.com/WebToStep/disk-duplicator/releases/latest/download/DiskDuplicator.exe)
 
-Один файл, около 160 КБ, Windows 10/11 x64. Без установки — скачайте и запустите. [Все версии](https://github.com/WebToStep/disk-duplicator/releases) · [Как запустить](#загрузка)
+Один файл, около 160 КБ, Windows 10/11 x64. Без установки — скачайте и запустите. Программа бесплатная; если она помогла, в правом нижнем углу окна есть ссылка «на кофе автору». [Все версии](https://github.com/WebToStep/disk-duplicator/releases) · [Как запустить](#загрузка)
 
 ![Главное окно](docs/backup-ru.png)
 

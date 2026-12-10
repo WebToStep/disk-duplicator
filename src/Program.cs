@@ -11,9 +11,9 @@ namespace DiskDuplicator
 #if OLDVERSION
         public const string Version = "1.9.0";      // test builds only: lets the updater be tried against a real release
 #else
-        public const string Version = "2.3.0";
+        public const string Version = "2.3.1";
 #endif
-        public static bool Demo, DemoUpdate, DemoOptions;
+        public static bool Demo, DemoUpdate, DemoOptions, DemoDonate;
         public static string DemoRun = "";      // screenshot of the run screen: "", "verifyok" or "verifyfail"
 
         public static bool IsAdmin()
@@ -65,6 +65,7 @@ namespace DiskDuplicator
             Demo = args.Length > 0 && openImage == null;
             DemoUpdate = Demo && args.Length > 4 && args[4] == "update";
             DemoOptions = Demo && args.Length > 4 && args[4] == "options";
+            DemoDonate = Demo && args.Length > 4 && args[4] == "donate";
             if (Demo && args.Length > 4 && args[4].StartsWith("verify")) DemoRun = args[4];
             Updater.CleanupOld();
             MainUi ui = new MainUi();

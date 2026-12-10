@@ -54,7 +54,7 @@ foreach ($p in $pngs) { $bw.Write($p) }
 function Invoke-Csc([string]$out, [string]$manifest, [string]$define) {
     $a = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/unsafe', '/utf8output', '/codepage:65001', '/warn:3',
         "/out:$out", "/win32manifest:$manifest", '/win32icon:build\app.ico',
-        '/resource:src\MainWindow.xaml,MainWindow.xaml', '/resource:build\icon.png,icon.png',
+        '/resource:src\MainWindow.xaml,MainWindow.xaml', '/resource:build\icon.png,icon.png', '/resource:build\donate-qr.png,donate-qr.png',
         '/r:System.dll', '/r:System.Core.dll', '/r:System.Management.dll', '/r:System.Xaml.dll', '/r:System.Web.Extensions.dll',
         "/r:$fw\WPF\WindowsBase.dll", "/r:$fw\WPF\PresentationCore.dll", "/r:$fw\WPF\PresentationFramework.dll")
     if ($define) { $a += "/define:$define" }

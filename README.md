@@ -6,7 +6,7 @@ Disk cloning and backup for Windows 10/11, including the system disk — in a si
 
 ## ⬇ [Download DiskDuplicator.exe](https://github.com/WebToStep/disk-duplicator/releases/latest/download/DiskDuplicator.exe)
 
-One file, about 160 KB, Windows 10/11 x64. No installation — download and run. [All versions](https://github.com/WebToStep/disk-duplicator/releases) · [How to start](#download)
+One file, about 160 KB, Windows 10/11 x64. No installation — download and run. The program is free; if it helped, there is a "coffee for the author" link in the bottom-right corner of the window. [All versions](https://github.com/WebToStep/disk-duplicator/releases) · [How to start](#download)
 
 ![Main window](docs/backup-en.png)
 

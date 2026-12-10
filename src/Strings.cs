@@ -166,7 +166,14 @@ namespace DiskDuplicator
             A("val.pwdmatch", "The passwords do not match.", "Пароли не совпадают.");
             A("val.nofile", "The image file does not exist.", "Файл образа не найден.");
 
-            A("confirm.title", "Erase disk {0}?", "Стереть диск {0}?");
+            A("donate.free", "Free software ·", "Программа бесплатная ·");
+            A("donate.link", "buy the author a coffee", "на кофе автору");
+            A("donate.title", "Coffee for the author", "На кофе автору");
+            A("donate.body", "This program is free. If it helped, you can say thanks.", "Программа бесплатная. Если она помогла, можно сказать спасибо.");
+            A("donate.hint", "Point your phone camera at the code", "Наведите камеру телефона");
+            A("donate.close", "Close", "Закрыть");
+
+            A("confirm.title","Erase disk {0}?", "Стереть диск {0}?");
             A("confirm.body", "{0}\n{1}\n\nEverything on this disk, including all partitions, will be destroyed and replaced. This cannot be undone.",
                               "{0}\n{1}\n\nВсё содержимое этого диска, включая все разделы, будет уничтожено и заменено. Отменить это нельзя.");
             A("confirm.check", "I understand that all data on this disk will be lost", "Я понимаю, что все данные на этом диске будут потеряны");
