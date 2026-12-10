@@ -14,6 +14,7 @@ namespace DiskDuplicator
         public const string Version = "2.2.0";
 #endif
         public static bool Demo, DemoUpdate, DemoOptions;
+        public static string DemoRun = "";      // screenshot of the run screen: "", "verifyok" or "verifyfail"
 
         public static bool IsAdmin()
         {
@@ -25,14 +26,23 @@ namespace DiskDuplicator
         static int Main(string[] args)
         {
             Native.SetErrorMode(1);
-            if (args.Length > 0 && args[0] != "--screenshot") return Cli.Run(args);
+
+            // One existing .ddup file as the only argument ("Open with", or dropped on the exe) opens the window, not the command line.
+            string openImage = null;
+            if (args.Length == 1 && args[0].EndsWith(".ddup", StringComparison.OrdinalIgnoreCase))
+            {
+                try { if (File.Exists(args[0])) openImage = Path.GetFullPath(args[0]); }
+                catch (Exception) { }
+            }
+            if (openImage == null && args.Length > 0 && args[0] != "--screenshot") return Cli.Run(args);
 
             // The window always runs elevated: without administrator rights Windows refuses raw disk access.
-            if (args.Length == 0 && !IsAdmin())
+            if ((args.Length == 0 || openImage != null) && !IsAdmin())
             {
                 try
                 {
                     System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location);
+                    if (openImage != null) psi.Arguments = "\"" + openImage + "\"";     // the full path, so the elevated copy finds it
                     psi.UseShellExecute = true;
                     psi.Verb = "runas";
                     System.Diagnostics.Process.Start(psi);
@@ -51,13 +61,15 @@ namespace DiskDuplicator
                 e.Handled = true;
             };
             // --screenshot <file.png> [backup|restore|clone|verify|run] [en|ru]
-            if (args.Length > 3) L.Ru = args[3] == "ru";
-            Demo = args.Length > 0;
-            DemoUpdate = args.Length > 4 && args[4] == "update";
-            DemoOptions = args.Length > 4 && args[4] == "options";
+            if (openImage == null && args.Length > 3) L.Ru = args[3] == "ru";
+            Demo = args.Length > 0 && openImage == null;
+            DemoUpdate = Demo && args.Length > 4 && args[4] == "update";
+            DemoOptions = Demo && args.Length > 4 && args[4] == "options";
+            if (Demo && args.Length > 4 && args[4].StartsWith("verify")) DemoRun = args[4];
             Updater.CleanupOld();
             MainUi ui = new MainUi();
-            if (args.Length > 1)
+            if (openImage != null) ui.OpenImage(openImage, false);
+            else if (args.Length > 1)
             {
                 string view = args.Length > 2 ? args[2] : "backup";
                 JobMode m;

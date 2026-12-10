@@ -116,6 +116,11 @@ namespace DiskDuplicator
             A("opt.vss", "Use a snapshot (VSS) to copy volumes that are in use", "Использовать снимок (VSS) для копирования занятых томов");
             A("opt.sound", "Play a sound when finished", "Воспроизвести звук по завершении");
             A("opt.shutdown", "Shut down the computer when finished", "Выключить компьютер по завершении");
+            A("health.badge.hint", "Details are on the Disk health page.", "Подробности — на странице «Состояние дисков».");
+            A("verify.ok", "The image is intact", "Образ цел");
+            A("verify.ok.line", "Disk in the image: {0}  ·  file: {1}  ·  checked in {2}", "Диск в образе: {0}  ·  файл: {1}  ·  проверено за {2}");
+            A("verify.bad", "The image is damaged", "Образ повреждён");
+            A("verify.cantopen", "The image cannot be checked", "Не удалось проверить образ");
             A("tip.showpwd", "Show the password", "Показать пароль");
             A("tip.hidepwd", "Hide the password", "Скрыть пароль");
             A("hint.compress", "Makes the image file smaller at the cost of a little more processor time. Data that is already compressed, such as video and archives, barely shrinks.",

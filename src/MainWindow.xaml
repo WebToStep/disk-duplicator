@@ -285,9 +285,14 @@
           <TextBlock Text="{Binding Title}" FontWeight="SemiBold" Foreground="{StaticResource Text}" TextTrimming="CharacterEllipsis"/>
           <TextBlock Text="{Binding Subtitle}" Foreground="{StaticResource Muted}" FontFamily="{StaticResource Mono}" FontSize="12" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
         </StackPanel>
-        <Border Grid.Column="1" Visibility="{Binding BadgeVisibility}" BorderBrush="{StaticResource Accent}" BorderThickness="1" CornerRadius="5" Padding="7,2" VerticalAlignment="Center" Margin="12,0,0,0">
-          <TextBlock Text="{Binding Badge}" Foreground="{StaticResource Accent}" FontSize="10.5" FontWeight="SemiBold"/>
-        </Border>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+          <Border Visibility="{Binding BadgeVisibility}" BorderBrush="{StaticResource Accent}" BorderThickness="1" CornerRadius="5" Padding="7,2" Margin="0,0,6,0">
+            <TextBlock Text="{Binding Badge}" Foreground="{StaticResource Accent}" FontSize="10.5" FontWeight="SemiBold"/>
+          </Border>
+          <Border Visibility="{Binding HealthBadgeVisibility}" BorderBrush="{Binding HealthBrush}" BorderThickness="1" CornerRadius="5" Padding="7,2" ToolTip="{Binding HealthTip}">
+            <TextBlock Text="{Binding HealthBadge}" Foreground="{Binding HealthBrush}" FontSize="10.5" FontWeight="SemiBold"/>
+          </Border>
+        </StackPanel>
       </Grid>
     </DataTemplate>
 
@@ -502,7 +507,7 @@
         </Grid.RowDefinitions>
         <TextBlock x:Name="TxtRunTitle" FontSize="24" FontWeight="SemiBold"/>
         <TextBlock x:Name="TxtRunStatus" Grid.Row="1" Foreground="{StaticResource Muted}" Margin="0,8,0,26"/>
-        <Grid Grid.Row="2">
+        <Grid x:Name="ProgressRow" Grid.Row="2">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*"/>
             <ColumnDefinition Width="Auto"/>
@@ -516,7 +521,14 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
           </Grid.RowDefinitions>
-          <Border Background="{StaticResource Side}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="24,28,24,24">
+          <Border x:Name="VerifyBox" Visibility="Collapsed" Margin="0,18,0,0" Background="{StaticResource Side}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="24,40,24,36">
+            <StackPanel HorizontalAlignment="Center">
+              <Path x:Name="VerifyIcon" Width="64" Height="64" Stretch="Uniform" StrokeThickness="1.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center"/>
+              <TextBlock x:Name="TxtVerifyHead" FontSize="22" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" Margin="0,20,0,0"/>
+              <TextBlock x:Name="TxtVerifyLine" Foreground="{StaticResource Muted}" TextAlignment="Center" TextWrapping="Wrap" Margin="0,8,0,0" LineHeight="20"/>
+            </StackPanel>
+          </Border>
+          <Border x:Name="RunCard" Background="{StaticResource Side}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="24,28,24,24">
             <StackPanel>
               <Grid>
                 <Grid.ColumnDefinitions>
