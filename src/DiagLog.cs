@@ -59,8 +59,23 @@ namespace DiskDuplicator
         /// <summary>The first writable folder of the same list the logs use (rescue maps are kept there too), or null.</summary>
         public static string DataFolder()
         {
-            foreach (string dir in Folders())
+            bool dummy;
+            return DataFolder(null, null, out dummy);
+        }
+
+        /// <summary>
+        /// Like DataFolder, skipping folders for which reject is true (rescue maps: folders on the source disk); extra is tried
+        /// last. allRejected: no folder was usable only because each one was rejected.
+        /// </summary>
+        public static string DataFolder(Func<string, bool> reject, string extra, out bool allRejected)
+        {
+            List<string> dirs = Folders();
+            if (!string.IsNullOrEmpty(extra)) dirs.Add(extra);
+            allRejected = false;
+            int rejected = 0;
+            foreach (string dir in dirs)
             {
+                if (reject != null && reject(dir)) { rejected++; continue; }
                 try
                 {
                     Directory.CreateDirectory(dir);
@@ -71,6 +86,7 @@ namespace DiskDuplicator
                 }
                 catch (Exception) { }
             }
+            allRejected = rejected > 0;
             return null;
         }
 

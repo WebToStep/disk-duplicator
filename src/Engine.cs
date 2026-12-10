@@ -72,11 +72,11 @@ namespace DiskDuplicator
             {
                 // A snapshot makes Windows copy every changed block first, i.e. write to the failing disk: not for a disk in bad health.
                 vss = false;
-                live = spec.Smart;
+                live = true;
                 ctx.Log(L.T("log.rescue.nosnap"));
-                DiagLog.Warn("source health is bad (status shown in this session): no snapshots; " + (live ? "free space taken from the mounted volumes" : "no free-space skipping"));
+                DiagLog.Warn("source health is bad (status shown in this session): no snapshots; NTFS volumes are locked where possible" + (spec.Smart ? " and their free space skipped" : ""));
             }
-            DiskSource s = DiskSource.OpenDisk(d, vss, vss && spec.Smart, ctx.Log, live);
+            DiskSource s = DiskSource.OpenDisk(d, vss, spec.Smart, ctx.Log, live);
             DiagLog.Info("source partition style: " + s.Style + ", sector " + s.SectorSize + " bytes, length " + s.Length + " bytes");
             return s;
         }
@@ -241,13 +241,17 @@ namespace DiskDuplicator
             ctx.Log(string.IsNullOrEmpty(password) ? L.T("log.noenc") : L.T("log.enc"));
             RescueSession rs = null;
             RescueJob rj = null;
+            string sidePath = imagePath + ".rescue.tmp";
             if (src.RescueCapable && spec != null)
             {
-                rs = RescueSession.ForBackup(spec, src);
+                rs = RescueSession.ForBackup(spec, src, ctx);
                 rj = new RescueJob(src, rs.Map, ctx, spec.RescueBudget);
+                // A side file left by an earlier backup to this image that did not end (power loss, a killed process).
+                try { if (File.Exists(sidePath)) { File.Delete(sidePath); DiagLog.Info("stale rescue side file deleted: " + DiagLog.Clean(sidePath)); } }
+                catch (Exception ex) { DiagLog.Warn("stale rescue side file could not be deleted: " + ex.Message); }
             }
-            string sidePath = imagePath + ".rescue.tmp";
             RawDevice side = null;
+            long unreleased = 0;
             try
             {
                 using (FileStream fs = new FileStream(imagePath, FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 20))
@@ -255,7 +259,7 @@ namespace DiskDuplicator
                 {
                     Slot[] slots = MakeSlots();
                     RunWriter runs = new RunWriter(w);
-                    long idx = 0, pending = -1, sideFrom = 0;
+                    long idx = 0, pending = -1, sideFrom = 0, skipUntil = -1;
                     int mode = rj == null ? -1 : 0;     // -1 plain; 0 first pass, direct; 1 damaged chunks rescued in place; 2 the rest from the side file
                     while (idx < total)
                     {
@@ -274,21 +278,30 @@ namespace DiskDuplicator
                                 if (rs.Map.AllIs(off, s.Len, RState.Free)) s.Kind = 2;
                                 else { side.ReadAt(off, s.Buf, 0, s.Len); s.Kind = 0; }
                             }
-                            else if (idx == pending) { rj.RescueInPlace(off, s.Buf, s.Len); s.Kind = 0; pending = -1; }
+                            else if (mode == 1 && off < skipUntil)
+                            {
+                                // Skipped after a failure (and never read: an image is written in order): zeros, counted as not read.
+                                Array.Clear(s.Buf, 0, s.Len);
+                                s.Kind = 1;
+                            }
+                            else if (idx == pending) { skipUntil = InPlace(rj, off, s); pending = -1; }
                             else
                             {
                                 int k = rj.Chunk(off, s.Buf, s.Len);
                                 if (k < 0 && mode == 0) { failAt = idx; break; }
-                                if (k < 0) { rj.RescueInPlace(off, s.Buf, s.Len); k = 0; }
-                                else rj.Done(off, s.Len, k);
-                                s.Kind = k;
+                                if (k < 0) skipUntil = InPlace(rj, off, s);
+                                else { rj.Done(off, s.Len, k); s.Kind = k; }
                             }
                             n++; idx++;
                         }
                         runs.Put(slots, n);
                         if (mode == 2)
                         {
-                            if (n > 0) side.ZeroData(slots[0].Index * ChunkSize, (long)n * ChunkSize);
+                            if (n > 0 && !side.ZeroData(slots[0].Index * ChunkSize, (long)n * ChunkSize))
+                            {
+                                if (unreleased == 0) DiagLog.Warn("rescue side file: space could not be given back to the file system (FSCTL_SET_ZERO_DATA failed); it stays in use until the file is deleted");
+                                unreleased += (long)n * ChunkSize;
+                            }
                             ctx.ReportStep(Math.Min(idx * ChunkSize, size) - sideFrom, size - sideFrom);
                         }
                         else if (rj != null) rj.Progress();
@@ -299,9 +312,15 @@ namespace DiskDuplicator
                         idx = failAt;
                         long failOff = failAt * ChunkSize;
                         side = RescueRun.OpenSide(sidePath, src, failOff, size, ctx);
-                        if (side == null) { mode = 1; pending = failAt; continue; }
-                        RawDevice sd = side;
-                        RescueSink sink = delegate(long o, byte[] b, int bo, int c) { sd.WriteAt(o, b, bo, c); };
+                        if (side == null)
+                        {
+                            // In place, the first pass can never come back: its failed reads count against the time limit too.
+                            mode = 1; pending = failAt;
+                            rj.CountPass1 = true;
+                            rj.AddSpent(rj.LastFailMs);
+                            continue;
+                        }
+                        RescueSink sink = RescueRun.SideSink(side);
                         rj.SkipAfter(failOff + Math.Min(ChunkSize, size - failOff));
                         rj.Pass1(sink, slots[0].Buf);
                         rj.Pass2(sink, 0, size);
@@ -321,6 +340,7 @@ namespace DiskDuplicator
                     ctx.Log(L.F("log.summary", Fmt.Size(size), Fmt.Size(fs.Length), Fmt.Size((runs.FreeChunks + runs.ZeroChunks) * ChunkSize)));
                 }
                 if (src.BadBytes > 0) ctx.Log(L.F("log.bad", Fmt.Size(src.BadBytes)));
+                if (unreleased > 0) DiagLog.Warn("rescue side file: " + unreleased + " bytes were not given back while the image was written");
                 if (rj != null) RescueRun.Finish(rj, rs, src, ctx);
                 ok = true;
             }
@@ -329,6 +349,23 @@ namespace DiskDuplicator
                 if (side != null) { side.Dispose(); try { File.Delete(sidePath); } catch (Exception) { } }
                 if (!ok) { try { File.Delete(imagePath); } catch (Exception) { } }
             }
+        }
+
+        /// <summary>
+        /// Image without a side file, a chunk whose first read failed: rescued in place while the time limit lasts (otherwise
+        /// zeros, and it stays unread). Once the limit is used up, the next skip size after a failure is not read at all
+        /// (1 MiB, doubling up to 64 MiB, as in the first pass): the image cannot come back to it, so skipping earlier would
+        /// lose readable data, while skipping later keeps a large damaged area from costing one slow failed read per chunk.
+        /// Returns the end of the skipped part.
+        /// </summary>
+        static long InPlace(RescueJob rj, long off, Slot s)
+        {
+            if (!rj.OutOfBudget) rj.RescueInPlace(off, s.Buf, s.Len);
+            else Array.Clear(s.Buf, 0, s.Len);
+            s.Kind = 0;
+            if (!rj.OutOfBudget) return -1;
+            long from = off + s.Len;
+            return from + rj.SkipAfter(from);
         }
 
         public static void Clone(DiskSource src, DiskTarget dst, JobContext ctx)

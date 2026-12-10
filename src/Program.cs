@@ -96,8 +96,8 @@ namespace DiskDuplicator
     ///   clone   &lt;disk:N|file&gt; &lt;disk:N|file&gt; [--no-vss] [--no-smart] [--verify-write] [--resume] --yes
     ///   verify  &lt;image.ddup&gt; [--password P]
     /// Backup and clone of a disk: [--rescue-budget MINUTES] (default 30; 0 = no second look at damaged areas).
-    /// Common: --log &lt;file&gt;, --lang en|ru. Exit code 0 on success, 1 on failure, 2 when the job finished but
-    /// unreadable areas of the source are zeros in the copy (2 is also returned for a command line that was not accepted).
+    /// Common: --log &lt;file&gt;, --lang en|ru. Exit code 0 on success, 1 on failure, 2 for a command line that was not accepted,
+    /// 3 when the job finished but unreadable areas of the source are zeros in the copy.
     /// </summary>
     internal static class Cli
     {
@@ -336,7 +336,7 @@ namespace DiskDuplicator
                 {
                     log("Usage: list | health | update [check] | backup <disk:N|file> <image.ddup> | restore <image.ddup> <disk:N|file> --yes | clone <src> <dst> --yes | verify <image.ddup>");
                     log("Options: --password P  --no-compress  --no-vss  --no-smart  --no-grow  --verify-write  --resume  --rescue-budget MINUTES  --shutdown  --log file  --lang en|ru");
-                    log("Exit code: 0 success, 1 failure, 2 completed with unreadable areas of the source (or a command line that was not accepted)");
+                    log("Exit code: 0 success, 1 failure, 2 command line not accepted, 3 completed with unreadable areas of the source (zeros in the copy)");
                     return 2;
                 }
                 if ((spec.Mode == JobMode.Restore || spec.Mode == JobMode.Clone) && Jobs.IsDisk(spec.Target) && !yes)
@@ -361,7 +361,7 @@ namespace DiskDuplicator
                 }
                 bool damaged = ctx.Rescue != null && ctx.Rescue.HasLoss;
                 DiagLog.EndJob(null, false, damaged);
-                if (damaged) { log(L.T("run.donedamaged") + "  " + Fmt.Time(DateTime.UtcNow - t0)); return 2; }
+                if (damaged) { log(L.T("run.donedamaged") + "  " + Fmt.Time(DateTime.UtcNow - t0)); return 3; }
                 log("OK  " + Fmt.Time(DateTime.UtcNow - t0));
                 return 0;
             }

@@ -152,7 +152,7 @@ $expHash = Expect 'exp-bad.img' @(@($B1, $L1), @($B2, $L2))
 try {
     # 1. two bad areas
     $env:DDUP_TEST_LOGDIR = "$Dir\r1"; Faults $badSpec $null
-    Check 'rescue clone, two bad areas: exit code 2' ((Run @('clone',"`"$src`"","`"$Dir\r1.out`"",'--lang','en','--log',"`"$Dir\r1.log`"")) -eq 2)
+    Check 'rescue clone, two bad areas: exit code 3' ((Run @('clone',"`"$src`"","`"$Dir\r1.out`"",'--lang','en','--log',"`"$Dir\r1.log`"")) -eq 3)
     Check 'rescue clone: target equals the source except the bad areas, which are zeros' ((Hash "$Dir\r1.out") -eq $expHash)
     $t1 = FileText "$Dir\r1.log"
     Check 'rescue clone: summary numbers exact' ($t1 -match 'Unreadable: 3[.,]0 MB \(3149824 bytes\) in 2 areas, the largest 3[.,]0 MB' -and $t1.Contains("offset $B1, 4") -and $t1.Contains("offset $B2, 3"))
@@ -208,16 +208,16 @@ try {
     $c6 = Run @('clone',"`"$src`"","`"$Dir\r6.out`"",'--rescue-budget','0','--lang','en','--log',"`"$Dir\r6.log`"")
     $t6 = FileText "$Dir\r6.log"
     $nb = if ($t6 -match 'not read because of the time limit: .*\((\d+) bytes\)') { [long]$Matches[1] } else { 0 }
-    Check '--rescue-budget 0: exit 2, finishes quickly, the area counted as not read because of the limit' ($c6 -eq 2 -and $sw.Elapsed.TotalSeconds -lt 60 -and $nb -ge 20971520 -and -not (NewestDiag "$Dir\r6").Contains('pass 2 (trim) started'))
+    Check '--rescue-budget 0: exit 3, finishes quickly, the area counted as not read because of the limit' ($c6 -eq 3 -and $sw.Elapsed.TotalSeconds -lt 60 -and $nb -ge 20971520 -and -not (NewestDiag "$Dir\r6").Contains('pass 2 (trim) started'))
     $env:DDUP_TEST_LOGDIR = "$Dir\r6b"
     $c6 = Run @('clone',"`"$src`"","`"$Dir\r6b.out`"",'--rescue-budget','1','--lang','en','--log',"`"$Dir\r6b.log`"")
-    Check '--rescue-budget 1: passes 2-3 stop once 1 min was spent in failed reads' ($c6 -eq 2 -and (FileText "$Dir\r6b.log").Contains('The time limit for damaged areas (1 min) is used up') -and (NewestDiag "$Dir\r6b").Contains('time budget used up: 60000 ms'))
+    Check '--rescue-budget 1: passes 2-3 stop once 1 min was spent in failed reads' ($c6 -eq 3 -and (FileText "$Dir\r6b.log").Contains('The time limit for damaged areas (1 min) is used up') -and (NewestDiag "$Dir\r6b").Contains('time budget used up: 60000 ms'))
 
     # 7. image backup of a damaged source: restores and verifies with the unchanged reader
     $env:DDUP_TEST_LOGDIR = "$Dir\r7"; Faults $badSpec $null
-    Check 'rescue backup: exit 2, side file used and removed' (((Run @('backup',"`"$src`"","`"$Dir\r7.ddup`"",'--password','x','--lang','en','--log',"`"$Dir\r7.log`"")) -eq 2) -and (FileText "$Dir\r7.log").Contains('side file next to the image') -and -not (Test-Path "$Dir\r7.ddup.rescue.tmp"))
+    Check 'rescue backup: exit 3, side file used and removed' (((Run @('backup',"`"$src`"","`"$Dir\r7.ddup`"",'--password','x','--lang','en','--log',"`"$Dir\r7.log`"")) -eq 3) -and (FileText "$Dir\r7.log").Contains('side file next to the image') -and -not (Test-Path "$Dir\r7.ddup.rescue.tmp"))
     $env:DDUP_TEST_NOSPACE = '1'
-    Check 'rescue backup without room for a side file: exit 2, damaged chunks rescued in place' (((Run @('backup',"`"$src`"","`"$Dir\r7n.ddup`"",'--lang','en','--log',"`"$Dir\r7n.log`"")) -eq 2) -and (FileText "$Dir\r7n.log").Contains('No room for a side file') -and (FileText "$Dir\r7n.log") -match '\(3149824 bytes\) in 2 areas')
+    Check 'rescue backup without room for a side file: exit 3, damaged chunks rescued in place' (((Run @('backup',"`"$src`"","`"$Dir\r7n.ddup`"",'--lang','en','--log',"`"$Dir\r7n.log`"")) -eq 3) -and (FileText "$Dir\r7n.log").Contains('No room for a side file') -and (FileText "$Dir\r7n.log") -match '\(3149824 bytes\) in 2 areas')
     Remove-Item Env:\DDUP_TEST_NOSPACE
     Faults $null $null
     Check 'rescue backup: the image verifies' (((Run @('verify',"`"$Dir\r7.ddup`"",'--password','x')) -eq 0) -and ((Run @('verify',"`"$Dir\r7n.ddup`"")) -eq 0))
@@ -229,15 +229,97 @@ try {
     $fo = [IO.File]::Create("$Dir\r8.out"); $left = $size
     while ($left -gt 0) { $n = [math]::Min($left, $ff.Length); $fo.Write($ff, 0, $n); $left -= $n }
     $fo.Close()
-    Check 'stale data: bad areas on a 0xFF target are zeros' (((Run @('clone',"`"$src`"","`"$Dir\r8.out`"")) -eq 2) -and (Hash "$Dir\r8.out") -eq $expHash)
+    Check 'stale data: bad areas on a 0xFF target are zeros' (((Run @('clone',"`"$src`"","`"$Dir\r8.out`"")) -eq 3) -and (Hash "$Dir\r8.out") -eq $expHash)
 
     # 9. read-back verification together with bad areas
     $env:DDUP_TEST_LOGDIR = "$Dir\r9"
-    Check 'verify-write with bad areas: exit 2, write verified' (((Run @('clone',"`"$src`"","`"$Dir\r9.out`"",'--verify-write','--lang','en','--log',"`"$Dir\r9.log`"")) -eq 2) -and (FileText "$Dir\r9.log").Contains('Write verified:') -and (Hash "$Dir\r9.out") -eq $expHash)
+    Check 'verify-write with bad areas: exit 3, write verified' (((Run @('clone',"`"$src`"","`"$Dir\r9.out`"",'--verify-write','--lang','en','--log',"`"$Dir\r9.log`"")) -eq 3) -and (FileText "$Dir\r9.log").Contains('Write verified:') -and (Hash "$Dir\r9.out") -eq $expHash)
+
+    # More test hooks (VERIFYTEST only):
+    #   DDUP_TEST_TLOST=offset    the file target's write cache is lost from this offset (writes acknowledged, not stored)
+    #   DDUP_TEST_CANCEL=offset   the job is cancelled when the first pass reaches this offset
+    #   DDUP_TEST_PERSISTMS=ms    the map is saved at this interval instead of 30 s
+    function Flip($f, $at) { $fx = [IO.File]::Open($f, 'Open', 'ReadWrite'); $fx.Position = $at; $bx = $fx.ReadByte(); $fx.Position = $at; $fx.WriteByte(($bx -bxor 0x5A)); $fx.Close() }
+    function MapCopied($mt) { if ($mt -match 'summary=copied (\d+),') { [long]$Matches[1] } else { 0 } }
+
+    # 10. the target loses its write cache at 40%: the map lists only what the target confirmed; continuing gives an exact copy
+    $env:DDUP_TEST_LOGDIR = "$Dir\r10"; Faults 'none' $null
+    $env:DDUP_TEST_TLOST = "$lostAt"; $env:DDUP_TEST_PERSISTMS = '0'
+    $c = Run @('clone',"`"$src`"","`"$Dir\r10.out`"",'--lang','en','--log',"`"$Dir\r10a.log`"")
+    Remove-Item Env:\DDUP_TEST_TLOST; Remove-Item Env:\DDUP_TEST_PERSISTMS
+    $mt = MapText "$Dir\r10"; $mc = MapCopied $mt
+    Check 'target cache lost: exit 1, the map lists only data the target confirmed' ($c -eq 1 -and $mt.Contains('status=stopped') -and $mc -gt 0 -and $mc -le $lostAt -and (FileText "$Dir\r10a.log").Contains('Reconnect the target disk'))
+    Check 'target cache lost, then continued: the target is identical to the source' (((Run @('clone',"`"$src`"","`"$Dir\r10.out`"",'--resume','--lang','en','--log',"`"$Dir\r10b.log`"")) -eq 0) -and (FileText "$Dir\r10b.log").Contains('Continuing an unfinished copy') -and (Hash "$Dir\r10.out") -eq $h)
+    $tlostDiag = NewestDiag "$Dir\r10"
+
+    # 11. read-back verification fails: no map is left, the next run starts over
+    $env:DDUP_TEST_LOGDIR = "$Dir\r11"; Faults 'none' $null; $env:DDUP_TEST_CORRUPT = '5000000'
+    $c = Run @('clone',"`"$src`"","`"$Dir\r11.out`"",'--verify-write','--lang','en','--log',"`"$Dir\r11a.log`"")
+    Remove-Item Env:\DDUP_TEST_CORRUPT
+    Check 'verify failure: exit 1, no map left to continue' ($c -eq 1 -and (Maps "$Dir\r11").Count -eq 0 -and (FileText "$Dir\r11a.log").Contains('cannot be continued'))
+    Check 'after a verify failure --resume starts over' (((Run @('clone',"`"$src`"","`"$Dir\r11.out`"",'--resume','--lang','en','--log',"`"$Dir\r11b.log`"")) -eq 0) -and (FileText "$Dir\r11b.log").Contains('No unfinished copy') -and (LowestRead (NewestDiag "$Dir\r11")) -eq 0 -and (Hash "$Dir\r11.out") -eq $h)
+
+    # 12. a bad area inside the first chunk, the source lost, then continued
+    $env:DDUP_TEST_LOGDIR = "$Dir\r12"; Faults '8192:4096' $lostAt
+    $c = Run @('clone',"`"$src`"","`"$Dir\r12.out`"")
+    $mt = MapText "$Dir\r12"; $hd = @(Get-ChildItem "$Dir\r12" -Filter 'rescue-*.head' -File).Count
+    Check 'bad first chunk, source lost: the map and the start of the disk are saved' ($c -eq 1 -and $mt.Contains('status=stopped') -and $mt.Contains('head=pieces') -and $hd -eq 1)
+    Faults '8192:4096' $null
+    $c = Run @('clone',"`"$src`"","`"$Dir\r12.out`"",'--resume','--lang','en','--log',"`"$Dir\r12b.log`"")
+    Check 'bad first chunk: continued, exact result' ($c -eq 3 -and (FileText "$Dir\r12b.log").Contains('Continuing an unfinished copy') -and (Hash "$Dir\r12.out") -eq (Expect 'exp-12.img' @(,@(8192, 4096))))
+
+    # 13. a bad area at the very end of a source whose size is not a multiple of 64 KiB
+    $env:DDUP_TEST_LOGDIR = "$Dir\r13"; $tail = $size - 1024; Faults "${tail}:1024" $null
+    Check 'bad area at the very end (size not a multiple of 64 KiB): exit 3, exact zeros' (($size % 65536) -ne 0 -and ((Run @('clone',"`"$src`"","`"$Dir\r13.out`"",'--lang','en','--log',"`"$Dir\r13.log`"")) -eq 3) -and (Hash "$Dir\r13.out") -eq (Expect 'exp-13.img' @(,@($tail, 1024))) -and (FileText "$Dir\r13.log") -match '\(1024 bytes\) in 1 areas')
+
+    # 14. cancelled (not a device loss), then continued
+    $env:DDUP_TEST_LOGDIR = "$Dir\r14"; Faults 'none' $null; $env:DDUP_TEST_CANCEL = "$lostAt"
+    $c = Run @('clone',"`"$src`"","`"$Dir\r14.out`"",'--lang','en','--log',"`"$Dir\r14a.log`"")
+    Remove-Item Env:\DDUP_TEST_CANCEL
+    $mt = MapText "$Dir\r14"; $mc = MapCopied $mt
+    Check 'cancelled: exit 1, progress saved' ($c -eq 1 -and $mt.Contains('status=stopped') -and $mc -ge ($size * 0.35) -and (FileText "$Dir\r14a.log").Contains('To continue later'))
+    Check 'cancelled, then continued: identical, the part done before not read again' (((Run @('clone',"`"$src`"","`"$Dir\r14.out`"",'--resume')) -eq 0) -and (Hash "$Dir\r14.out") -eq $h -and (LowestRead (NewestDiag "$Dir\r14")) -ge $mc)
+
+    # 15. a stopped copy that already has unread areas (time limit 0), continued with the normal limit
+    $env:DDUP_TEST_LOGDIR = "$Dir\r15"; Faults $badSpec $null; $env:DDUP_TEST_CANCEL = "$(60MB)"
+    $c = Run @('clone',"`"$src`"","`"$Dir\r15.out`"",'--rescue-budget','0')
+    Remove-Item Env:\DDUP_TEST_CANCEL
+    $mt = MapText "$Dir\r15"
+    $c2 = Run @('clone',"`"$src`"","`"$Dir\r15.out`"",'--resume','--lang','en','--log',"`"$Dir\r15b.log`"")
+    Check 'stopped with unread areas, continued: the readable part is recovered, exact result' ($c -eq 1 -and $mt -match '\n\d+ \d+ unread\n' -and $c2 -eq 3 -and (Hash "$Dir\r15.out") -eq $expHash -and (FileText "$Dir\r15b.log") -match '\(3149824 bytes\) in 2 areas')
+
+    # 16. a different blank target at the same place, and a target changed beyond its first 4 KiB: no resume
+    $env:DDUP_TEST_LOGDIR = "$Dir\r16"; Faults $null $lostAt
+    $null = Run @('clone',"`"$src`"","`"$Dir\r16.out`"")
+    Remove-Item "$Dir\r16.out"; $fo = [IO.File]::Create("$Dir\r16.out"); $fo.SetLength($size); $fo.Close()
+    Faults 'none' $null
+    Check 'a blank target in place of the first one: resume refused' (((Run @('clone',"`"$src`"","`"$Dir\r16.out`"",'--resume','--lang','en','--log',"`"$Dir\r16a.log`"")) -eq 0) -and (FileText "$Dir\r16a.log").Contains('the target disk was changed') -and (LowestRead (NewestDiag "$Dir\r16")) -eq 0)
+    Faults $null $lostAt
+    $null = Run @('clone',"`"$src`"","`"$Dir\r16.out`"")
+    $sa = if ((MapText "$Dir\r16") -match 'target-samples=(\d+):') { [long]$Matches[1] } else { -1 }
+    if ($sa -ge 0) { Flip "$Dir\r16.out" ($sa + 100) }
+    Faults 'none' $null
+    Check 'target changed beyond its first 4 KiB: resume refused' ($sa -ge 4096 -and ((Run @('clone',"`"$src`"","`"$Dir\r16.out`"",'--resume','--lang','en','--log',"`"$Dir\r16b.log`"")) -eq 0) -and (FileText "$Dir\r16b.log").Contains('the target disk was changed') -and (LowestRead (NewestDiag "$Dir\r16")) -eq 0 -and (Hash "$Dir\r16.out") -eq $h)
+
+    # 17. the start of the source changed between the runs: no resume
+    $env:DDUP_TEST_LOGDIR = "$Dir\r17"; Copy-Item $src "$Dir\src17.img"
+    Faults $null $lostAt
+    $null = Run @('clone',"`"$Dir\src17.img`"","`"$Dir\r17.out`"")
+    Flip "$Dir\src17.img" 300
+    Faults 'none' $null
+    Check 'the start of the source changed: resume refused, the copy starts over' (((Run @('clone',"`"$Dir\src17.img`"","`"$Dir\r17.out`"",'--resume','--lang','en','--log',"`"$Dir\r17.log`"")) -eq 0) -and (FileText "$Dir\r17.log").Contains('the start of the source disk') -and (Hash "$Dir\r17.out") -eq (Hash "$Dir\src17.img"))
+
+    # 18. image without a side file, a large area whose reads fail after 20 s each: bounded by the time limit
+    $env:DDUP_TEST_LOGDIR = "$Dir\r18"; Faults '10485760:20971520:20000' $null; $env:DDUP_TEST_NOSPACE = '1'
+    $c = Run @('backup',"`"$src`"","`"$Dir\r18.ddup`"",'--rescue-budget','1','--lang','en','--log',"`"$Dir\r18.log`"")
+    Remove-Item Env:\DDUP_TEST_NOSPACE
+    $d18 = NewestDiag "$Dir\r18"
+    $ft = if ($d18 -match 'rescue result: .*failed-read time (\d+) ms') { [long]$Matches[1] } else { -1 }
+    Faults $null $null
+    Check 'in-place image rescue of a large slow area: exit 3, failed-read time bounded, image verifies' ($c -eq 3 -and $d18.Contains('time budget used up') -and $ft -ge 60000 -and $ft -le 200000 -and (FileText "$Dir\r18.log").Contains('not read because of the time limit') -and ((Run @('verify',"`"$Dir\r18.ddup`"")) -eq 0))
 } finally {
     Faults $null $null
-    Remove-Item Env:\DDUP_TEST_NOSPACE -ErrorAction SilentlyContinue
-    Remove-Item Env:\DDUP_TEST_LOGDIR -ErrorAction SilentlyContinue
+    foreach ($v in 'DDUP_TEST_NOSPACE','DDUP_TEST_LOGDIR','DDUP_TEST_TLOST','DDUP_TEST_CANCEL','DDUP_TEST_PERSISTMS','DDUP_TEST_CORRUPT') { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue }
 }
 
 "--- log of first backup ---"; Get-Content "$Dir\a.log"
@@ -248,4 +330,5 @@ try {
 "--- diagnostic log of the rescue clone with two bad areas ---"; $rescueDiag
 "--- diagnostic log: the source vanishes at 40% ---"; $lostDiag1
 "--- diagnostic log: the copy is continued ---"; $lostDiag2
+"--- diagnostic log: continued after the target lost its write cache ---"; $tlostDiag
 "FAILED: $fail"
