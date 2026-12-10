@@ -253,5 +253,51 @@ $wme = WhereOf ("\\" + $env:COMPUTERNAME + "\share\x.ddup") 'wh7.log'
 Check 'path to disks: loopback shares cannot be verified' (($wl[0] -eq 'False') -and ($wl[1] -eq 'True') -and ($w127[1] -eq 'True') -and ($wme[1] -eq 'True'))
 $wrem = WhereOf '\\backup-server.invalid\share\x.ddup' 'wh8.log'
 Check 'path to disks: a share on another computer is on no local disk' (($wrem[0] -eq 'True') -and ($wrem[2] -eq 'True') -and ($wrem[3] -eq ''))
+# T13
+# Key check in the header (bytes 84..99): a wrong password and a damaged first record are told apart; images without it still open.
+# The PBKDF2 iteration count from the header is bounded. The password can come from an environment variable or standard input.
+function KeyCheckOf($f) { $hb = New-Object byte[] 128; $fs = [IO.File]::OpenRead($f); [void]$fs.Read($hb, 0, 128); $fs.Close(); ($hb[84..99] | Where-Object { $_ -ne 0 }).Count }
+function RunIn([string[]]$a, [string]$inFile) { $p = Start-Process $exe -ArgumentList $a -Wait -PassThru -NoNewWindow -RedirectStandardInput $inFile; $p.ExitCode }
+Check 'T13 pbkdf2 written out = Rfc2898DeriveBytes, cancellable, bounded' (((Run @('kdf-selftest','--log',"`"$Dir\k1.log`"")) -eq 0) -and (LogHas "$Dir\k1.log" 'selftest OK'))
+Check 'T13 new encrypted image has a key check' ((KeyCheckOf "$Dir\a.ddup") -gt 0)
+Check 'T13 plain image has no key check' ((KeyCheckOf "$Dir\b.ddup") -eq 0)
+Check 'T13 wrong password: "Wrong password"' (((Run @('verify',"`"$Dir\a.ddup`"",'--password','wrong','--lang','en','--log',"`"$Dir\k2.log`"")) -eq 1) -and (LogHas "$Dir\k2.log" 'Wrong password.'))
+$c = [byte[]]$img.Clone(); $c[128 + 13 + 5] = $c[128 + 13 + 5] -bxor 1; [IO.File]::WriteAllBytes("$Dir\k3.ddup", $c)
+Check 'T13 damaged first record, right password: damaged, not wrong password' (((Run @('verify',"`"$Dir\k3.ddup`"",'--password','"s3cret pass"','--lang','en','--log',"`"$Dir\k3.log`"")) -eq 1) -and (LogHas "$Dir\k3.log" 'damaged at its beginning') -and -not (LogHas "$Dir\k3.log" 'Wrong password'))
+$c = [byte[]]$img.Clone(); $c[128 + 9] = 0xFF; $c[128 + 10] = 0xFF; [IO.File]::WriteAllBytes("$Dir\k4.ddup", $c)
+Check 'T13 garbled first record length, right password: damaged' (((Run @('verify',"`"$Dir\k4.ddup`"",'--password','"s3cret pass"','--lang','en','--log',"`"$Dir\k4.log`"")) -eq 1) -and (LogHas "$Dir\k4.log" 'damaged at its beginning'))
+Check 'T13 damaged first record, wrong password: still "Wrong password"' (((Run @('verify',"`"$Dir\k3.ddup`"",'--password','wrong','--lang','en','--log',"`"$Dir\k5.log`"")) -eq 1) -and (LogHas "$Dir\k5.log" 'Wrong password.'))
+try {
+    $env:DDUP_T13_PWD = 's3cret pass'
+    $env:DDUP_TEST_NO_KEYCHECK = '1'
+    Check 'T13 old-style image (no key check): backup' ((Run @('backup',"`"$src`"","`"$Dir\old.ddup`"",'--password-env','DDUP_T13_PWD')) -eq 0)
+    Remove-Item Env:\DDUP_TEST_NO_KEYCHECK
+    Check 'T13 old-style image: key check field is zero' ((KeyCheckOf "$Dir\old.ddup") -eq 0)
+    Check 'T13 old-style image: opens and verifies with the right password' ((Run @('verify',"`"$Dir\old.ddup`"",'--password-env','DDUP_T13_PWD','--lang','en','--log',"`"$Dir\k12.log`"")) -eq 0)
+    Check 'T13 old-style image: restore identical' (((Run @('restore',"`"$Dir\old.ddup`"","`"$Dir\old.out`"",'--password-env','DDUP_T13_PWD')) -eq 0) -and ((Hash "$Dir\old.out") -eq $h))
+    Check 'T13 old-style image: wrong password as before' (((Run @('verify',"`"$Dir\old.ddup`"",'--password','wrong','--lang','en','--log',"`"$Dir\k6.log`"")) -eq 1) -and (LogHas "$Dir\k6.log" 'Wrong password.'))
+
+    Check 'T13 --password-env: backup' ((Run @('backup',"`"$src`"","`"$Dir\e.ddup`"",'--password-env','DDUP_T13_PWD','--lang','en','--log',"`"$Dir\k7.log`"")) -eq 0)
+    Check 'T13 --password-env: no warning' (-not (LogHas "$Dir\k7.log" 'visible to other programs'))
+    Check 'T13 --password-env: image encrypted with that password' ((Run @('verify',"`"$Dir\e.ddup`"",'--password','"s3cret pass"')) -eq 0)
+    [IO.File]::WriteAllText("$Dir\pw.txt", "s3cret pass`r`n")
+    Check 'T13 --password-stdin: verify' ((RunIn @('verify',"`"$Dir\e.ddup`"",'--password-stdin','--lang','en','--log',"`"$Dir\k8.log`"") "$Dir\pw.txt") -eq 0)
+    Check 'T13 --password-stdin: no warning' (-not (LogHas "$Dir\k8.log" 'visible to other programs'))
+    Check 'T13 --password-stdin: backup' ((RunIn @('backup',"`"$src`"","`"$Dir\f.ddup`"",'--password-stdin') "$Dir\pw.txt") -eq 0)
+    Check 'T13 --password-stdin: restore identical' (((Run @('restore',"`"$Dir\f.ddup`"","`"$Dir\f.out`"",'--password-env','DDUP_T13_PWD')) -eq 0) -and ((Hash "$Dir\f.out") -eq $h))
+    [IO.File]::WriteAllText("$Dir\empty.txt", "")
+    Check 'T13 --password-stdin with empty input: wrong arguments' (((RunIn @('verify',"`"$Dir\e.ddup`"",'--password-stdin','--lang','en','--log',"`"$Dir\k9.log`"") "$Dir\empty.txt") -eq 2) -and (LogHas "$Dir\k9.log" 'No password on standard input'))
+    Check 'T13 two password options: wrong arguments' ((Run @('verify',"`"$Dir\e.ddup`"",'--password','x','--password-env','DDUP_T13_PWD')) -eq 2)
+} finally { Remove-Item Env:\DDUP_TEST_NO_KEYCHECK, Env:\DDUP_T13_PWD -ErrorAction SilentlyContinue }
+Check 'T13 --password-env with an unset variable: wrong arguments' (((Run @('verify',"`"$Dir\e.ddup`"",'--password-env','DDUP_T13_NOT_SET','--lang','en','--log',"`"$Dir\k10.log`"")) -eq 2) -and (LogHas "$Dir\k10.log" 'DDUP_T13_NOT_SET is not set'))
+Check 'T13 --password still works and warns' (((Run @('verify',"`"$Dir\a.ddup`"",'--password','"s3cret pass"','--lang','en','--log',"`"$Dir\k13.log`"")) -eq 0) -and (LogHas "$Dir\k13.log" 'visible to other programs') -and (LogHas "$Dir\k13.log" 'Use --password-env NAME or --password-stdin'))
+foreach ($it in @(2000001, 2147483647)) {
+    $c = [byte[]]$img.Clone(); [Buffer]::BlockCopy([BitConverter]::GetBytes([int]$it), 0, $c, 80, 4); [IO.File]::WriteAllBytes("$Dir\k11.ddup", $c)
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $rc = Run @('verify',"`"$Dir\k11.ddup`"",'--password','"s3cret pass"','--lang','en','--log',"`"$Dir\k11.log`"")
+    $ms = $sw.ElapsedMilliseconds
+    Check "T13 header with $it iterations: refused fast ($ms ms) with a clear message" (($rc -eq 1) -and ($ms -lt 5000) -and (LogHas "$Dir\k11.log" 'damaged or not supported'))
+}
+
 "--- log of first backup ---"; Get-Content "$Dir\a.log"
 "FAILED: $fail"

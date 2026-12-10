@@ -299,6 +299,18 @@ namespace DiskDuplicator
             A("err.corrupt", "The image is damaged.", "Образ повреждён.");
             A("err.truncated", "The image is incomplete: the end of the file is missing.", "Образ неполный: отсутствует конец файла.");
             A("err.password", "Wrong password.", "Неверный пароль.");
+            // T13
+            A("err.corruptstart", "The image is damaged at its beginning. The password is correct.",
+                                  "Образ повреждён в самом начале. Пароль верный.");
+            A("err.kdfiter", "The image header asks for {0} password key rounds, far more than any version of the program writes. The image is damaged or not supported.",
+                             "Заголовок образа требует {0} раундов вычисления ключа из пароля — намного больше, чем записывает любая версия программы. Образ повреждён или не поддерживается.");
+            A("cli.pwdvisible", "Warning: a password given with --password is visible to other programs and may stay in the shell history. Use --password-env NAME or --password-stdin instead.",
+                                "Внимание: пароль, переданный через --password, виден другим программам и может остаться в истории командной строки. Используйте --password-env ИМЯ или --password-stdin.");
+            A("cli.pwdenv", "The environment variable {0} is not set or is empty.", "Переменная окружения {0} не задана или пуста.");
+            A("cli.pwdstdin", "No password on standard input: pass it through a pipe or a redirected file, one line.",
+                              "Пароль не получен со стандартного ввода: передайте его одной строкой через конвейер или перенаправление из файла.");
+            A("cli.pwdmany", "Give the password only one way: --password, --password-env or --password-stdin.",
+                             "Укажите пароль только одним способом: --password, --password-env или --password-stdin.");
             A("err.needpassword", "The image is encrypted. Enter the password.", "Образ зашифрован. Введите пароль.");
             A("err.chunk", "The image is damaged (block {0}).", "Образ повреждён (блок {0}).");
             A("err.nodisk", "Disk {0} not found.", "Диск {0} не найден.");

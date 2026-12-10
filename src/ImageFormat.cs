@@ -20,8 +20,15 @@ namespace DiskDuplicator
     //    24   8  size of the source disk in bytes
     //    32  16  random image id
     //    48  32  PBKDF2 salt
-    //    80   4  PBKDF2-HMAC-SHA256 iterations
-    //    84  44  reserved
+    //    80   4  PBKDF2-HMAC-SHA256 iterations (1 .. Kdf.MaxIterations)
+    //    84  16  key check (since 2.3.1, encrypted images only): HMAC-SHA256(key, "ddup-key-check")[0..16];
+    //            all zeros = absent (images of older versions, and unencrypted images)
+    //   100  28  reserved, zero
+    //
+    //  The key check lets the reader tell a wrong password ("Wrong password") from a damaged first record (the key is right but
+    //  the record does not authenticate). It lives in bytes that older versions already wrote as zero and ignored on reading, so
+    //  the version stays 1 and both directions keep working: older versions read new images (they never look at the field), and
+    //  this version reads old images exactly as before. Like the whole header it is covered by SHA-256(header) in every AAD.
     //
     //  Then a sequence of records:  [type 1][index 8][length 4][payload][tag 16]
     //    0x10 META    UTF-8 "key=value" lines describing the source
@@ -54,6 +61,12 @@ namespace DiskDuplicator
         public byte[] ImageId = new byte[16];
         public byte[] Salt = new byte[32];
         public int Iterations;
+        public byte[] KeyCheck = new byte[16];      // all zeros = absent
+
+        public bool HasKeyCheck
+        {
+            get { foreach (byte x in KeyCheck) if (x != 0) return true; return false; }
+        }
 
         public bool Encrypted { get { return (Flags & FlagEncrypted) != 0; } }
         public bool Compressed { get { return (Flags & FlagCompressed) != 0; } }
@@ -71,6 +84,7 @@ namespace DiskDuplicator
             Buffer.BlockCopy(ImageId, 0, b, 32, 16);
             Buffer.BlockCopy(Salt, 0, b, 48, 32);
             Buffer.BlockCopy(BitConverter.GetBytes(Iterations), 0, b, 80, 4);
+            Buffer.BlockCopy(KeyCheck, 0, b, 84, 16);
             return b;
         }
 
@@ -87,8 +101,11 @@ namespace DiskDuplicator
             Buffer.BlockCopy(b, 32, h.ImageId, 0, 16);
             Buffer.BlockCopy(b, 48, h.Salt, 0, 32);
             h.Iterations = BitConverter.ToInt32(b, 80);
+            Buffer.BlockCopy(b, 84, h.KeyCheck, 0, 16);
             if (h.ChunkSize < 65536 || h.ChunkSize > (16 << 20) || h.DiskSize <= 0 || h.Iterations < 1)
                 throw new ImageException(L.T("err.corrupt"));
+            // The count is not authenticated until the key exists; a huge one would hang the derivation.
+            if (h.Iterations > Kdf.MaxIterations) throw new ImageException(L.F("err.kdfiter", h.Iterations));
             return h;
         }
     }
@@ -204,8 +221,15 @@ namespace DiskDuplicator
             Header.ImageId = Kdf.Random(16);
             Header.Salt = Kdf.Random(32);
             Header.Iterations = Kdf.Iterations;
+            byte[] key = enc ? Kdf.Derive(password, Header.Salt, Header.Iterations) : null;
+            // The key check goes into the header before it is hashed, so the AAD of every record covers it.
+            if (enc) Header.KeyCheck = Kdf.KeyCheck(key);
+#if VERIFYTEST
+            // T13: DDUP_TEST_NO_KEYCHECK=1 writes an image as versions before 2.3.1 did, without the key check.
+            if (Environment.GetEnvironmentVariable("DDUP_TEST_NO_KEYCHECK") == "1") Header.KeyCheck = new byte[16];
+#endif
             byte[] hb = Header.ToBytes();
-            codec = new RecordCodec(hb, enc ? Kdf.Derive(password, Header.Salt, Header.Iterations) : null);
+            codec = new RecordCodec(hb, key);
             s.Write(hb, 0, hb.Length);
             byte[] meta = Encoding.UTF8.GetBytes(metadata.Length == 0 ? "\n" : metadata);
             Write(codec.Seal(Rec.Meta, 0, meta, 0, meta.Length));
@@ -299,13 +323,45 @@ namespace DiskDuplicator
         /// <summary>Derives the key and reads the metadata record. Throws when the password is wrong.</summary>
         public void Unlock(string password)
         {
+            Unlock(password, CancellationToken.None);
+        }
+
+        /// <summary>
+        /// Same; the key derivation stops with OperationCanceledException when <paramref name="cancel"/> is set.
+        /// With a key check in the header: a mismatch is a wrong password, a match with a failing first record is damage.
+        /// Without one (images of versions before 2.3.1) a failing first record can only be reported as a wrong password.
+        /// </summary>
+        public void Unlock(string password, CancellationToken cancel)
+        {
             if (Header.Encrypted && string.IsNullOrEmpty(password)) throw new ImageException(L.T("err.needpassword"));
-            codec = new RecordCodec(headerBytes, Header.Encrypted ? Kdf.Derive(password, Header.Salt, Header.Iterations) : null);
-            RawRecord r = Next();
-            if (r.Type != Rec.Meta) throw new ImageException(L.T("err.corrupt"));
+            byte[] key = Header.Encrypted ? Kdf.Derive(password, Header.Salt, Header.Iterations, cancel) : null;
+            bool keyChecked = false;
+            if (key != null && Header.HasKeyCheck)
+            {
+                byte[] kc = Kdf.KeyCheck(key);
+                int diff = 0;
+                for (int i = 0; i < 16; i++) diff |= kc[i] ^ Header.KeyCheck[i];
+                if (diff != 0)
+                {
+                    Array.Clear(key, 0, key.Length);
+                    throw new ImageException(L.T("err.password"));
+                }
+                keyChecked = true;
+            }
+            codec = new RecordCodec(headerBytes, key);
+            string damaged = keyChecked ? L.T("err.corruptstart") : L.T("err.corrupt");
+            RawRecord r;
+            try { r = Next(); }
+            catch (ImageException ex)
+            {
+                // A garbled length or a cut file at the very start: after a matching key check, say where the damage is.
+                if (keyChecked && ex.Message == L.T("err.corrupt")) throw new ImageException(damaged);
+                throw;
+            }
+            if (r.Type != Rec.Meta) throw new ImageException(damaged);
             byte[] plain = new byte[r.Len];
             if (!codec.Open(r.Type, r.Index, r.Payload, r.Len, r.Tag, plain))
-                throw new ImageException(L.T(Header.Encrypted ? "err.password" : "err.corrupt"));
+                throw new ImageException(Header.Encrypted && !keyChecked ? L.T("err.password") : damaged);
             Metadata = Encoding.UTF8.GetString(plain);
         }
 

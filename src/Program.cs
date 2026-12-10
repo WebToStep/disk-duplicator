@@ -89,10 +89,12 @@ namespace DiskDuplicator
     ///   list
     ///   health
     ///   update [check]
-    ///   backup  &lt;disk:N|file&gt; &lt;image.ddup&gt; [--password P] [--no-compress] [--no-vss] [--no-smart]
-    ///   restore &lt;image.ddup&gt; &lt;disk:N|file&gt; [--password P] [--verify-write] --yes
+    ///   backup  &lt;disk:N|file&gt; &lt;image.ddup&gt; [password] [--no-compress] [--no-vss] [--no-smart]
+    ///   restore &lt;image.ddup&gt; &lt;disk:N|file&gt; [password] [--verify-write] --yes
     ///   clone   &lt;disk:N|file&gt; &lt;disk:N|file&gt; [--no-vss] [--no-smart] [--verify-write] --yes
-    ///   verify  &lt;image.ddup&gt; [--password P]
+    ///   verify  &lt;image.ddup&gt; [password]
+    /// password: --password-env NAME (environment variable), --password-stdin (one line from standard input), or
+    /// --password P (kept for compatibility; visible to other processes, so it prints a warning). Only one of them.
     /// Common: --log &lt;file&gt;, --lang en|ru. Exit code 0 on success, also when the job finished with warnings
     /// (they are listed at the end of the output); 1 on an error, 2 on wrong arguments.
     /// </summary>
@@ -133,12 +135,15 @@ namespace DiskDuplicator
         public static int Run(string[] args)
         {
             List<string> pos = new List<string>();
-            string password = null, logPath = null;
+            string password = null, logPath = null, passwordEnv = null, argError = null;
             bool yes = false, compress = true, vss = true, smart = true, growDisk = true, shutdown = false, verifyWrite = false;
+            bool passwordArg = false, passwordStdin = false;
             for (int i = 0; i < args.Length; i++)
             {
                 string a = args[i];
-                if (a == "--password" && i + 1 < args.Length) password = args[++i];
+                if (a == "--password" && i + 1 < args.Length) { password = args[++i]; passwordArg = true; }
+                else if (a == "--password-env" && i + 1 < args.Length) passwordEnv = args[++i];
+                else if (a == "--password-stdin") passwordStdin = true;
                 else if (a == "--log" && i + 1 < args.Length) logPath = args[++i];
                 else if (a == "--lang" && i + 1 < args.Length) L.Ru = args[++i] == "ru";
                 else if (a == "--yes") yes = true;
@@ -149,6 +154,20 @@ namespace DiskDuplicator
                 else if (a == "--shutdown") shutdown = true;
                 else if (a == "--verify-write") verifyWrite = true;
                 else pos.Add(a);
+            }
+            // T13: the password from an environment variable or from standard input, so it is not on the command line.
+            // Standard input is read before the console is attached, while it is still the pipe or file the caller gave.
+            if ((passwordArg ? 1 : 0) + (passwordEnv != null ? 1 : 0) + (passwordStdin ? 1 : 0) > 1) argError = L.T("cli.pwdmany");
+            else if (passwordEnv != null)
+            {
+                password = Environment.GetEnvironmentVariable(passwordEnv);
+                if (string.IsNullOrEmpty(password)) argError = L.F("cli.pwdenv", passwordEnv);
+            }
+            else if (passwordStdin)
+            {
+                try { password = Console.In.ReadLine(); } catch (Exception) { password = null; }
+                if (password != null) password = password.TrimEnd('\r', '\n');
+                if (string.IsNullOrEmpty(password)) argError = L.T("cli.pwdstdin");
             }
 
             Native.AttachConsole(-1);
@@ -161,6 +180,8 @@ namespace DiskDuplicator
 
             try
             {
+                if (argError != null) { log(argError); return 2; }
+                if (passwordArg) log(L.T("cli.pwdvisible"));
                 string cmd = pos.Count > 0 ? pos[0].ToLowerInvariant() : "";
                 if (cmd == "list")
                 {
@@ -201,6 +222,7 @@ namespace DiskDuplicator
 #if VERIFYTEST
                 // T9, test builds only: disk identity rules, and the physical disks a path is stored on (read-only queries).
                 if (cmd == "identity-selftest") return DiskIdentity.SelfTest(log);
+                if (cmd == "kdf-selftest") return Kdf.SelfTest(log);     // T13
                 if (cmd == "where" && pos.Count == 2)
                 {
                     FileLocation.Where w = FileLocation.DisksOf(pos[1]);
@@ -228,7 +250,8 @@ namespace DiskDuplicator
                 else
                 {
                     log("Usage: list | health | update [check] | backup <disk:N|file> <image.ddup> | restore <image.ddup> <disk:N|file> --yes | clone <src> <dst> --yes | verify <image.ddup>");
-                    log("Options: --password P  --no-compress  --no-vss  --no-smart  --no-grow  --verify-write  --shutdown  --log file  --lang en|ru");
+                    log("Password: --password-env NAME (from an environment variable) | --password-stdin (one line from standard input) | --password P (visible to other programs)");
+                    log("Options: --no-compress  --no-vss  --no-smart  --no-grow  --verify-write  --shutdown  --log file  --lang en|ru");
                     log(L.T("cli.exitcodes"));
                     return 2;
                 }

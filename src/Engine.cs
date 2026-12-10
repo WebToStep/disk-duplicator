@@ -481,7 +481,7 @@ namespace DiskDuplicator
             using (ImageReader r = new ImageReader(fs))
             {
                 ctx.Log(L.F("log.reading", imagePath));
-                r.Unlock(password);
+                r.Unlock(password, ctx.Cancel);
                 long size = r.Header.DiskSize;
                 int cs = r.Header.ChunkSize;
                 long total = r.Header.TotalChunks;
