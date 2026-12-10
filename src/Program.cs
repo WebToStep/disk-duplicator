@@ -26,6 +26,7 @@ namespace DiskDuplicator
         static int Main(string[] args)
         {
             Native.SetErrorMode(1);
+            SnapshotRegistry.CleanupInBackground();       // T12: snapshots that an earlier run left behind (administrator only, quiet)
 
             // One existing .ddup file as the only argument ("Open with", or dropped on the exe) opens the window, not the command line.
             string openImage = null;
@@ -202,6 +203,8 @@ namespace DiskDuplicator
 #if VERIFYTEST
                 // T9, test builds only: disk identity rules, and the physical disks a path is stored on (read-only queries).
                 if (cmd == "identity-selftest") return DiskIdentity.SelfTest(log);
+                if (cmd == "snapreg-selftest") return T12SelfTest.Registry(log);       // T12
+                if (cmd == "retry-selftest" && pos.Count == 2) return T12SelfTest.Retry(pos[1], log);
                 if (cmd == "where" && pos.Count == 2)
                 {
                     FileLocation.Where w = FileLocation.DisksOf(pos[1]);

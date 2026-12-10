@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -256,6 +257,12 @@ namespace DiskDuplicator
         }
     }
 
+    /// <summary>The source gave no more data before its reported size: the device is shorter than it said, or the file shrank. A source-side error, never an image write error.</summary>
+    internal sealed class SourceEndedException : IOException
+    {
+        public SourceEndedException(string message, Exception inner) : base(message, inner) { }
+    }
+
 #if VERIFYTEST
     /// <summary>Test builds only: fault injection for build\test-engine.ps1, driven by environment variables.</summary>
     internal static class TestHooks
@@ -273,6 +280,8 @@ namespace DiskDuplicator
         static int transientWrites = (int)Env("DDUP_TEST_TRANSIENT_WRITE_TIMES", 1);
         public static readonly int RetryMs = (int)Env("DDUP_TEST_RETRY_MS", -1);            // pause before a repeat, instead of 0.5 .. 8 s
         public static readonly long ImageFailAt = Env("DDUP_TEST_IMAGE_FAIL", -1);          // the image file write fails once it has reached this size...
+        public static readonly long SourceExtra = Env("DDUP_TEST_SRC_EXTRA", 0);            // a file source reports this many bytes more than the file has (T12)
+        public static readonly string SnapFile = Environment.GetEnvironmentVariable("DDUP_TEST_SNAPFILE");   // T12: the snapshot registry file
         public static readonly int ImageFailCode = (int)Env("DDUP_TEST_IMAGE_FAIL_CODE", 112);   // ...with this Windows error (112 = disk full)
 
         public static bool TakeTransientRead() { return Take(ref transientReads); }
@@ -305,6 +314,7 @@ namespace DiskDuplicator
         public int SectorSize = 512;
         public bool IsDevice;
         public long BadBytes;
+        readonly List<long[]> badRanges = new List<long[]>();       // {offset, length} of the unreadable areas, ascending (reads go forward)
         public string Path;
         public string Title;            // for messages; Path when null
         public bool Writable;           // opened for writing (a target)
@@ -387,6 +397,17 @@ namespace DiskDuplicator
             }
         }
 
+        /// <summary>Set by the running job: the pauses between repeats end at once when it is cancelled (OperationCanceledException).</summary>
+        public static CancellationToken CancelToken;
+
+        /// <summary>Waits ms milliseconds, or throws OperationCanceledException as soon as the job is cancelled.</summary>
+        internal static void PauseFor(int ms)
+        {
+            CancellationToken t = CancelToken;
+            t.ThrowIfCancellationRequested();
+            if (t.WaitHandle.WaitOne(ms)) t.ThrowIfCancellationRequested();
+        }
+
         /// <summary>Pause before repeating a request that failed for a transient reason; false when the attempts are used up.</summary>
         static bool Pause(int attempt)
         {
@@ -395,7 +416,7 @@ namespace DiskDuplicator
 #if VERIFYTEST
             if (TestHooks.RetryMs >= 0) ms = TestHooks.RetryMs;
 #endif
-            Thread.Sleep(ms);
+            PauseFor(ms);
             return true;
         }
 
@@ -427,6 +448,7 @@ namespace DiskDuplicator
                             if (!ok) err = Marshal.GetLastWin32Error();
                         }
                         if (ok) break;
+                        if (err == 38) throw new EndOfStreamException();       // ERROR_HANDLE_EOF: a file read past its end, the same as a read of 0 bytes
                         // Not a bad sector and not a lost device: the same request, the same place, once the system has recovered.
                         if (!DeviceErrors.IsTransient(err) || !Pause(attempt)) throw new RawIOException(err, o, attempt + 1);
                         attempt++;
@@ -463,9 +485,35 @@ namespace DiskDuplicator
                     {
                         if (DeviceErrors.IsGone(ex) || DeviceErrors.IsTransient(ex)) throw;
                         Array.Clear(buf, bufOffset + o + s, m);
-                        BadBytes += m;
+                        AddBad(offset + o + s, m);
                     }
                 }
+            }
+        }
+
+        void AddBad(long offset, int length)
+        {
+            BadBytes += length;
+            long[] last = badRanges.Count > 0 ? badRanges[badRanges.Count - 1] : null;
+            if (last != null && last[0] + last[1] == offset) last[1] += length;
+            else badRanges.Add(new long[] { offset, length });
+        }
+
+        /// <summary>
+        /// A clone went back and will read from <paramref name="offset"/> again: what was counted as unreadable from there on is
+        /// counted once more when it is read again, so it is forgotten here.
+        /// </summary>
+        public void ForgetBadFrom(long offset)
+        {
+            while (badRanges.Count > 0)
+            {
+                long[] last = badRanges[badRanges.Count - 1];
+                long end = last[0] + last[1];
+                if (end <= offset) break;
+                long keep = Math.Max(0, offset - last[0]);
+                BadBytes -= last[1] - keep;
+                if (keep > 0) { last[1] = keep; break; }
+                badRanges.RemoveAt(badRanges.Count - 1);
             }
         }
 

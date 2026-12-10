@@ -90,6 +90,7 @@ namespace DiskDuplicator
         JobSpec pending;
         int spaceRequest;
         bool running;
+        bool startWait;                 // a backup waits for the size estimate before it starts
         readonly ConcurrentQueue<string> logQueue = new ConcurrentQueue<string>();
         readonly DispatcherTimer timer = new DispatcherTimer();
         DateTime started;
@@ -247,6 +248,7 @@ namespace DiskDuplicator
             Get<Button>("BtnClose").Click += delegate { Window.Close(); };
             Window.StateChanged += delegate { root.Margin = new Thickness(Window.WindowState == WindowState.Maximized ? 7 : 0); };
             Window.Closing += OnClosing;
+            if (Application.Current != null) Application.Current.SessionEnding += OnSessionEnding;
 
             navBackup.Checked += delegate { SetMode(JobMode.Backup); };
             navRestore.Checked += delegate { SetMode(JobMode.Restore); };
@@ -312,7 +314,8 @@ namespace DiskDuplicator
 
         void InstallUpdate()
         {
-            if (update == null || updating || running) return;
+            // Not while a job runs or is about to start (the estimate is awaited, or the confirmation is open): the restart would end it.
+            if (update == null || updating || running || startWait || pending != null || overlay.Visibility == Visibility.Visible) return;
             updating = true;
             SetNavEnabled(false);
             btnStart.IsEnabled = false;
@@ -915,11 +918,15 @@ namespace DiskDuplicator
             Task<Space.SizeEstimate> t = GetEstimate(src, s.Vss, s.Smart);
             if (t.IsCompleted) { if (CheckSpace(s, src, t.Status == TaskStatus.RanToCompletion ? t.Result : null)) StartJob(s); return; }
             btnStart.IsEnabled = false;
+            startWait = true;
+            btnUpdate.IsEnabled = false;
             t.ContinueWith(delegate(Task<Space.SizeEstimate> done)
             {
                 Window.Dispatcher.BeginInvoke(new Action(delegate
                 {
-                    btnStart.IsEnabled = true;
+                    startWait = false;
+                    btnUpdate.IsEnabled = !running;
+                    btnStart.IsEnabled = !updating;
                     if (CheckSpace(s, src, done.Status == TaskStatus.RanToCompletion ? done.Result : null)) StartJob(s);
                 }));
             });
@@ -1013,6 +1020,7 @@ namespace DiskDuplicator
 
         void StartJob(JobSpec spec)
         {
+            if (updating || running) return;        // an update is being installed (or a job is already running): never start in between
             setupPanel.Visibility = Visibility.Collapsed;
             runPanel.Visibility = Visibility.Visible;
             SetNavEnabled(false);
@@ -1246,6 +1254,7 @@ namespace DiskDuplicator
         {
             timer.Stop();
             running = false;
+            RawDevice.CancelToken = CancellationToken.None;
             if (awake != null) { awake.Dispose(); awake = null; }
             Exception err = task.Exception != null ? task.Exception.GetBaseException() : null;
             bool cancelled = task.IsCanceled || err is OperationCanceledException;
@@ -1322,7 +1331,13 @@ namespace DiskDuplicator
                 Sounds.PlayDone();
                 if (!Window.IsActive) soundTimer.Start();
             }
-            if (good && chkShutdown.IsChecked == true && !Program.Demo && runSpec.Mode != JobMode.Verify)     // the option is hidden for verification
+            if (good && warned && chkShutdown.IsChecked == true && !Program.Demo && runSpec.Mode != JobMode.Verify)
+            {
+                // The result has to be read before the computer goes away: the warnings stay on screen.
+                logQueue.Enqueue(L.T("log.noshutdown.warn"));
+                DrainLog();
+            }
+            else if (good && chkShutdown.IsChecked == true && !Program.Demo && runSpec.Mode != JobMode.Verify)     // the option is hidden for verification
             {
                 // A minute to change one's mind; only after a successful run, so an error stays on screen.
                 doneText = txtRunStatus.Text;
@@ -1405,6 +1420,22 @@ namespace DiskDuplicator
             btnUpdate.IsEnabled = true;
             ShowPassword(false); pwd1.Clear(); pwd2.Clear();
             RefreshDisks();
+        }
+
+        /// <summary>Logoff or shutdown of Windows: stop the job and delete the snapshots, quickly (Windows waits only a few seconds).</summary>
+        void OnSessionEnding(object sender, SessionEndingCancelEventArgs e)
+        {
+            try
+            {
+                shutdownTimer.Stop();
+                if (running && cts != null)
+                {
+                    cts.Cancel();
+                    try { if (task != null) task.Wait(4000); } catch (Exception) { }
+                }
+                ShadowCopy.DisposeAll();
+            }
+            catch (Exception) { }
         }
 
         void OnClosing(object sender, System.ComponentModel.CancelEventArgs e)

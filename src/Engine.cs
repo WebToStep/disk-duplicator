@@ -26,7 +26,13 @@ namespace DiskDuplicator
 
     internal sealed class JobContext
     {
-        public CancellationToken Cancel;
+        CancellationToken cancel;
+        /// <summary>The token of the job. Setting it also lets the pauses between repeats of a failed request end when the job is cancelled.</summary>
+        public CancellationToken Cancel
+        {
+            get { return cancel; }
+            set { cancel = value; RawDevice.CancelToken = value; }
+        }
         public Action<string> Log;
         public volatile int Phase;      // 0 copying, 1 reading the target back; Report restarts from 0 in phase 1
         long done, total;
@@ -53,6 +59,13 @@ namespace DiskDuplicator
         public List<string> Warnings
         {
             get { lock (warnings) return new List<string>(warnings); }
+        }
+
+        /// <summary>Tells once that the start of the program deleted snapshots which an earlier run had left behind. Quiet otherwise.</summary>
+        public void LogLeftovers()
+        {
+            int n = SnapshotRegistry.TakeCleaned();
+            if (n > 0) Log(L.F("log.snapclean", n));
         }
 
         /// <summary>The lines that close the log of a job that finished with warnings; empty without warnings.</summary>
@@ -298,6 +311,7 @@ namespace DiskDuplicator
             string partial = PartialPath(imagePath);
             ctx.Report(0, size);
             foreach (string w in src.OpenWarnings) ctx.Remember(w);
+            ctx.LogLeftovers();
             ctx.Log(L.F("log.writing", imagePath));
             ctx.Log(string.IsNullOrEmpty(password) ? L.T("log.noenc") : L.T("log.enc"));
             try { if (File.Exists(partial)) File.Delete(partial); }
@@ -366,7 +380,7 @@ namespace DiskDuplicator
                     catch (IOException ex)
                     {
                         // The file stream is in an unknown state after a failed write, so nothing is retried here.
-                        if (ex is DiskIOException || ex is SnapshotLostException) throw;
+                        if (ex is DiskIOException || ex is SnapshotLostException || ex is SourceEndedException) throw;
                         failure = ImageWriteError(ex, imagePath, fs);
                     }
                 }
@@ -446,6 +460,7 @@ namespace DiskDuplicator
             int reconnects = 0;
             ctx.Report(0, size);
             foreach (string w in src.OpenWarnings) ctx.Remember(w);
+            ctx.LogLeftovers();
             for (long idx = 0; idx < total; idx++)
             {
                 if ((idx & 15) == 0) ctx.Cancel.ThrowIfCancellationRequested();
@@ -460,7 +475,9 @@ namespace DiskDuplicator
                         if (!ex.Target || !ex.Gone || !dst.CanReconnect) throw;
                         if (reconnects == DiskTarget.MaxReconnects) throw ex.With(L.F("err.gone.limit", reconnects));
                         reconnects++;
-                        idx = dst.Reconnect(ex, reconnects, ctx) / ChunkSize - 1;
+                        long resume = dst.Reconnect(ex, reconnects, ctx);
+                        src.Rewind(resume);         // what is read again must not be counted as unreadable twice
+                        idx = resume / ChunkSize - 1;
                         continue;
                     }
                 }

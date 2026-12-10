@@ -269,13 +269,210 @@ namespace DiskDuplicator
         }
     }
 
+    /// <summary>
+    /// The IDs of the snapshots this program has made and not yet deleted, kept in a small file so that a crash, a killed process,
+    /// a logoff or an update restart cannot leave them behind for good: the next start deletes them. Only IDs in this file are
+    /// ever touched, so snapshots of Windows, backup software or the user are never deleted.
+    /// </summary>
+    internal static class SnapshotRegistry
+    {
+        const string FileName = "snapshots.txt";
+        const string MutexName = "DiskDuplicator.ActiveSnapshots";
+        static int cleaned;
+
+        /// <summary>The places the file may be in, best first: C:\ProgramData\DiskDuplicator, then the user's profile.</summary>
+        static string[] Candidates()
+        {
+#if VERIFYTEST
+            if (!string.IsNullOrEmpty(TestHooks.SnapFile)) return new string[] { TestHooks.SnapFile };
+#endif
+            List<string> l = new List<string>();
+            try { l.Add(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DiskDuplicator", FileName)); } catch (Exception) { }
+            try { l.Add(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DiskDuplicator", FileName)); } catch (Exception) { }
+            return l.ToArray();
+        }
+
+        // A snapshot ID is a GUID in braces. Anything else in the file is ignored, so the file cannot inject a WMI query.
+        internal static bool ValidId(string id)
+        {
+            return id != null && System.Text.RegularExpressions.Regex.IsMatch(id, @"^\{[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}$");
+        }
+
+        /// <summary>Read-modify-write of one file under an exclusive open, repeated for a few seconds while another instance has it.</summary>
+        static bool Update(string path, Func<List<string>, bool> change, bool create)
+        {
+            for (int attempt = 0; attempt < 50; attempt++)
+            {
+                try
+                {
+                    if (!File.Exists(path))
+                    {
+                        if (!create) return true;
+                        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path));
+                    }
+                    using (FileStream fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+                    {
+                        List<string> ids = new List<string>();
+                        string text = new StreamReader(fs, Encoding.ASCII).ReadToEnd();
+                        foreach (string line in text.Split('\r', '\n'))
+                        {
+                            string t = line.Trim();
+                            if (ValidId(t) && !ids.Contains(t)) ids.Add(t);
+                        }
+                        if (!change(ids)) return true;
+                        byte[] data = Encoding.ASCII.GetBytes(string.Join("\r\n", ids.ToArray()) + (ids.Count > 0 ? "\r\n" : ""));
+                        fs.SetLength(0);
+                        fs.Write(data, 0, data.Length);
+                        fs.Flush();
+                    }
+                    return true;
+                }
+                catch (UnauthorizedAccessException) { return false; }
+                catch (DirectoryNotFoundException) { return false; }
+                catch (IOException) { Thread.Sleep(100); }
+            }
+            return false;
+        }
+
+        /// <summary>Records a snapshot that was just made. Never throws; the first place that can be written to is used.</summary>
+        public static void Add(string id)
+        {
+            if (!ValidId(id)) return;
+            foreach (string path in Candidates())
+                if (Update(path, delegate(List<string> ids) { if (ids.Contains(id)) return false; ids.Add(id); return true; }, true)) return;
+        }
+
+        /// <summary>Forgets a snapshot that has been deleted (or is not there any more).</summary>
+        public static void Remove(string id)
+        {
+            if (!ValidId(id)) return;
+            foreach (string path in Candidates())
+                Update(path, delegate(List<string> ids) { return ids.Remove(id); }, false);
+        }
+
+        /// <summary>Every recorded ID.</summary>
+        public static List<string> ReadAll()
+        {
+            List<string> all = new List<string>();
+            foreach (string path in Candidates())
+                Update(path, delegate(List<string> ids)
+                {
+                    foreach (string id in ids) if (!all.Contains(id)) all.Add(id);
+                    return false;
+                }, false);
+            return all;
+        }
+
+        // While this process holds a snapshot it keeps a handle to a named mutex (never owned, only open). The object exists for as
+        // long as some process holds a handle, so a crashed instance cannot block the cleanup for ever.
+        static Mutex held;
+        static int refs;
+        static readonly object gate = new object();
+
+        public static void Enter()
+        {
+            lock (gate)
+            {
+                if (refs++ > 0) return;
+                try { held = new Mutex(false, @"Global\" + MutexName); }
+                catch (Exception)
+                {
+                    try { held = new Mutex(false, MutexName); } catch (Exception) { held = null; }
+                }
+            }
+        }
+
+        public static void Leave()
+        {
+            lock (gate)
+            {
+                if (refs == 0 || --refs > 0) return;
+                if (held != null) { try { held.Close(); } catch (Exception) { } held = null; }
+            }
+        }
+
+        /// <summary>Whether a snapshot of this program may be in use right now: by this process or by another instance.</summary>
+        public static bool AnyInUse()
+        {
+            foreach (string name in new string[] { @"Global\" + MutexName, MutexName })
+            {
+                Mutex m;
+                try
+                {
+                    if (Mutex.TryOpenExisting(name, out m)) { m.Close(); return true; }
+                }
+                catch (UnauthorizedAccessException) { return true; }       // it exists, but cannot be opened
+                catch (Exception) { }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Deletes the recorded snapshots that still exist. <paramref name="delete"/> returns 1 deleted, 0 not there, -1 failed
+        /// (the ID stays recorded). Stops at once when a job is making or reading snapshots. Returns how many were deleted.
+        /// </summary>
+        public static int Cleanup(Func<string, int> delete)
+        {
+            int count = 0;
+            List<string> ids = ReadAll();            // read before looking for a running job: what is in the file now is not from a job that starts later
+            foreach (string id in ids)
+            {
+                if (AnyInUse()) break;
+                int r;
+                try { r = delete(id); } catch (Exception) { r = -1; }
+                if (r < 0) continue;
+                Remove(id);
+                if (r > 0) count++;
+            }
+            if (count > 0) Interlocked.Add(ref cleaned, count);
+            return count;
+        }
+
+        /// <summary>At program start: cleans up in the background. Needs administrator rights (without them WMI would say nothing useful), silent otherwise.</summary>
+        public static void CleanupInBackground()
+        {
+            try
+            {
+                if (!Program.IsAdmin()) return;
+#if VERIFYTEST
+                if (!string.IsNullOrEmpty(TestHooks.SnapFile)) return;      // a self-test works on its own file with made-up IDs
+#endif
+                Thread t = new Thread(delegate() { try { Cleanup(ShadowCopy.DeleteById); } catch (Exception) { } });
+                t.IsBackground = true;
+                t.Priority = ThreadPriority.BelowNormal;
+                t.Start();
+            }
+            catch (Exception) { }
+        }
+
+        /// <summary>How many leftover snapshots were deleted since the last call (0 mostly).</summary>
+        public static int TakeCleaned() { return Interlocked.Exchange(ref cleaned, 0); }
+    }
+
     /// <summary>Volume Shadow Copy snapshot created through WMI. Deleted on Dispose.</summary>
     internal sealed class ShadowCopy : IDisposable
     {
         public string Id;
         public string DevicePath;
+        bool entered;
+
+        // The snapshots alive in this process, so that a logoff or shutdown can remove them quickly.
+        static readonly List<ShadowCopy> live = new List<ShadowCopy>();
 
         public static ShadowCopy Create(string volumeName)
+        {
+            SnapshotRegistry.Enter();       // from here on, other instances leave the recorded snapshots alone
+            try
+            {
+                ShadowCopy sc = CreateCore(volumeName);
+                sc.entered = true;
+                lock (live) live.Add(sc);
+                return sc;
+            }
+            catch { SnapshotRegistry.Leave(); throw; }
+        }
+
+        static ShadowCopy CreateCore(string volumeName)
         {
             ManagementScope scope = new ManagementScope(@"\\.\root\cimv2");
             scope.Connect();
@@ -290,6 +487,7 @@ namespace DiskDuplicator
                     if (rv != 0) throw new IOException("VSS error " + rv);
                     ShadowCopy sc = new ShadowCopy();
                     sc.Id = (string)outp["ShadowID"];
+                    SnapshotRegistry.Add(sc.Id);        // at once: from now on a crash cannot lose track of it
                     try
                     {
                         using (ManagementObject mo = sc.Find())
@@ -302,7 +500,7 @@ namespace DiskDuplicator
                     catch
                     {
                         // The snapshot exists but cannot be used: it must not stay behind and take up shadow storage.
-                        sc.Dispose();
+                        sc.DisposeCore();
                         throw;
                     }
                     return sc;
@@ -311,12 +509,44 @@ namespace DiskDuplicator
         }
 
         /// <summary>
+        /// Deletes the snapshot with this ID if it is one of ours (a client-accessible one, which is what this program makes).
+        /// Returns 1 deleted, 0 not there (or not ours), -1 could not be done.
+        /// </summary>
+        public static int DeleteById(string id)
+        {
+            if (!SnapshotRegistry.ValidId(id)) return 0;
+            try
+            {
+                using (ManagementObjectSearcher q = new ManagementObjectSearcher(@"\\.\root\cimv2", "SELECT * FROM Win32_ShadowCopy WHERE ID='" + id + "'"))
+                    foreach (ManagementObject mo in q.Get())
+                        using (mo)
+                        {
+                            object ca = mo["ClientAccessible"];
+                            if (!(ca is bool) || !(bool)ca) return 0;
+                            mo.Delete();
+                            return 1;
+                        }
+                return 0;
+            }
+            catch (Exception) { return -1; }
+        }
+
+        /// <summary>Deletes every snapshot of this process, quickly (the session is ending). Best effort.</summary>
+        public static void DisposeAll()
+        {
+            ShadowCopy[] all;
+            lock (live) all = live.ToArray();
+            foreach (ShadowCopy sc in all) sc.Dispose();
+        }
+
+        /// <summary>
         /// Whether Windows still keeps this snapshot. Windows deletes snapshots by itself, for example when the room for shadow copies
         /// runs out while the volume is busy. False also when the question cannot be answered: a snapshot that cannot be confirmed is not trusted.
         /// </summary>
         public bool Exists()
         {
-            if (Id == null) return false;
+            string id = Id;
+            if (id == null) return false;
             try
             {
                 using (ManagementObject mo = Find()) return mo != null;
@@ -333,14 +563,25 @@ namespace DiskDuplicator
 
         public void Dispose()
         {
-            if (Id == null) return;
+            DisposeCore();
+            lock (live) live.Remove(this);
+            if (entered) { entered = false; SnapshotRegistry.Leave(); }
+        }
+
+        void DisposeCore()
+        {
+            string id;
+            lock (live) { id = Id; Id = null; }
+            if (id == null) return;
+            bool gone = false;
             try
             {
-                using (ManagementObject mo = Find())
-                    if (mo != null) mo.Delete();
+                using (ManagementObjectSearcher q = new ManagementObjectSearcher(@"\\.\root\cimv2", "SELECT * FROM Win32_ShadowCopy WHERE ID='" + id + "'"))
+                    foreach (ManagementObject mo in q.Get()) using (mo) mo.Delete();
+                gone = true;        // deleted, or it was not there any more
             }
             catch (Exception) { }
-            Id = null;
+            if (gone) SnapshotRegistry.Remove(id);      // not deleted: it stays recorded and the next start deletes it
         }
     }
 
@@ -418,6 +659,9 @@ namespace DiskDuplicator
             s.Title = path;
             s.Length = s.disk.Length;
             if (s.Length <= 0) { s.Dispose(); throw new IOException(L.T("err.empty")); }
+#if VERIFYTEST
+            s.Length += TestHooks.SourceExtra;      // a file that is shorter than it says
+#endif
             s.Metadata = "created=" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "\nhost=" + Environment.MachineName +
                          "\nmodel=" + Path.GetFileName(path) + "\nsize=" + s.Length + "\n";
 #if VERIFYTEST
@@ -559,6 +803,17 @@ namespace DiskDuplicator
         {
             try { return Read(offset, buf, len); }
             catch (Win32Exception ex) { throw DiskIOException.Make(false, Title, offset, ex); }
+            catch (EndOfStreamException ex)
+            {
+                // The source gave nothing more: a source-side error, not a failure to write the image.
+                throw new SourceEndedException(L.F("err.srcend", Title, Fmt.Size(offset), Fmt.Size(Length)), ex);
+            }
+        }
+
+        /// <summary>A clone goes back to read from this offset again: unreadable areas counted from there on are counted again.</summary>
+        public void Rewind(long offset)
+        {
+            if (disk != null) disk.ForgetBadFrom(offset);
         }
 
         bool Read(long offset, byte[] buf, int len)
