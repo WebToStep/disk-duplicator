@@ -110,6 +110,37 @@ Good to know:
 
 The release files are not code-signed. The update trusts GitHub's HTTPS connection and the checksum GitHub publishes for the release file; it does not protect against a compromise of the project's GitHub account.
 
+## Error reports
+
+![Error report question](docs/report-en.png)
+
+If an operation fails or the program crashes, it can send a short error report to the developers, so the cause can be found.
+
+- After a failed operation or a crash the program asks **Send an error report to the developers?**. Nothing is sent without your yes, unless you ticked **Always send, don't ask**.
+- **What will be sent?** shows the exact text of the report before you decide. That text is what gets sent, nothing more.
+- The report contains:
+  - the versions of the program, Windows and .NET Framework, the processor, the number of cores, the memory and the time since the last start;
+  - the operation and its options, never the password;
+  - for each disk: model, firmware, bus, size, sector size, partition table type, the partitions (file system, size, used space) and a health summary (health percentage, temperature, NVMe media errors, reallocated sectors);
+  - the error: its message, type, code and call stack, and the last 40 lines of the log.
+- The report never contains disk serial numbers, file paths or file names, volume labels, or the user and computer names. Such text is replaced before the report is written.
+- A random install number identifies the installation. It is created only when the first report is sent, and is stored in the registry under `HKCU\Software\DiskDuplicator` as `ReportId`.
+- The server does not store IP addresses. Reports are kept for 90 days.
+
+A copy of every report stays on your computer in `%LOCALAPPDATA%\DiskDuplicator\reports`; the last 20 are kept. A report that could not be sent (no connection) waits in the `outbox` folder inside it and is sent at the next start. Waiting reports are deleted after 14 days, and at most 20 are kept.
+
+To change the setting, set the registry value `SendReports` to `ask`, `always` or `never`:
+
+```powershell
+reg add HKCU\Software\DiskDuplicator /v SendReports /t REG_SZ /d never /f
+```
+
+- `ask` is the default: the program asks.
+- `always` sends without asking. The **Always send, don't ask** tick sets this value.
+- `never` sends nothing; the local copy is still written.
+
+From the command line, `--send-report` sends a report when a command fails. The flag is the consent for that run, so the `SendReports` setting is not checked. Without the flag nothing is sent, but the local copy is still written.
+
 ## How to use
 
 ### Back up a disk to a file
@@ -250,6 +281,7 @@ DiskDuplicator.exe verify  D:\backup.ddup --password "secret"
 | `--verify-write` | After writing, read the target back and compare (restore and clone) |
 | `--shutdown` | Shut the computer down one minute after a successful run |
 | `--yes` | Required to overwrite a disk |
+| `--send-report` | Send an error report if the command fails (see [Error reports](#error-reports)) |
 | `--log file` | Write the log to a file |
 | `--lang en\|ru` | Language of messages |
 
