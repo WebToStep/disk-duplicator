@@ -44,7 +44,7 @@ namespace DiskDuplicator
                     List<string> paths = new List<string>();
                     if (openedImage != null) paths.Add(openedImage);
                     if (u != null) paths.AddRange(u.KnownPaths);
-                    r = ErrorReport.FromCrash(ex, u != null ? u.KnownDisks : null, paths);
+                    r = ErrorReport.FromCrash(ex, u != null ? u.KnownDisks : null, paths, u != null ? u.KnownSecrets : null);
                     r.SaveLocal();
                     how = ErrorReport.SendReports;
                 }
@@ -52,18 +52,13 @@ namespace DiskDuplicator
 
                 bool send = r != null && how == "always";
                 if (r != null && how == "ask")
-                    send = MessageBox.Show(ex.Message + "\n\n" + L.T("rep.ask"), "Disk Duplicator", MessageBoxButton.YesNo, MessageBoxImage.Error) == MessageBoxResult.Yes;
+                    send = MessageBox.Show(ex.Message + "\n\n" + L.T("rep.ask"), "Disk Duplicator", MessageBoxButton.YesNo, MessageBoxImage.Error,
+                                           MessageBoxResult.No) == MessageBoxResult.Yes;       // No is the default: Enter does not send
                 else if (onUiThread)
                     MessageBox.Show(ex.Message, "Disk Duplicator", MessageBoxButton.OK, MessageBoxImage.Error);
                 if (!send) return;
-
-                if (onUiThread)
-                {
-                    ErrorReport rr = r;
-                    ThreadPool.QueueUserWorkItem(delegate { rr.SendOrQueue(10000); });      // the window stays responsive
-                }
-                else if (how == "always") r.Enqueue();
-                else r.SendOrQueue(3000);       // the user said yes: queue it, then one short try
+                // No network on the crash path: the report is queued and goes at the next start (once per error per process).
+                r.QueueOnly();
             }
             catch (Exception) { }
             finally { Interlocked.Decrement(ref crashDepth); }
@@ -190,7 +185,8 @@ namespace DiskDuplicator
             return failed == null ? 0 : 1;
         }
 
-        /// <summary>A failed command: the report is always saved locally and sent only with --send-report (then it goes to the outbox if sending fails).</summary>
+        /// <summary>A failed command: the report is always saved locally and sent only with --send-report (then it goes to the outbox if sending fails),
+        /// never when SendReports is never.</summary>
         static void ReportFailure(Exception err, JobSpec spec, JobContext ctx, List<string> logLines, bool send, Action<string> log)
         {
             try
@@ -198,10 +194,16 @@ namespace DiskDuplicator
                 List<string> lines;
                 lock (logLines) lines = new List<string>(logLines);
                 double progress = ctx != null && ctx.Total > 0 ? (double)ctx.Done / ctx.Total : -1;
-                ErrorReport r = ErrorReport.FromJob(err, spec, null, null, null, null, lines, ctx != null ? ctx.Phase : -1, progress);
+                // the disks of disk:N endpoints, and every other disk listed, only to scrub their labels and serial numbers
+                List<DiskInfo> disks = null;
+                if (Jobs.IsDisk(spec.Source) || Jobs.IsDisk(spec.Target))
+                    try { disks = DiskEnumerator.List(); } catch (Exception) { }
+                ErrorReport r = ErrorReport.FromJob(err, spec, null, null, null, null, lines, ctx != null ? ctx.Phase : -1, progress,
+                                                    disks, ctx != null ? ctx.Secrets : null);
                 r.SaveLocal();
                 if (!send) return;
                 string id = r.SendOrQueue(10000);
+                if (r.Outcome == "refused" || r.Outcome == "duplicate") return;
                 log(id != null ? L.F("rep.sent", id) : L.T("rep.queued"));
             }
             catch (Exception) { }

@@ -7,43 +7,153 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
 
 namespace DiskDuplicator
 {
     /// <summary>
-    /// Removes personal details from text that goes into an error report: paths, volume labels, disk serial numbers,
-    /// the user name and the computer name. Applied to the error message and to every log line.
+    /// Personal details met while a job runs, kept only to clean error reports: volume labels and the host name read from an image's
+    /// metadata, the file name an image was made from, and the labels and serial numbers of the disks the job opened. Thread-safe.
+    /// </summary>
+    internal sealed class ReportSecrets
+    {
+        readonly object sync = new object();
+        readonly List<string> labels = new List<string>(), hosts = new List<string>(), files = new List<string>(), serials = new List<string>();
+
+        static void Add(List<string> l, string v)
+        {
+            if (v == null) return;
+            v = v.Trim();
+            if (v.Length > 0 && !l.Contains(v)) l.Add(v);
+        }
+
+        public void AddLabel(string v) { lock (sync) Add(labels, v); }
+        public void AddHost(string v) { lock (sync) Add(hosts, v); }
+        public void AddFile(string v) { lock (sync) Add(files, v); }
+        public void AddSerial(string v) { lock (sync) Add(serials, v); }
+
+        public void AddDisk(DiskInfo d)
+        {
+            if (d == null) return;
+            AddSerial(d.Serial);
+            if (d.Volumes != null)
+                foreach (VolumeInfo v in d.Volumes)
+                    if (v != null) AddLabel(v.Label);
+        }
+
+        public List<string> Labels { get { lock (sync) return new List<string>(labels); } }
+        public List<string> Hosts { get { lock (sync) return new List<string>(hosts); } }
+        public List<string> Files { get { lock (sync) return new List<string>(files); } }
+        public List<string> Serials { get { lock (sync) return new List<string>(serials); } }
+    }
+
+    /// <summary>
+    /// Removes personal details from text that goes into an error report: paths, volume labels, disk serial numbers, the user,
+    /// domain and computer names, the host name of the computer an image was made on, e-mail and IPv4 addresses and GUIDs.
+    /// Applied to the error message and to every log line. Two layers:
+    /// 1. Lines made from the program's own log templates (Strings.cs, both languages) are recognised, and the template arguments
+    ///    that hold a path, a volume label or a host name are replaced whatever their text is.
+    /// 2. Everything else goes through exact replacement of the known values, then pattern rules.
     /// \\.\PhysicalDriveN is kept: it holds nothing personal and is needed to read the report.
     /// </summary>
     internal sealed class ReportScrubber
     {
         public const int MaxLine = 300;
+        const RegexOptions Opt = RegexOptions.CultureInvariant | RegexOptions.IgnoreCase;
 
+        // One folder name: anything but separators and the characters Windows forbids; spaces allowed.
         const string Seg = @"[^\\/:*?""<>|\r\n]*";
-        // A name that ends in one of these may contain spaces: the match reaches back over them (lazy, up to the first such extension).
-        const string Ext = @"[^\\/:*?""<>|\r\n]*?\.(?:ddup|img|vhdx?|iso|bin)(?![\p{L}\p{N}])";
-        // \\?\C:\dir\file, \\?\Volume{guid}\
-        static readonly Regex ExtPath = new Regex(@"\\\\\?\\(?:[^\\/*?""<>|\r\n]*\\)*(?:[^\\/*?""<>|\r\n]*?\.(?:ddup|img|vhdx?|iso|bin)(?![\p{L}\p{N}])|[^\\/*?""<>|\s]*)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-        // \\server\share\dir (not \\.\ and not \\?\)
-        static readonly Regex UncPath = new Regex(@"\\\\(?![.?]\\)[^\\/:*?""<>|\s]+\\(?:" + Seg + @"\\)*(?:" + Ext + @"|[^\\/:*?""<>|\s]*)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-        // C:\dir\file ; spaces are allowed inside folder names, the last name stops at whitespace
-        static readonly Regex DrivePath = new Regex(@"[A-Za-z]:\\(?:" + Seg + @"\\)*(?:" + Ext + @"|[^\\/:*?""<>|\s]*)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        // A last name ending in one of the program's own extensions ends right there, so the text after it stays readable.
+        const string Ext = @"[^\\/:*?""<>|\r\n]*?\.(?:ddup|img|vhdx?|iso|bin|raw)(?![\p{L}\p{N}])";
+        // Any other last name: a name may contain spaces and need not have an extension, so it cannot be told from the words after it.
+        // The safe rule: it runs to the end of the line, or to the first quote, < > |, ": ", ", ", "; ", " (" or " — ".
+        // Over-scrubbing loses a few words of an error message; under-scrubbing would leak a file name.
+        const string Tail = @"(?:[^\\/*?""<>|\r\n:]|:(?! ))*?(?=$|[\r\n""'<>|«»“”]|: |, |; | \(| [—–] )";
+        const string Body = "(?:" + Seg + @"[\\/])*(?:" + Ext + "|" + Tail + ")";
+        // Where a path may start inside quotes.
+        const string QStart = @"(?:[A-Za-z]:[\\/]|\\|/|file:|%[A-Za-z_][\w()]*%|\.{1,2}[\\/]|~[\\/])";
+        const string NoWordBefore = @"(?<![\p{L}\p{N}\\/.:%~$_<>-])";
+
+        static readonly Regex VolumeDevice = new Regex(@"\\\\[.?]\\Volume\{[0-9a-f-]{36}\}\\?", Opt);
+        // .NET and Windows quote paths in their messages: everything up to the closing quote is the path, spaces included.
+        static readonly Regex[] Quoted = {
+            new Regex(@"""(?:" + QStart + @"|(?=[^""\r\n]*\\))[^""\r\n]*""", Opt),
+            new Regex(@"«(?:" + QStart + @"|(?=[^»\r\n]*\\))[^»\r\n]*»", Opt),
+            new Regex(@"“(?:" + QStart + @"|(?=[^”\r\n]*\\))[^”\r\n]*”", Opt),
+            new Regex(@"'" + QStart + @"[^'\r\n]*'", Opt) };
+        static readonly string[] QuotedRepl = { "\"<path>\"", "«<path>»", "“<path>”", "'<path>'" };
+        static readonly Regex FileUri = new Regex(@"file:/*[^\s'""<>|]*", Opt);
+        static readonly Regex Email = new Regex(@"[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+", Opt);
+        static readonly Regex Ipv4 = new Regex(@"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])", Opt);
+        static readonly Regex Guid_ = new Regex(@"\{?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}?", Opt);
+        static readonly Regex[] PathRules = {
+            new Regex(@"\\\\\?\\(?:UNC\\|[A-Za-z]:\\)?" + Body, Opt),                               // \\?\C:\dir, \\?\UNC\server\share
+            new Regex(@"\\\\(?![.?]\\)[^\\/:*?""<>|\s]+[\\/]" + Body, Opt),                         // \\server\share\dir (not \\.\ and not \\?\)
+            new Regex(@"(?<![\p{L}\p{N}])[A-Za-z]:[\\/]" + Body, Opt),                              // C:\dir\file, C:/dir/file
+            new Regex(@"%[A-Za-z_][\w()]*%[\\/]" + Body, Opt),                                      // %USERPROFILE%\dir
+            new Regex(NoWordBefore + @"\\(?=[^\\\s])[^\\/:*?""<>|\r\n]+[\\/]" + Body, Opt),         // \Users\dir (rooted, no drive)
+            new Regex(NoWordBefore + @"(?:\.{1,2}|[\p{L}\p{N}_$~()-][\p{L}\p{N}_.$~()-]*)\\" + Body, Opt) };  // dir\file, ..\dir\file, DOMAIN\name
+        // A volume line of an image's description (ImageInfo.Describe) or of "list": letters, file system, size, label.
+        static readonly Regex VolumeLine = new Regex(@"^(\s+(?:—|-{1,2}|[A-Za-z]:(?:[ ,;]+[A-Za-z]:)*)\s{2}\S*\s{2}[\d.,]+\s?\S{1,3}\s{2})\S.*$", Opt);
+        static readonly Regex LettersOrSize = new Regex(@"^(?:[A-Za-z]:(?:[ ,;]+[A-Za-z]:)*|[\d.,]+\s?\S{1,3})$", Opt);
+        static readonly Regex Device = new Regex(@"^(?:\\\\\.\\PhysicalDrive\d+|disk:\d+|<path>)$", Opt);
+        static readonly Regex FileName = new Regex(@"\.\p{L}[\p{L}\p{N}]{0,7}$", Opt);
+
+        sealed class Template { public Regex Rx; public string Roles; }
+
+        // Roles of the arguments {0}, {1}, ...: p path, l volume label (kept when it is drive letters or a size), h host name,
+        // m disk model (a file name for an image of a file), r a message (scrubbed again), - other (pattern rules only).
+        static readonly string[][] TemplateRoles = {
+            new string[] { "info.created", "-h" }, new string[] { "info.disk", "m--" },
+            new string[] { "log.vss", "l" }, new string[] { "log.vssfail", "lr" }, new string[] { "log.used", "l--" },
+            new string[] { "log.writing", "p" }, new string[] { "log.reading", "p" }, new string[] { "log.error", "r" },
+            new string[] { "err.open", "pr" }, new string[] { "err.denied", "p" } };
+        static List<Template> templates;
+
+        static List<Template> Templates()
+        {
+            List<Template> t = templates;
+            if (t != null) return t;
+            t = new List<Template>();
+            foreach (string[] sp in TemplateRoles)
+                foreach (string text in L.All(sp[0]))
+                {
+                    StringBuilder rx = new StringBuilder("^");
+                    int last = 0;
+                    foreach (Match m in Regex.Matches(text, @"\{(\d)\}"))
+                    {
+                        rx.Append(Regex.Escape(text.Substring(last, m.Index - last)));
+                        rx.Append("(?<a").Append(m.Groups[1].Value).Append(">.*?)");
+                        last = m.Index + m.Length;
+                    }
+                    rx.Append(Regex.Escape(text.Substring(last))).Append('$');
+                    Template x = new Template();
+                    x.Rx = new Regex(rx.ToString(), RegexOptions.CultureInvariant | RegexOptions.Singleline);
+                    x.Roles = sp[1];
+                    t.Add(x);
+                }
+            templates = t;
+            return t;
+        }
 
         readonly List<Regex> serials = new List<Regex>();
         readonly List<Regex> pathsFull = new List<Regex>(), pathsFile = new List<Regex>();
         readonly List<Regex> labels = new List<Regex>();
+        readonly List<KeyValuePair<Regex, string>> accounts = new List<KeyValuePair<Regex, string>>();
         readonly List<KeyValuePair<Regex, string>> names = new List<KeyValuePair<Regex, string>>();
 
-        public ReportScrubber(IEnumerable<string> volumeLabels, IEnumerable<string> diskSerials) : this(volumeLabels, diskSerials, null) { }
+        public ReportScrubber(IEnumerable<string> volumeLabels, IEnumerable<string> diskSerials) : this(volumeLabels, diskSerials, null, null) { }
 
-        /// <summary>knownPaths: paths the program itself works with (image files, folders). Replaced exactly, before the pattern search.</summary>
-        public ReportScrubber(IEnumerable<string> volumeLabels, IEnumerable<string> diskSerials, IEnumerable<string> knownPaths)
+        public ReportScrubber(IEnumerable<string> volumeLabels, IEnumerable<string> diskSerials, IEnumerable<string> knownPaths) : this(volumeLabels, diskSerials, knownPaths, null) { }
+
+        /// <summary>knownPaths: paths the program itself works with (image files, folders). Replaced exactly, before the pattern search.
+        /// secrets (may be null): what the job met (labels and host name of an image, ...).</summary>
+        public ReportScrubber(IEnumerable<string> volumeLabels, IEnumerable<string> diskSerials, IEnumerable<string> knownPaths, ReportSecrets secrets)
         {
+            List<string> full = new List<string>(), files = new List<string>();
             if (knownPaths != null)
-            {
-                List<string> full = new List<string>(), files = new List<string>();
                 foreach (string kp in knownPaths)
                 {
                     if (string.IsNullOrEmpty(kp)) continue;
@@ -54,34 +164,51 @@ namespace DiskDuplicator
                     try { fn = Path.GetFileName(t); } catch (Exception) { }
                     if (fn != null && fn.Length >= 3 && !files.Contains(fn)) files.Add(fn);
                 }
-                full.Sort(delegate(string a, string b) { return b.Length.CompareTo(a.Length); });
-                files.Sort(delegate(string a, string b) { return b.Length.CompareTo(a.Length); });
-                foreach (string t in full) pathsFull.Add(new Regex(Regex.Escape(t), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
-                foreach (string t in files) pathsFile.Add(new Regex(Regex.Escape(t), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
+            if (secrets != null)
+                foreach (string f in secrets.Files)
+                    if (f.Length >= 3 && !files.Contains(f)) files.Add(f);
+            full.Sort(delegate(string a, string b) { return b.Length.CompareTo(a.Length); });
+            files.Sort(delegate(string a, string b) { return b.Length.CompareTo(a.Length); });
+            foreach (string t in full) pathsFull.Add(new Regex(Regex.Escape(t), Opt));
+            foreach (string t in files) pathsFile.Add(new Regex(Regex.Escape(t), Opt));
+
+            List<string> ser = new List<string>();
+            if (diskSerials != null) ser.AddRange(diskSerials);
+            if (secrets != null) ser.AddRange(secrets.Serials);
+            foreach (string s in ser)
+            {
+                if (s == null) continue;
+                string t = s.Trim();
+                AddSerial(t);
+                AddSerial(t.TrimEnd('.'));
+                AddSerial(Regex.Replace(t, @"\s+", ""));
+                AddSerial(Regex.Replace(t, @"[\s\-_.:/]+", ""));        // WD-WX12 also as WDWX12
             }
-            if (diskSerials != null)
-                foreach (string s in diskSerials)
-                {
-                    if (s == null) continue;
-                    string t = s.Trim();
-                    AddSerial(t);
-                    AddSerial(t.TrimEnd('.'));
-                    AddSerial(Regex.Replace(t, @"\s+", ""));
-                }
-            if (volumeLabels != null)
-                foreach (string s in volumeLabels)
-                    if (s != null && s.Trim().Length >= 2) labels.Add(Word(s.Trim()));
-            AddName(SafeUser(), "<user>");
-            AddName(SafeMachine(), "<pc>");
+
+            List<string> lab = new List<string>();
+            if (volumeLabels != null) lab.AddRange(volumeLabels);
+            if (secrets != null) lab.AddRange(secrets.Labels);
+            lab.Sort(delegate(string a, string b) { return (b ?? "").Length.CompareTo((a ?? "").Length); });
+            foreach (string s in lab)
+                if (s != null && s.Trim().Length >= 2) labels.Add(Word(s.Trim()));
+
+            string user = SafeUser(), pc = SafeMachine(), dom = SafeDomain();
+            if (!string.IsNullOrEmpty(dom) && !string.IsNullOrEmpty(user))
+                accounts.Add(new KeyValuePair<Regex, string>(new Regex(Regex.Escape(dom) + @"\\" + Regex.Escape(user), Opt), "<user>"));
+            AddName(user, "<user>");
+            AddName(pc, "<pc>");
+            if (dom != null && !string.Equals(dom, pc, StringComparison.OrdinalIgnoreCase)) AddName(dom, "<domain>");
+            if (secrets != null) foreach (string h in secrets.Hosts) AddName(h, "<pc>");
         }
 
         static string SafeUser() { try { return Environment.UserName; } catch (Exception) { return null; } }
         static string SafeMachine() { try { return Environment.MachineName; } catch (Exception) { return null; } }
+        static string SafeDomain() { try { return Environment.UserDomainName; } catch (Exception) { return null; } }
 
         void AddSerial(string t)
         {
             if (t.Length < 3) return;
-            Regex r = new Regex(Regex.Escape(t), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            Regex r = new Regex(Regex.Escape(t), Opt);
             foreach (Regex x in serials) if (x.ToString() == r.ToString()) return;
             serials.Add(r);
         }
@@ -94,21 +221,79 @@ namespace DiskDuplicator
 
         static Regex Word(string s)
         {
-            return new Regex(@"(?<![\p{L}\p{N}])" + Regex.Escape(s) + @"(?![\p{L}\p{N}])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            return new Regex(@"(?<![\p{L}\p{N}])" + Regex.Escape(s) + @"(?![\p{L}\p{N}])", Opt);
         }
 
         public string Scrub(string s)
         {
             if (string.IsNullOrEmpty(s)) return s;
+            return Cut(ScrubLine(s, 0), MaxLine);
+        }
+
+        /// <summary>Layer 1: a line made from a known template has its personal arguments replaced; the rest goes to layer 2.</summary>
+        string ScrubLine(string s, int depth)
+        {
+            if (string.IsNullOrEmpty(s)) return s;
+            Match vl = VolumeLine.Match(s);
+            if (vl.Success) return ScrubFree(vl.Groups[1].Value) + "<label>";
+            if (depth < 3)
+                foreach (Template t in Templates())
+                {
+                    Match m = t.Rx.Match(s);
+                    if (!m.Success) continue;
+                    List<KeyValuePair<Group, char>> args = new List<KeyValuePair<Group, char>>();
+                    for (int i = 0; i < t.Roles.Length; i++)
+                    {
+                        Group g = m.Groups["a" + i];
+                        if (g.Success) args.Add(new KeyValuePair<Group, char>(g, t.Roles[i]));
+                    }
+                    args.Sort(delegate(KeyValuePair<Group, char> a, KeyValuePair<Group, char> b) { return a.Key.Index.CompareTo(b.Key.Index); });
+                    StringBuilder sb = new StringBuilder();
+                    int pos = 0;
+                    foreach (KeyValuePair<Group, char> a in args)
+                    {
+                        sb.Append(s, pos, a.Key.Index - pos);
+                        sb.Append(Role(a.Key.Value, a.Value, depth));
+                        pos = a.Key.Index + a.Key.Length;
+                    }
+                    sb.Append(s, pos, s.Length - pos);
+                    return sb.ToString();
+                }
+            return ScrubFree(s);
+        }
+
+        string Role(string v, char role, int depth)
+        {
+            if (v.Length == 0) return v;
+            switch (role)
+            {
+                case 'p': return Device.IsMatch(v.Trim()) ? v : "<path>";
+                case 'l': return LettersOrSize.IsMatch(v.Trim()) || v == "<label>" ? v : "<label>";
+                case 'h': return "<pc>";
+                case 'm': return FileName.IsMatch(v.Trim()) ? "<file>" : ScrubFree(v);
+                case 'r': return ScrubLine(v, depth + 1);
+                default: return ScrubFree(v);
+            }
+        }
+
+        /// <summary>Layer 2: exact replacement of known values, then pattern rules.</summary>
+        string ScrubFree(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return s;
             foreach (Regex r in serials) s = r.Replace(s, "<serial>");
             foreach (Regex r in pathsFull) s = r.Replace(s, "<path>");
             foreach (Regex r in pathsFile) s = r.Replace(s, "<file>");
-            s = ExtPath.Replace(s, "<path>");
-            s = UncPath.Replace(s, "<path>");
-            s = DrivePath.Replace(s, "<path>");
+            foreach (KeyValuePair<Regex, string> a in accounts) s = a.Key.Replace(s, a.Value);
+            s = Email.Replace(s, "<email>");
+            s = VolumeDevice.Replace(s, "<volume>");
+            for (int i = 0; i < Quoted.Length; i++) s = Quoted[i].Replace(s, QuotedRepl[i]);
+            s = FileUri.Replace(s, "<path>");
+            foreach (Regex r in PathRules) s = r.Replace(s, "<path>");
+            s = Guid_.Replace(s, "<guid>");
+            s = Ipv4.Replace(s, "<ip>");
             foreach (Regex r in labels) s = r.Replace(s, "<label>");
             foreach (KeyValuePair<Regex, string> n in names) s = n.Key.Replace(s, n.Value);
-            return Cut(s, MaxLine);
+            return s;
         }
 
         public static string Cut(string s, int max)
@@ -144,7 +329,15 @@ namespace DiskDuplicator
         public static ErrorReport FromJob(Exception err, JobSpec spec, DiskInfo src, DiskInfo dst, HealthReport healthSrc, HealthReport healthDst,
                                           IList<string> logLines, int phase, double progress)
         {
-            return Build("job", err, spec, src, dst, healthSrc, healthDst, logLines, phase, progress, null, null);
+            return Build("job", err, spec, src, dst, healthSrc, healthDst, logLines, phase, progress, null, null, null);
+        }
+
+        /// <summary>As above; knownDisks (all disks listed, may be null) and secrets (what the job met: an image's labels and host name; may be null)
+        /// are only used for scrubbing.</summary>
+        public static ErrorReport FromJob(Exception err, JobSpec spec, DiskInfo src, DiskInfo dst, HealthReport healthSrc, HealthReport healthDst,
+                                          IList<string> logLines, int phase, double progress, IList<DiskInfo> knownDisks, ReportSecrets secrets)
+        {
+            return Build("job", err, spec, src, dst, healthSrc, healthDst, logLines, phase, progress, knownDisks, null, secrets);
         }
 
         /// <summary>Report for an unhandled exception.</summary>
@@ -162,11 +355,20 @@ namespace DiskDuplicator
         /// <summary>As above; knownPaths (image files, folders the program is working with) are replaced exactly, even when the name contains spaces.</summary>
         public static ErrorReport FromCrash(Exception err, IList<DiskInfo> knownDisks, IList<string> knownPaths)
         {
-            return Build("crash", err, null, null, null, null, null, null, -1, -1, knownDisks, knownPaths);
+            return Build("crash", err, null, null, null, null, null, null, -1, -1, knownDisks, knownPaths, null);
         }
 
+        /// <summary>As above; secrets: what the running job met (may be null).</summary>
+        public static ErrorReport FromCrash(Exception err, IList<DiskInfo> knownDisks, IList<string> knownPaths, ReportSecrets secrets)
+        {
+            return Build("crash", err, null, null, null, null, null, null, -1, -1, knownDisks, knownPaths, secrets);
+        }
+
+        /// <summary>Used when the report could not be built: 64 hex digits, so the server never sees an empty fingerprint.</summary>
+        public const string FallbackFingerprint = "0000000000000000000000000000000000000000000000000000000000000000";
+
         static ErrorReport Build(string kind, Exception err, JobSpec spec, DiskInfo src, DiskInfo dst, HealthReport hs, HealthReport hd,
-                                 IList<string> logLines, int phase, double progress, IList<DiskInfo> knownDisks, IList<string> knownPaths)
+                                 IList<string> logLines, int phase, double progress, IList<DiskInfo> knownDisks, IList<string> knownPaths, ReportSecrets secrets)
         {
             ErrorReport r = new ErrorReport();
             r.Kind = kind;
@@ -187,7 +389,7 @@ namespace DiskDuplicator
                 List<string> paths = new List<string>();
                 if (spec != null) { paths.Add(spec.Source); paths.Add(spec.Target); }
                 if (knownPaths != null) paths.AddRange(knownPaths);
-                ReportScrubber sc = new ReportScrubber(labels, serials, paths);
+                ReportScrubber sc = new ReportScrubber(labels, serials, paths, secrets);
 
                 Dictionary<string, object> root = new Dictionary<string, object>();
                 root["schema"] = 1;
@@ -242,7 +444,8 @@ namespace DiskDuplicator
             catch (Exception)
             {
                 // last resort: a minimal report that cannot leak anything
-                r.Json = "{\"schema\":1,\"kind\":\"" + kind + "\",\"app\":\"" + Program.Version + "\",\"expected\":false,\"log\":[],\"fingerprint\":\"" + (r.Fingerprint ?? "") + "\"}";
+                if (string.IsNullOrEmpty(r.Fingerprint)) r.Fingerprint = FallbackFingerprint;
+                r.Json = "{\"schema\":1,\"kind\":\"" + kind + "\",\"app\":\"" + Program.Version + "\",\"expected\":false,\"log\":[],\"fingerprint\":\"" + r.Fingerprint + "\"}";
             }
             return r;
         }
@@ -601,28 +804,34 @@ namespace DiskDuplicator
             }
         }
 
-        /// <summary>Deletes the install id; the next report gets a new random one. Returns the new id.</summary>
-        public static string ResetInstallId()
+        /// <summary>Deletes the install id. Nothing new is made now: the next report that is sent or queued gets a new random id.</summary>
+        public static void ResetInstallId()
         {
             string over = DirOverride;
-            if (over != null) { try { File.Delete(Path.Combine(over, "install.id")); } catch (Exception) { } return InstallId(); }
-            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\DiskDuplicator"))
-                k.DeleteValue("ReportId", false);
-            return InstallId();
+            if (over != null) { try { File.Delete(Path.Combine(over, "install.id")); } catch (Exception) { } return; }
+            using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\DiskDuplicator", true))
+                if (k != null) k.DeleteValue("ReportId", false);
         }
 
-        /// <summary>HKCU\Software\DiskDuplicator, SendReports: "ask" (default), "always" or "never".</summary>
+        /// <summary>HKCU\Software\DiskDuplicator, SendReports: "ask" (default), "always" or "never".
+        /// With DD_REPORTS_DIR (tests) the value lives in the file send-reports in that folder, so the registry is never touched.</summary>
         public static string SendReports
         {
             get
             {
                 try
                 {
-                    using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\DiskDuplicator"))
+                    string v;
+                    string over = DirOverride;
+                    if (over != null)
                     {
-                        string v = k != null ? k.GetValue("SendReports") as string : null;
-                        if (v != null) { v = v.Trim().ToLowerInvariant(); if (v == "always" || v == "never") return v; }
+                        string f = Path.Combine(over, "send-reports");
+                        v = File.Exists(f) ? File.ReadAllText(f) : null;
                     }
+                    else
+                        using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\DiskDuplicator"))
+                            v = k != null ? k.GetValue("SendReports") as string : null;
+                    if (v != null) { v = v.Trim().ToLowerInvariant(); if (v == "always" || v == "never") return v; }
                 }
                 catch (Exception) { }
                 return "ask";
@@ -631,6 +840,8 @@ namespace DiskDuplicator
             {
                 string v = (value ?? "").Trim().ToLowerInvariant();
                 if (v != "always" && v != "never" && v != "ask") throw new ArgumentException("SendReports must be ask, always or never");
+                string over = DirOverride;
+                if (over != null) { Directory.CreateDirectory(over); File.WriteAllText(Path.Combine(over, "send-reports"), v); return; }
                 using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\DiskDuplicator"))
                     k.SetValue("SendReports", v);
             }
@@ -655,17 +866,33 @@ namespace DiskDuplicator
                 string u = Environment.GetEnvironmentVariable("DD_REPORT_URL");
                 bool over = !string.IsNullOrEmpty(u);
                 if (!over) u = ReportEndpoint;
-                if (u.IndexOf("CHANGE-ME", StringComparison.OrdinalIgnoreCase) >= 0) return null;
-                if (u.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return u;
-                if (over && (IsLocalHttp(u, "http://127.0.0.1") || IsLocalHttp(u, "http://localhost"))) return u;
-                return null;
+                return AllowedUrl(u, over) ? u : null;
             }
         }
 
-        static bool IsLocalHttp(string u, string prefix)
+        /// <summary>https to any host; plain http only for an override that points at this computer (loopback) without user info.</summary>
+        static bool AllowedUrl(string u, bool over)
         {
-            if (!u.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
-            return u.Length == prefix.Length || u[prefix.Length] == ':' || u[prefix.Length] == '/';
+            if (u.IndexOf("CHANGE-ME", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            Uri x;
+            if (!Uri.TryCreate(u, UriKind.Absolute, out x)) return false;
+            if (!string.IsNullOrEmpty(x.UserInfo)) return false;
+            if (x.Scheme == Uri.UriSchemeHttps) return true;
+            return over && x.Scheme == Uri.UriSchemeHttp && x.IsLoopback;
+        }
+
+        /// <summary>What happened to the last SendOrQueue: "sent", "queued" (waits in the outbox), "duplicate" (this error was already
+        /// reported by this process; kept locally only) or "refused" (SendReports is never).</summary>
+        public string Outcome;
+
+        // M3: each fingerprint leaves this process at most once (sent or queued), for crashes and failed jobs alike.
+        static readonly HashSet<string> claimed = new HashSet<string>();
+        static int posts;       // number of network attempts made by this process (self-test)
+
+        bool Claim()
+        {
+            string fp = string.IsNullOrEmpty(Fingerprint) ? FallbackFingerprint : Fingerprint;
+            lock (claimed) return claimed.Add(fp);
         }
 
         /// <summary>Posts the report. Returns the report id (R-XXXXX) from the answer, or null on any failure. Never throws.</summary>
@@ -673,71 +900,186 @@ namespace DiskDuplicator
 
         public string Send(int timeoutMs)
         {
+            string id;
+            Post(timeoutMs, out id);
+            return id;
+        }
+
+        /// <summary>Posts the report. Returns the HTTP status, 0 when there was no answer (offline, timeout), -1 when sending is not possible.
+        /// The whole exchange, name lookup included, is cut off after about twice the timeout. Never throws.</summary>
+        int Post(int timeoutMs, out string id)
+        {
+            id = null;
+            string url = ReportUrl;
+            if (url == null || Json == null) return -1;
+            EnsureInstall();
+            Interlocked.Increment(ref posts);
+            HttpWebRequest req = null;
+            int status = 0;
+            string got = null;
             try
             {
-                string url = ReportUrl;
-                if (url == null || Json == null) return null;
-                EnsureInstall();
                 ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;     // TLS 1.2
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "POST";
+                req.Proxy = WebRequest.DefaultWebProxy;
                 req.UserAgent = "DiskDuplicator/" + Program.Version;
                 req.ContentType = "application/json";
                 req.Headers["X-DD-App"] = AppKey;
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;
                 req.ServicePoint.Expect100Continue = false;
-                byte[] body = new UTF8Encoding(false).GetBytes(Json);
-                req.ContentLength = body.Length;
-                using (Stream rs = req.GetRequestStream()) rs.Write(body, 0, body.Length);
-                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
-                {
-                    if ((int)resp.StatusCode < 200 || (int)resp.StatusCode > 299) return null;
-                    Dictionary<string, object> d = new JavaScriptSerializer().DeserializeObject(sr.ReadToEnd()) as Dictionary<string, object>;
-                    string id = d != null && d.ContainsKey("id") ? d["id"] as string : null;
-                    return id != null && Regex.IsMatch(id, @"^R-[A-Za-z0-9]{3,16}$") ? id : null;
-                }
             }
-            catch (Exception) { return null; }
+            catch (Exception) { return 0; }
+            byte[] body = new UTF8Encoding(false).GetBytes(Json);
+            HttpWebRequest rq = req;
+            // The request runs on its own thread: HttpWebRequest.Timeout does not cover a slow name lookup.
+            Thread t = new Thread(delegate()
+            {
+                try
+                {
+                    rq.ContentLength = body.Length;
+                    using (Stream rs = rq.GetRequestStream()) rs.Write(body, 0, body.Length);
+                    using (HttpWebResponse resp = (HttpWebResponse)rq.GetResponse())
+                    using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        int code = (int)resp.StatusCode;
+                        if (code >= 200 && code <= 299)
+                        {
+                            Dictionary<string, object> d = new JavaScriptSerializer().DeserializeObject(sr.ReadToEnd()) as Dictionary<string, object>;
+                            string x = d != null && d.ContainsKey("id") ? d["id"] as string : null;
+                            if (x != null && Regex.IsMatch(x, @"^R-[A-Za-z0-9]{3,16}$")) got = x;
+                        }
+                        status = code;
+                    }
+                }
+                catch (WebException we)
+                {
+                    HttpWebResponse r = we.Response as HttpWebResponse;
+                    status = r != null ? (int)r.StatusCode : 0;
+                    if (r != null) try { r.Close(); } catch (Exception) { }
+                }
+                catch (Exception) { status = 0; }
+            });
+            t.IsBackground = true;
+            t.Start();
+            if (!t.Join(timeoutMs * 2 + 1000))
+            {
+                try { rq.Abort(); } catch (Exception) { }
+                return 0;
+            }
+            id = got;
+            return status;
         }
 
         /// <summary>For a report the user agreed to send: puts it into the outbox, tries to send it and removes it from the outbox when that worked.
-        /// Returns the id, or null when it stays queued. Blocking.</summary>
+        /// Returns the id, or null when it was not sent (see Outcome). Blocking. Sends nothing when SendReports is never,
+        /// and nothing for an error this process has already reported.</summary>
         public string SendOrQueue(int timeoutMs)
         {
+            if (SendReports == "never") { Outcome = "refused"; return null; }
+            if (!Claim()) { Outcome = "duplicate"; return null; }
+            Outcome = "queued";
             string path = Enqueue();
-            string id = Send(timeoutMs);
-            if (id != null) DeleteOutbox(path);
+            string sending = path != null ? TakeOutbox(path) : null;
+            if (path != null && sending == null) return null;      // another sender took it
+            string id;
+            Post(timeoutMs, out id);
+            if (id != null) { Outcome = "sent"; DeleteOutbox(sending); }
+            else if (sending != null) ReturnOutbox(sending);
             return id;
         }
 
-        /// <summary>At program start: sends the outbox once, on a background thread.</summary>
+        /// <summary>The crash path: no network now (the process may be dying). The report is queued and goes at the next start.
+        /// Returns false when nothing was queued (never, or this error was already reported by this process).</summary>
+        public bool QueueOnly()
+        {
+            if (SendReports == "never") { Outcome = "refused"; return false; }
+            if (!Claim()) { Outcome = "duplicate"; return false; }
+            Outcome = "queued";
+            return Enqueue() != null;
+        }
+
+        /// <summary>At program start: sends the outbox once, on a background thread. With SendReports = never the outbox is deleted instead.</summary>
         public static void SendOutboxInBackground()
         {
             try
             {
-                System.Threading.Thread t = new System.Threading.Thread(delegate() { SendOutbox(); });
+                if (SendReports == "never") { ClearOutbox(); return; }
+                Thread t = new Thread(delegate() { SendOutbox(); });
                 t.IsBackground = true;
                 t.Start();
             }
             catch (Exception) { }
         }
 
-        /// <summary>Sends the queued reports once (blocking; call from a background thread). A sent report leaves the outbox. Returns how many were sent.</summary>
+        /// <summary>Deletes every report waiting to be sent (consent withdrawn).</summary>
+        public static void ClearOutbox()
+        {
+            try
+            {
+                if (!Directory.Exists(OutboxDir)) return;
+                foreach (string f in Directory.GetFiles(OutboxDir, "*.json")) try { File.Delete(f); } catch (Exception) { }
+                foreach (string f in Directory.GetFiles(OutboxDir, "*" + SendingExt)) try { File.Delete(f); } catch (Exception) { }
+            }
+            catch (Exception) { }
+        }
+
+        const string SendingExt = ".sending";
+
+        /// <summary>Claims a queued report for sending by renaming it (atomic): a second sender no longer sees it. Returns the new path, or null.</summary>
+        static string TakeOutbox(string path)
+        {
+            try { string s = path + SendingExt; File.Move(path, s); return s; }
+            catch (Exception) { return null; }
+        }
+
+        /// <summary>Sending failed: the report goes back to the queue.</summary>
+        static void ReturnOutbox(string sending)
+        {
+            try
+            {
+                if (sending.EndsWith(SendingExt, StringComparison.OrdinalIgnoreCase))
+                    File.Move(sending, sending.Substring(0, sending.Length - SendingExt.Length));
+            }
+            catch (Exception) { }
+        }
+
+        /// <summary>A report left half-sent by a program that stopped: back to the queue after 10 minutes.</summary>
+        static void RecoverStale()
+        {
+            try
+            {
+                if (!Directory.Exists(OutboxDir)) return;
+                foreach (string f in Directory.GetFiles(OutboxDir, "*" + SendingExt))
+                    if (File.GetLastWriteTimeUtc(f) < DateTime.UtcNow.AddMinutes(-10)) ReturnOutbox(f);
+            }
+            catch (Exception) { }
+        }
+
+        /// <summary>Sends the queued reports once (blocking; call from a background thread). A sent report leaves the outbox; one the server
+        /// refuses for good (4xx other than 429) is deleted; on any other failure the rest waits for the next start. Returns how many were sent.</summary>
         public static int SendOutbox()
         {
             int sent = 0;
             try
             {
+                if (SendReports == "never") { ClearOutbox(); return 0; }
                 if (ReportUrl == null) return 0;
+                RecoverStale();
                 foreach (string path in ListOutbox())
                 {
+                    string sending = TakeOutbox(path);
+                    if (sending == null) continue;      // another sender has it
                     ErrorReport r = new ErrorReport();
-                    try { r.Json = File.ReadAllText(path, Encoding.UTF8); r.Kind = "queued"; } catch (Exception) { continue; }
-                    if (r.Send() == null) break;        // offline or refused: the rest waits for the next start
-                    DeleteOutbox(path);
-                    sent++;
+                    try { r.Json = File.ReadAllText(sending, Encoding.UTF8); r.Kind = "queued"; }
+                    catch (Exception) { ReturnOutbox(sending); continue; }
+                    string id;
+                    int status = r.Post(10000, out id);
+                    if (id != null) { DeleteOutbox(sending); sent++; continue; }
+                    if (status >= 400 && status <= 499 && status != 429) { DeleteOutbox(sending); continue; }     // refused for good: retrying cannot help
+                    ReturnOutbox(sending);
+                    break;      // offline, server error or rate limit
                 }
             }
             catch (Exception) { }
@@ -968,12 +1310,226 @@ namespace DiskDuplicator
             if (ListOutbox().Count != KeepOutbox) return "outbox is not capped at " + KeepOutbox;
             foreach (string f in ListOutbox()) DeleteOutbox(f);
 
+            // the install id: stable; a reset deletes it and makes nothing new until the next report is sent or queued
             string id = InstallId();
             if (id.Length < 16 || InstallId() != id) return "install id is not stable";
-            if (ResetInstallId() == id) return "install id was not reset";
+            ResetInstallId();
+            if (PeekInstallId() != null) return "install id is still there after a reset";
+            if (InstallId() == id) return "install id was not reset";
+            ResetInstallId();
+
+            string f1 = ScrubberCases();
+            if (f1 != null) return f1;
+            log("case I2 paths, accounts, addresses, log lines: ok");
+            string f2 = ImageSecretsCase();
+            if (f2 != null) return f2;
+            log("case C1 image host and labels, I1 disks met by the job: ok");
+            string f3 = SendingCases();
+            if (f3 != null) return f3;
+            log("case M1 M3 M6 M12 sending: ok");
 
             log("fingerprint " + r1.Fingerprint);
             log("expected(key) " + r3.ErrorKey);
+            return null;
+        }
+
+        /// <summary>I2: the leak strings of the T10 audit, and real log lines that must stay as they are.</summary>
+        static string ScrubberCases()
+        {
+            ReportScrubber sc = new ReportScrubber(new string[] { "Family Photos", "X" }, new string[] { "WD-WX12345678" }, null);
+            string user = Environment.UserName, dom = Environment.UserDomainName;
+            // input, then strings that must not survive
+            string[][] cases = {
+                new string[] { @"Could not find file 'C:\Users\bob\My Documents\secret plan.docx'.", "secret", "plan.docx", "My Documents", "bob" },
+                new string[] { @"Cannot open D:\My Backups\Old Laptop: access denied", "Laptop", "Backups" },
+                new string[] { @"Cannot open C:/Users/bob/Secret Project/data.img", "Secret Project", "bob", "data.img" },
+                new string[] { @"Loading file:///C:/Users/bob/Docs/tax%202024.pdf failed", "bob", "tax", "Docs" },
+                new string[] { @"Path \Users\bob\Documents\diary.txt not found", "diary", "bob" },
+                new string[] { @"Image: backups\Ivan Petrov\laptop.ddup", "Ivan", "Petrov", "laptop.ddup" },
+                new string[] { @"Image: ..\..\Clients\ACME Corp\disk.ddup", "ACME", "Clients" },
+                new string[] { @"copy backups\Ivan Petrov\laptop.ddup failed", "Ivan", "Petrov", "laptop" },
+                new string[] { @"Write failed \\nas-home\Family Share\Vacation 2024\beach.raw", "nas-home", "Family Share", "Vacation", "beach" },
+                new string[] { @"\\?\UNC\nas-home\share\Ivan Docs\x.bin", "nas-home", "Ivan" },
+                new string[] { @"Snapshot of \\.\Volume{3f2504e0-4f89-11d3-9a0c-0305e82c3301}\ failed", "3f2504e0" },
+                new string[] { @"Snapshot of \\?\Volume{3f2504e0-4f89-11d3-9a0c-0305e82c3301}\ failed", "3f2504e0" },
+                new string[] { "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043E\u0442\u043A\u0440\u044B\u0442\u044C D:\\\u041C\u043E\u0438 \u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u044B\\\u041F\u0430\u0441\u043F\u043E\u0440\u0442 \u0418\u0432\u0430\u043D\u0430.pdf: \u043D\u0435\u0442 \u0434\u043E\u0441\u0442\u0443\u043F\u0430",
+                                 "\u041F\u0430\u0441\u043F\u043E\u0440\u0442", "\u0418\u0432\u0430\u043D\u0430", "\u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u044B" },
+                new string[] { "Cannot open \"E:\\Clients\\Smith & Sons\\contract final.docx\"", "Smith", "contract", "final" },
+                new string[] { "\u0424\u0430\u0439\u043B \u00AB" + @"C:\Users\bob\scan of passport.pdf" + "\u00BB \u0443\u0436\u0435 \u0441\u0443\u0449\u0435\u0441\u0442\u0432\u0443\u0435\u0442.", "passport", "bob" },
+                new string[] { @"C:\Users\bob\file.txt:Zone.Identifier", "bob", "file.txt", "Zone" },
+                new string[] { "Volume Family Photos 100 GB", "Family Photos" },
+                new string[] { "  D:  NTFS  1.8 TB  Ivan's Photos", "Ivan's Photos" },
+                new string[] { "    --  NTFS  450 MB  Secret Projects", "Secret Projects" },
+                new string[] { "Created 2026-01-02 10:11:12 on IVAN-LAPTOP", "IVAN-LAPTOP" },
+                new string[] { "serial WD-WX12345678 ok", "WX12345678" },
+                new string[] { "serial WDWX12345678 ok", "WX12345678" },
+                new string[] { "bob@corp.example.com denied", "corp.example.com", "bob" },
+                new string[] { @"Access denied for CORP\bob", "CORP", "bob" },
+                new string[] { "contact ivan.petrov@mail.ru", "ivan.petrov" },
+                new string[] { "connect to 192.168.1.17 failed", "192.168.1.17" },
+                new string[] { @"%USERPROFILE%\Secret Stuff\x", "Secret Stuff" },
+                new string[] { @"C:\Users\IVANPE~1\APPDATA\x.img", "IVANPE" },
+                new string[] { "Error: Cannot open D:\\Old Laptop\\tax return.docx: access denied", "Laptop", "tax return" },
+                new string[] { "logged on as " + dom + "\\" + user + " (" + user + "@" + dom + ".local)", dom + "\\" + user, user + "@" },
+            };
+            foreach (string[] c in cases)
+            {
+                string o = sc.Scrub(c[0]);
+                for (int i = 1; i < c.Length; i++)
+                    if (o.IndexOf(c[i], StringComparison.OrdinalIgnoreCase) >= 0) return "scrubber leaks '" + c[i] + "' in: " + o;
+            }
+            string keep = sc.Scrub(@"device \\.\PhysicalDrive3 offset 5");
+            if (keep.IndexOf(@"\\.\PhysicalDrive3", StringComparison.Ordinal) < 0) return "scrubber removed \\\\.\\PhysicalDrive3: " + keep;
+            string half = sc.Scrub(@"Write failed at D:\other\place.img offset 99999");
+            if (!half.EndsWith("<path> offset 99999", StringComparison.Ordinal)) return "the text after an image path was lost: " + half;
+
+            // real log lines of the program, in both languages, must come out unchanged
+            bool ru = L.Ru;
+            try
+            {
+                foreach (bool lang in new bool[] { false, true })
+                {
+                    L.Ru = lang;
+                    string[] same = {
+                        L.F("log.used", "C:", Fmt.Size(1L << 30), Fmt.Size(2L << 30)),
+                        L.F("log.used", Fmt.Size(500L << 20), Fmt.Size(100L << 20), Fmt.Size(500L << 20)),
+                        L.F("log.vss", "C: D:"),
+                        L.F("log.source", L.T("disk") + " 0  \u00B7  Samsung SSD 870", Fmt.Size(931L << 30)),
+                        L.F("log.target", L.T("disk") + " 2  \u00B7  WD Elements", Fmt.Size(1863L << 30)),
+                        L.F("log.reading", "<path>"),
+                        L.F("info.disk", "Samsung SSD 870 EVO 1.0", Fmt.Size(500L << 30), "GPT"),
+                        L.T("info.enc") + ", " + L.T("info.comp"),
+                        L.T("log.enc"), L.T("log.noenc"),
+                        L.F("log.summary", Fmt.Size(931L << 30), Fmt.Size(120L << 30), Fmt.Size(700L << 30)),
+                        L.F("log.clonesummary", Fmt.Size(931L << 30), Fmt.Size(700L << 30)),
+                        L.F("log.bad", Fmt.Size(4096)), L.F("log.dismount", 2), L.F("log.grow.ok", Fmt.Size(1800L << 30)),
+                        L.F("log.writeverified", Fmt.Size(931L << 30)), L.F("err.verifywrite", 5242880),
+                        L.F("log.error", L.F("err.verifywrite", 5242880)), L.F("err.small", Fmt.Size(1L << 40), Fmt.Size(2L << 40)),
+                        L.F("err.open", @"\\.\PhysicalDrive3", "5"),
+                        L.T("log.restored"), L.T("log.verified"), L.T("log.cancelled"), L.T("err.password"), L.T("log.shutdown"),
+                        "  C:  NTFS  450 GB", "OK  00:12" };
+                    foreach (string s in same)
+                    {
+                        string o = sc.Scrub(s);
+                        if (o != s) return "a log line was changed: '" + s + "' -> '" + o + "'";
+                    }
+                    // and these are cleaned by their template, whatever the text is
+                    string[][] tpl = {
+                        new string[] { L.F("log.writing", @"backups\Ivan Petrov\laptop.ddup"), L.F("log.writing", "<path>") },
+                        new string[] { L.F("log.vss", "Secret Projects"), L.F("log.vss", "<label>") },
+                        new string[] { L.F("log.used", "Secret Projects", "1 GB", "2 GB"), L.F("log.used", "<label>", "1 GB", "2 GB") },
+                        new string[] { L.F("info.created", "2026-03-04 21:15:09", "IVAN-LAPTOP"), L.F("info.created", "2026-03-04 21:15:09", "<pc>") },
+                        new string[] { L.F("info.disk", "laptop secret.img", "1 GB", ""), L.F("info.disk", "<file>", "1 GB", "") },
+                        new string[] { L.F("log.error", L.F("err.open", "My Backups", "denied")), L.F("log.error", L.F("err.open", "<path>", "denied")) } };
+                    foreach (string[] p in tpl)
+                    {
+                        string o = sc.Scrub(p[0]);
+                        if (o != p[1]) return "template line '" + p[0] + "' gave '" + o + "', expected '" + p[1] + "'";
+                    }
+                }
+            }
+            finally { L.Ru = ru; }
+            return null;
+        }
+
+        /// <summary>C1 and I1: a verify of an image made on another computer fails after the image was opened; its host name, volume labels
+        /// and source file name were logged. The report must hold none of them, with the job's secrets (as Ui and Cli pass them) and even without.</summary>
+        static string ImageSecretsCase()
+        {
+            string img = Path.Combine(ReportsDir, "selftest-image.ddup");
+            string meta = "created=2026-03-04 21:15:09\nhost=IVAN-LAPTOP\nmodel=laptop secret.img\nsize=1048576\n" +
+                          "volume=C:|NTFS|Ivan Personal|0|1000|raw\nvolume=|NTFS|Tax Docs 2025|1000|2000|raw\nvolume=|NTFS|Q7|2000|3000|raw\n";
+            try
+            {
+                Directory.CreateDirectory(ReportsDir);
+                using (FileStream fs = new FileStream(img, FileMode.Create, FileAccess.Write))
+                using (ImageWriter w = new ImageWriter(fs, 1 << 20, 512, Engine.ChunkSize, false, null, meta)) { }      // no records, no end: truncated
+                JobSpec spec = new JobSpec(); spec.Mode = JobMode.Verify; spec.Source = img;
+                JobContext ctx = new JobContext();
+                List<string> lines = new List<string>();
+                ctx.Log = delegate(string l) { lines.Add(l); };
+                ctx.Cancel = CancellationToken.None;
+                // I1: a disk the CLI met, with a label that also shows up in a free-text log line
+                DiskInfo cli = new DiskInfo(); cli.Number = 7; cli.Serial = "CLI-SERIAL-77";
+                VolumeInfo cv = new VolumeInfo(); cv.Label = "Clients Archive"; cv.Letters = ""; cli.Volumes.Add(cv);
+                ctx.Secrets.AddDisk(cli);
+                Exception err = Catch(delegate { Jobs.Run(spec, ctx); });
+                if (err == null) return "the damaged self-test image did not fail";
+                lines.Add("Volume Clients Archive busy, serial CLI-SERIAL-77 / CLISERIAL77");
+                lines.Add(L.F("log.error", err.Message));
+                bool sawHost = false;
+                foreach (string l in lines) if (l.Contains("IVAN-LAPTOP")) sawHost = true;
+                if (!sawHost) return "the self-test image did not log its host name";
+                ErrorReport a = FromJob(err, spec, null, null, null, null, lines, ctx.Phase, 0.5, null, ctx.Secrets);
+                ErrorReport b = FromJob(err, spec, null, null, null, null, lines, ctx.Phase, 0.5);
+                foreach (ErrorReport r in new ErrorReport[] { a, b })
+                    foreach (string s in new string[] { "IVAN-LAPTOP", "Ivan Personal", "Tax Docs", "laptop secret", "selftest-image" })
+                        if (r.Json.IndexOf(s, StringComparison.OrdinalIgnoreCase) >= 0) return "image report " + (r == a ? "(with secrets)" : "(without secrets)") + " contains '" + s + "'";
+                foreach (string s in new string[] { "Clients Archive", "CLI-SERIAL-77", "CLISERIAL77", "Q7" })
+                    if (a.Json.IndexOf(s, StringComparison.OrdinalIgnoreCase) >= 0) return "image report contains '" + s + "'";
+                return null;
+            }
+            finally { try { File.Delete(img); } catch (Exception) { } }
+        }
+
+        /// <summary>M1, M3, M5, M6, M12: address checks, one report per error per process, the claim on an outbox file, and "never".</summary>
+        static string SendingCases()
+        {
+            string[] bad = { "http://localhost:1@evil.example/", "http://127.0.0.1:80@evil.example/x", "http://localhost.evil.example/", "http://example.com/x",
+                             "https://user:pw@example.com/x", "ftp://127.0.0.1/x", "not a url" };
+            foreach (string u in bad) if (AllowedUrl(u, true)) return "address accepted: " + u;
+            string[] good = { "https://example.com/v1/report", "http://127.0.0.1:5000/v1/report", "HTTP://LOCALHOST/x", "http://[::1]:8080/x" };
+            foreach (string u in good) if (!AllowedUrl(u, true)) return "address refused: " + u;
+            if (AllowedUrl("http://127.0.0.1/x", false)) return "plain http accepted without the override";
+            if (!Regex.IsMatch(FallbackFingerprint, "^[0-9a-f]{64}$")) return "fallback fingerprint is not 64 hex digits";
+
+            string oldUrl = Environment.GetEnvironmentVariable("DD_REPORT_URL");
+            string old = SendReports;
+            try
+            {
+                Environment.SetEnvironmentVariable("DD_REPORT_URL", "http://127.0.0.1:9/v1/report");      // nothing listens; any attempt is counted
+                ClearOutbox();
+                // M12: never sends nothing, queues nothing, and clears what was queued
+                SendReports = "never";
+                if (SendReports != "never") return "SendReports=never was not stored";
+                Exception e = Catch(delegate { ThrowIo("never test " + Guid.NewGuid().ToString("N")); });
+                ErrorReport r = FromCrash(e);
+                int before = posts;
+                if (r.SendOrQueue(500) != null || r.Outcome != "refused") return "SendReports=never: SendOrQueue did not refuse";
+                if (r.QueueOnly()) return "SendReports=never: QueueOnly queued";
+                SendReports = "ask";
+                ErrorReport q = FromCrash(Catch(delegate { ThrowImage("queued " + Guid.NewGuid().ToString("N")); }));
+                if (q.Enqueue() == null) return "Enqueue failed";
+                SendReports = "never";
+                SendOutbox();
+                if (ListOutbox().Count != 0) return "SendReports=never: the outbox was not deleted";
+                if (posts != before) return "SendReports=never: a network request was made";
+
+                // M3: the second report of the same error is kept locally only
+                SendReports = "ask";
+                Action thrower = delegate { ThrowIo("dup"); };
+                ErrorReport d1 = FromCrash(Catch(thrower)), d2 = FromCrash(Catch(thrower));
+                if (d1.Fingerprint != d2.Fingerprint) return "same error, different fingerprints";
+                if (!d1.QueueOnly()) return "first report was not queued";
+                if (d2.QueueOnly() || d2.Outcome != "duplicate") return "a second report of the same error was queued";
+                if (d2.SendOrQueue(500) != null || d2.Outcome != "duplicate") return "a second report of the same error was sent";
+                if (posts != before) return "the crash path made a network request";
+
+                // M6: a queued file can be taken once
+                List<string> ob = ListOutbox();
+                if (ob.Count != 1) return "expected 1 queued report, found " + ob.Count;
+                string s1 = TakeOutbox(ob[0]), s2 = TakeOutbox(ob[0]);
+                if (s1 == null || s2 != null) return "an outbox file was taken twice";
+                if (ListOutbox().Count != 0) return "a file being sent is still listed";
+                ReturnOutbox(s1);
+                if (ListOutbox().Count != 1) return "a failed send did not return the file";
+                ClearOutbox();
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("DD_REPORT_URL", oldUrl);
+                try { SendReports = old; } catch (Exception) { }
+            }
             return null;
         }
 

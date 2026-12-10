@@ -186,6 +186,18 @@ namespace DiskDuplicator
                                "Именно этот текст и ничего больше. В нём нет путей к файлам, имён томов, серийных номеров дисков, имён пользователя и компьютера.");
             A("rep.install", "(a random number, made when you press Send)", "(случайный номер, появится при нажатии «Отправить»)");
             A("rep.close", "Close", "Закрыть");
+            A("rep.dup", "This error has already been reported in this session; the report was only saved on this computer.",
+                         "Об этой ошибке уже сообщено в этом сеансе; отчёт только сохранён на компьютере.");
+            A("opt.reports", "Error reports:", "Отчёты об ошибках:");
+            A("opt.reports.ask", "ask", "спрашивать");
+            A("opt.reports.always", "send always", "отправлять всегда");
+            A("opt.reports.never", "don't send", "не отправлять");
+            A("hint.reports", "What to do when an operation fails or the program crashes. A report has no file paths, volume names, serial numbers, or user and computer names. \"Don't send\" also deletes reports waiting to be sent.",
+                              "Что делать, когда операция завершилась ошибкой или программа упала. В отчёте нет путей к файлам, имён томов, серийных номеров, имён пользователя и компьютера. «Не отправлять» также удаляет отчёты, ждущие отправки.");
+            A("opt.resetid", "Reset install number", "Сбросить номер установки");
+            A("hint.resetid", "Reports carry a random install number, so reports from one computer can be grouped. Resetting it deletes the number; the next report sent gets a new one.",
+                              "В отчётах есть случайный номер установки, чтобы отчёты с одного компьютера можно было сгруппировать. Сброс удаляет номер; следующий отправленный отчёт получит новый.");
+            A("opt.resetid.done", "Install number reset", "Номер установки сброшен");
 
             A("confirm.title","Erase disk {0}?", "Стереть диск {0}?");
             A("confirm.body", "{0}\n{1}\n\nEverything on this disk, including all partitions, will be destroyed and replaced. This cannot be undone.",
@@ -267,6 +279,13 @@ namespace DiskDuplicator
         {
             string[] v;
             return d.TryGetValue(key, out v) ? v[Ru ? 1 : 0] : key;
+        }
+
+        /// <summary>Every language's text for the key (for the report scrubber, which must recognise log lines in either language).</summary>
+        public static string[] All(string key)
+        {
+            string[] v;
+            return d.TryGetValue(key, out v) ? (string[])v.Clone() : new string[0];
         }
 
         public static string F(string key, params object[] args)
