@@ -83,11 +83,11 @@ function Inspect($name, $want, $src, $grown, $mb = 3072, $minData = 2800MB, $big
         $tail = $parts | Where-Object { $_.GptType -eq $Recovery }
         Check "$name recovery partition follows the data partition" ($null -ne $tail -and $tail.Offset -ge $data.Offset + $data.Size -and $tail.Size -eq $src.TailSize)
         if ($grown) { Check "$name recovery partition moved to the end" ($null -ne $tail -and $tail.Offset -gt $minData) }
+        else { Check "$name recovery partition not moved" ($tail.Offset -eq $src.TailOffset) }
         if ($null -ne $tailShift) {
             Check "$name recovery partition moved by $tailShift bytes" ($null -ne $tail -and $tail.Offset -eq $src.TailOffset + $tailShift)
             Check "$name recovery partition directly after the data partition" ($null -ne $tail -and $tail.Offset -eq $data.Offset + $data.Size)
         }
-        else { Check "$name recovery partition not moved" ($tail.Offset -eq $src.TailOffset) }
         # A recovery partition gets no drive letter, so it is turned into a plain one to read its file. The VHD is thrown away afterwards.
         $h = ''
         try {
