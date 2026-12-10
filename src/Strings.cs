@@ -184,6 +184,7 @@ namespace DiskDuplicator
             A("rep.card.title", "What will be sent", "Что отправится");
             A("rep.card.body", "Exactly this text and nothing else. It has no file paths, volume names, disk serial numbers, or user and computer names.",
                                "Именно этот текст и ничего больше. В нём нет путей к файлам, имён томов, серийных номеров дисков, имён пользователя и компьютера.");
+            A("rep.install", "(a random number, made when you press Send)", "(случайный номер, появится при нажатии «Отправить»)");
             A("rep.close", "Close", "Закрыть");
 
             A("confirm.title","Erase disk {0}?", "Стереть диск {0}?");

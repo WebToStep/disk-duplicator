@@ -1385,6 +1385,7 @@ namespace DiskDuplicator
         void DemoReportScreen(string kind)
         {
             ErrorReport.Demo = true;
+            if (kind == "reportwhatnoid") { ErrorReport.DemoNoInstall = true; kind = "reportwhat"; }
             setupPanel.Visibility = Visibility.Collapsed;
             runPanel.Visibility = Visibility.Visible;
             txtRunTitle.Text = L.T("run.clone");

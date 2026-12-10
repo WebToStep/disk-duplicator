@@ -206,7 +206,7 @@ namespace DiskDuplicator
                     // screenshots: nothing of this machine
                     Dictionary<string, object> ds = new Dictionary<string, object>();
                     ds["edition"] = "Windows 11 Pro"; ds["arch"] = "x64"; ds["cpu"] = "AMD Ryzen 7 7700"; ds["cores"] = 16; ds["ramGB"] = 32; ds["uptimeH"] = 5;
-                    root["system"] = ds; root["os"] = "10.0.26100"; root["net"] = "4.8.1"; root["install"] = "0123456789abcdef0123456789abcdef";
+                    root["system"] = ds; root["os"] = "10.0.26100"; root["net"] = "4.8.1"; root["install"] = DemoNoInstall ? null : "0123456789abcdef0123456789abcdef";
                 }
                 root["source"] = Guard<Dictionary<string, object>>(delegate { return Endpoint(src, hs, spec != null ? spec.Source : null, sc); });
                 root["target"] = Guard<Dictionary<string, object>>(delegate { return Endpoint(dst, hd, spec != null ? spec.Target : null, sc); });
@@ -577,7 +577,7 @@ namespace DiskDuplicator
         {
             string j = Json ?? "";
             int i = j.IndexOf(NoInstall, StringComparison.Ordinal);
-            if (i >= 0) j = j.Substring(0, i) + "\"install\":\"(a random number, made when you press Send)\"" + j.Substring(i + NoInstall.Length);
+            if (i >= 0) j = j.Substring(0, i) + "\"install\":\"" + L.T("rep.install") + "\"" + j.Substring(i + NoInstall.Length);
             return j;
         }
 
@@ -639,7 +639,7 @@ namespace DiskDuplicator
         // ---------------------------------------------------------------- sending
 
         /// <summary>Demo (screenshots): the system and install fields are fixed values, not read from this machine.</summary>
-        public static bool Demo;
+        public static bool Demo, DemoNoInstall;     // DemoNoInstall: the state before the first send, no install id yet
 
         // TODO(owner): CHANGE-ME is a placeholder. The real address is known only after the Worker is deployed (docs/ERROR-REPORTS.md, question 2).
         // While it contains CHANGE-ME nothing is sent: reports count as offline and go to the outbox.
