@@ -198,7 +198,7 @@ namespace DiskDuplicator
                 root["system"] = sys;
                 root["net"] = Guard<string>(NetVersion);
                 root["lang"] = L.Ru ? "ru" : "en";
-                root["install"] = Guard<string>(InstallId);
+                root["install"] = Guard<string>(PeekInstallId);       // created only when the report is sent or queued (EnsureInstall)
                 root["mode"] = spec != null ? spec.Mode.ToString().ToLowerInvariant() : null;
                 root["options"] = spec == null ? null : Options(spec);
                 if (Demo)
@@ -543,6 +543,44 @@ namespace DiskDuplicator
         /// <summary>For tests: DD_REPORTS_DIR moves the reports folder (and keeps the install id out of the registry).</summary>
         static string DirOverride { get { string d = Environment.GetEnvironmentVariable("DD_REPORTS_DIR"); return string.IsNullOrEmpty(d) ? null : d; } }
 
+        /// <summary>The install id if one already exists; creates nothing (building a report must leave no trace before the user agrees).</summary>
+        public static string PeekInstallId()
+        {
+            string over = DirOverride;
+            if (over != null)
+            {
+                string f = Path.Combine(over, "install.id");
+                return File.Exists(f) ? File.ReadAllText(f).Trim() : null;
+            }
+            using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\DiskDuplicator"))
+            {
+                string id = k != null ? k.GetValue("ReportId") as string : null;
+                return string.IsNullOrEmpty(id) ? null : id;
+            }
+        }
+
+        const string NoInstall = "\"install\":null";
+
+        /// <summary>Called when the user has agreed (Send, Enqueue): a report built without an id gets the real one now, created if needed.</summary>
+        void EnsureInstall()
+        {
+            try
+            {
+                int i = Json != null ? Json.IndexOf(NoInstall, StringComparison.Ordinal) : -1;
+                if (i >= 0) Json = Json.Substring(0, i) + "\"install\":\"" + InstallId() + "\"" + Json.Substring(i + NoInstall.Length);
+            }
+            catch (Exception) { }
+        }
+
+        /// <summary>The text for the "what will be sent" card: without an id yet, the line says one will be made when sending.</summary>
+        public string PreviewJson()
+        {
+            string j = Json ?? "";
+            int i = j.IndexOf(NoInstall, StringComparison.Ordinal);
+            if (i >= 0) j = j.Substring(0, i) + "\"install\":\"(a random number, made when you press Send)\"" + j.Substring(i + NoInstall.Length);
+            return j;
+        }
+
         public static string InstallId()
         {
             string over = DirOverride;
@@ -639,6 +677,7 @@ namespace DiskDuplicator
             {
                 string url = ReportUrl;
                 if (url == null || Json == null) return null;
+                EnsureInstall();
                 ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;     // TLS 1.2
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "POST";
@@ -762,7 +801,7 @@ namespace DiskDuplicator
         /// <summary>Puts the report into reports\outbox for sending later. Keeps at most 20 files younger than 14 days. Returns the path, or null.</summary>
         public string Enqueue()
         {
-            try { return Store(OutboxDir, KeepOutbox, OutboxDays); }
+            try { EnsureInstall(); return Store(OutboxDir, KeepOutbox, OutboxDays); }
             catch (Exception) { return null; }
         }
 

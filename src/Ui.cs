@@ -1333,7 +1333,7 @@ namespace DiskDuplicator
         {
             ErrorReport r = pendingReport;
             if (r == null) return;
-            txtReportJson.Text = ErrorReport.Pretty(r.Json);
+            txtReportJson.Text = ErrorReport.Pretty(r.PreviewJson());
             txtReportJson.ScrollToHome();
             reportOverlay.Visibility = Visibility.Visible;
         }
@@ -1394,7 +1394,11 @@ namespace DiskDuplicator
             lastHealth = DemoHealth();
             Exception err = null;
             try { DemoFail(); } catch (Exception e) { err = e; }
+            navClone.IsChecked = true;          // the sidebar shows the mode of the demo job
+            setupPanel.Visibility = Visibility.Collapsed;
+            runPanel.Visibility = Visibility.Visible;
             PrepareVisual(demo);
+            ShowDetails(false);
             txtRunStatus.Text = L.T("run.failed") + ": " + err.Message;
             txtRunStatus.Foreground = Res("Danger");
             progress.Foreground = Res("Danger");

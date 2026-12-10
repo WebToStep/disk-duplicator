@@ -193,6 +193,18 @@ try {
     $e4 = Run @('backup',"`"$Dir\missing.img`"","`"$Dir\e4.ddup`"",'--send-report','--lang','en','--log',"`"$Dir\s4.log`"")
     Check 'placeholder address: queued' (($e4 -eq 1) -and (LogHas "$Dir\s4.log" 'will be sent at the next start') -and ((CountJson "$rep2\outbox") -eq 2))
 } finally { Remove-Item Env:\DD_REPORTS_DIR -ErrorAction SilentlyContinue; Remove-Item Env:\DD_REPORT_URL -ErrorAction SilentlyContinue }
+# the install id is made only when a report is sent or queued with consent
+$rep3 = "$Dir\rep3"
+try {
+    $env:DD_REPORTS_DIR = $rep3
+    [void](Run @('backup',"`"$Dir\missing.img`"","`"$Dir\e5.ddup`"",'--lang','en'))
+    Check 'install id: not created by a report that is not sent' ((CountJson $rep3) -eq 1 -and -not (Test-Path "$rep3\install.id"))
+    [void](Run @('backup',"`"$Dir\missing.img`"","`"$Dir\e6.ddup`"",'--send-report','--lang','en'))
+    Check 'install id: created when a report is sent or queued' (Test-Path "$rep3\install.id")
+    $q = @(Get-ChildItem "$rep3\outbox" -Filter '*.json' -ErrorAction SilentlyContinue)
+    $qd = $null; if ($q.Count -eq 1) { $qd = $jsr.DeserializeObject([IO.File]::ReadAllText($q[0].FullName)) }
+    Check 'install id: queued report carries it' ($qd -ne $null -and $qd['install'] -eq ([IO.File]::ReadAllText("$rep3\install.id")).Trim())
+} finally { Remove-Item Env:\DD_REPORTS_DIR -ErrorAction SilentlyContinue }
 Check 'disk target without --yes refused' ((Run @('restore',"`"$Dir\b.ddup`"",'disk:0')) -eq 2)
 Check 'failed backup leaves no file' ((Run @('backup',"`"$Dir\missing.img`"","`"$Dir\e.ddup`"")) -eq 1 -and -not (Test-Path "$Dir\e.ddup"))
 "--- log of first backup ---"; Get-Content "$Dir\a.log"

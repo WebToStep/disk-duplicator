@@ -556,7 +556,11 @@
               </StackPanel>
               <CheckBox x:Name="ChkReportAlways" Style="{StaticResource Toggle}" Margin="0,12,0,0" HorizontalAlignment="Left"/>
             </StackPanel>
-            <TextBox x:Name="TxtReportResult" Visibility="Collapsed" IsReadOnly="True" BorderThickness="0" Background="Transparent" Foreground="{StaticResource Muted}" Padding="0" Margin="0,2,0,0"/>
+            <TextBox x:Name="TxtReportResult" Visibility="Collapsed" IsReadOnly="True" BorderThickness="0" Background="Transparent" Foreground="{StaticResource Muted}" Padding="0" Margin="-2,2,0,0" Height="Auto">
+              <TextBox.Template>
+                <ControlTemplate TargetType="TextBox"><ScrollViewer x:Name="PART_ContentHost" Focusable="False"/></ControlTemplate>
+              </TextBox.Template>
+            </TextBox>
           </StackPanel>
         </StackPanel>
         <Grid x:Name="ProgressRow" Grid.Row="2">
