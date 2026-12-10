@@ -213,5 +213,45 @@ try {
     $env:DDUP_TEST_SNAP_FAIL = '52428900'; $env:DDUP_TEST_SNAP_GONE = '1'
     Check 'snapshot end of stream mid-volume, snapshot deleted: stopped' ((Run @('backup',"`"$src`"","`"$Dir\s6.ddup`"",'--lang','en','--log',"`"$Dir\s6.log`"")) -eq 1)
 } finally { foreach ($v in $hooks3) { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue } }
+
+# T9
+# Disk identity rules (made-up disks), the sector size check, and the physical disks under a path. Everything that looks at the
+# real disks here is a read-only query; no disk is opened for writing.
+Check 'disk identity self-test' (((Run @('identity-selftest','--log',"`"$Dir\id.log`"")) -eq 0) -and (LogHas "$Dir\id.log" 'selftest OK'))
+# DDUP_TEST_TARGET_SECTOR = n: a file target pretends to have n-byte logical sectors (the image was made with 512).
+$s1 = "$Dir\s1.out"; $sb = New-Object byte[] (1MB); (New-Object Random 7).NextBytes($sb); [IO.File]::WriteAllBytes($s1, $sb); $s1h = Hash $s1
+try {
+    $env:DDUP_TEST_TARGET_SECTOR = '4096'
+    Check 'restore 512 image to 4096 target: refused' ((Run @('restore',"`"$Dir\b.ddup`"","`"$s1`"",'--lang','en','--log',"`"$Dir\s1.log`"")) -eq 1)
+    Check 'restore 512 image to 4096 target: clear message' (LogHas "$Dir\s1.log" 'the source uses 512-byte sectors, the target disk uses 4096-byte sectors')
+    Check 'restore 512 image to 4096 target: target untouched' ((Hash $s1) -eq $s1h)
+    $env:DDUP_TEST_TARGET_SECTOR = '512'
+    Check 'restore 512 image to 512 target: succeeds, identical' (((Run @('restore',"`"$Dir\b.ddup`"","`"$Dir\s2.out`"")) -eq 0) -and ((Hash "$Dir\s2.out") -eq $h))
+} finally { Remove-Item Env:\DDUP_TEST_TARGET_SECTOR -ErrorAction SilentlyContinue }
+Check 'restore to a disk number that is not there: refused' (((Run @('restore',"`"$Dir\b.ddup`"",'disk:64','--yes','--lang','en','--log',"`"$Dir\nd.log`"")) -eq 1) -and (LogHas "$Dir\nd.log" 'Disk 64 not found'))
+function WhereOf($p, $logName) {
+    Run @('where',"`"$p`"",'--log',"`"$Dir\$logName`"") | Out-Null
+    $m = [regex]::Match((Get-Content "$Dir\$logName" -Raw), 'known=(\w+) share=(\w+) remote=(\w+) disks=([\d,]*)')
+    if ($m.Success) { @($m.Groups[1].Value, $m.Groups[2].Value, $m.Groups[3].Value, $m.Groups[4].Value) } else { @('', '', '', '') }
+}
+$tmpFile = Join-Path $env:TEMP ("ddup-where-" + [Guid]::NewGuid().ToString('N') + '.tmp'); [IO.File]::WriteAllText($tmpFile, 'x')
+try { $wt = WhereOf $tmpFile 'wh1.log' } finally { Remove-Item $tmpFile -ErrorAction SilentlyContinue }
+Check 'path to disks: a file in TEMP is on at least one disk' (($wt[0] -eq 'True') -and ($wt[3] -match '^\d'))
+$wr = WhereOf $src 'wh2.log'
+Check 'path to disks: a file that does not exist yet uses its folder' (((WhereOf "$Dir\new\sub\x.ddup" 'wh3.log')[3]) -eq $wr[3] -and $wr[3] -match '^\d')
+$letter = $null
+foreach ($c in [char[]]'QRSTUVWXYZ') { if (-not (Test-Path "${c}:\")) { $letter = "${c}:"; break } }
+$substOk = $false
+if ($letter) { cmd /c "subst $letter `"$Dir`" >nul 2>nul"; $substOk = ($LASTEXITCODE -eq 0) -and (Test-Path "$letter\src.img") }
+if ($substOk) {
+    try { $ws = WhereOf "$letter\src.img" 'wh4.log' } finally { cmd /c "subst $letter /d >nul 2>nul" }
+    Check 'path to disks: subst drive gives the disks of the real path' (($ws[0] -eq 'True') -and ($ws[3] -eq $wr[3]))
+} else { "SKIP  path to disks: subst drive (subst not available)" }
+$wl = WhereOf '\\localhost\c$\Backups\x.ddup' 'wh5.log'
+$w127 = WhereOf '\\127.0.0.2\share\x.ddup' 'wh6.log'
+$wme = WhereOf ("\\" + $env:COMPUTERNAME + "\share\x.ddup") 'wh7.log'
+Check 'path to disks: loopback shares cannot be verified' (($wl[0] -eq 'False') -and ($wl[1] -eq 'True') -and ($w127[1] -eq 'True') -and ($wme[1] -eq 'True'))
+$wrem = WhereOf '\\backup-server.invalid\share\x.ddup' 'wh8.log'
+Check 'path to disks: a share on another computer is on no local disk' (($wrem[0] -eq 'True') -and ($wrem[2] -eq 'True') -and ($wrem[3] -eq ''))
 "--- log of first backup ---"; Get-Content "$Dir\a.log"
 "FAILED: $fail"

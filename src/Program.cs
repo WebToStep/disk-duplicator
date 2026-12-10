@@ -198,6 +198,17 @@ namespace DiskDuplicator
                 }
 
                 if (cmd == "health-selftest") return HealthSelfTest(log);
+#if VERIFYTEST
+                // T9, test builds only: disk identity rules, and the physical disks a path is stored on (read-only queries).
+                if (cmd == "identity-selftest") return DiskIdentity.SelfTest(log);
+                if (cmd == "where" && pos.Count == 2)
+                {
+                    FileLocation.Where w = FileLocation.DisksOf(pos[1]);
+                    w.Disks.Sort();
+                    log("known=" + w.Known + " share=" + w.LocalShare + " remote=" + w.Remote + " disks=" + string.Join(",", w.Disks));
+                    return 0;
+                }
+#endif
                 if (cmd == "estimate" && pos.Count == 2)
                 {
                     // Upper bound of the image size of a disk or file, as the backup screen shows it. Not mentioned in the usage line on purpose.

@@ -274,6 +274,8 @@ namespace DiskDuplicator
 
             timer.Interval = TimeSpan.FromMilliseconds(200);
             timer.Tick += delegate { OnTick(); };
+            deviceTimer.Interval = TimeSpan.FromSeconds(1);
+            deviceTimer.Tick += delegate { OnDevicesChanged(); };
 
             updateBox = Get<Border>("UpdateBox"); txtUpdate = Get<TextBlock>("TxtUpdate"); btnUpdate = Get<Button>("BtnUpdate");
             btnUpdate.Click += delegate { InstallUpdate(); };
@@ -423,8 +425,9 @@ namespace DiskDuplicator
 
         void RefreshDisks()
         {
-            int src = listSrc.SelectedItem is DiskInfo ? ((DiskInfo)listSrc.SelectedItem).Number : -1;
-            int dst = listDst.SelectedItem is DiskInfo ? ((DiskInfo)listDst.SelectedItem).Number : -1;
+            // The selection is kept only for the same physical disk (serial and size), not for whatever now has the same number.
+            DiskInfo src = listSrc.SelectedItem as DiskInfo;
+            DiskInfo dst = listDst.SelectedItem as DiskInfo;
             List<DiskInfo> disks;
             try { disks = Program.Demo ? DemoDisks() : DiskEnumerator.List(); }
             catch (Exception) { disks = new List<DiskInfo>(); }
@@ -433,8 +436,8 @@ namespace DiskDuplicator
             estimates.Clear();
             listSrc.ItemsSource = disks;
             listDst.ItemsSource = targets;
-            foreach (DiskInfo d in disks) if (d.Number == src) listSrc.SelectedItem = d;
-            foreach (DiskInfo d in targets) if (d.Number == dst) listDst.SelectedItem = d;
+            foreach (DiskInfo d in disks) if (DiskIdentity.SameDisk(src, d)) listSrc.SelectedItem = d;
+            foreach (DiskInfo d in targets) if (DiskIdentity.SameDisk(dst, d)) listDst.SelectedItem = d;
             txtNoSrc.Visibility = Vis(disks.Count == 0);
             txtNoDst.Visibility = Vis(targets.Count == 0);
             LoadBadges(disks);
@@ -493,7 +496,40 @@ namespace DiskDuplicator
                 handled = true;
                 Window.Dispatcher.BeginInvoke(new Action(delegate { OnFileDropped(file); }));      // after Explorer has been released
             }
+            else if (msg == Native.WM_DEVICECHANGE)
+            {
+                // DBT_DEVNODES_CHANGED (7), DBT_DEVICEARRIVAL (0x8000), DBT_DEVICEREMOVECOMPLETE (0x8004). A disk coming or going
+                // sends several of these within a second, so the list is read once they stop.
+                long e = wParam.ToInt64();
+                if (e == 7 || e == 0x8000 || e == 0x8004)
+                {
+                    deviceTimer.Stop();
+                    deviceTimer.Start();
+                }
+            }
             return IntPtr.Zero;
+        }
+
+        // Fires once a second after the last device change notification.
+        readonly DispatcherTimer deviceTimer = new DispatcherTimer();
+
+        /// <summary>
+        /// A disk was connected or removed. Disk numbers may now belong to other disks, so an open erase confirmation is closed
+        /// (the job it would start was chosen from the old list) and the list is read again. Nothing happens while a job runs.
+        /// </summary>
+        void OnDevicesChanged()
+        {
+            deviceTimer.Stop();
+            if (running || Program.Demo) return;
+            bool erasePending = overlay.Visibility == Visibility.Visible && pending != null &&
+                                (pending.Mode == JobMode.Restore || pending.Mode == JobMode.Clone) && Jobs.IsDisk(pending.Target);
+            if (erasePending)
+            {
+                overlay.Visibility = Visibility.Collapsed;
+                pending = null;
+            }
+            RefreshDisks();
+            if (erasePending) ShowError(L.T("note.diskschanged"));
         }
 
         void OnFileDropped(string path)
@@ -813,6 +849,7 @@ namespace DiskDuplicator
             {
                 if (src == null) { ShowError(L.T("val.srcdisk")); return; }
                 s.Source = "disk:" + src.Number;
+                s.SourceId = DiskIdentity.Of(src);      // the job refuses to start if the number now belongs to another disk
             }
             else
             {
@@ -832,6 +869,7 @@ namespace DiskDuplicator
                 if (dst == null) { ShowError(L.T("val.dstdisk")); return; }
                 if (src != null && mode == JobMode.Clone && src.Number == dst.Number) { ShowError(L.T("err.same")); return; }
                 s.Target = "disk:" + dst.Number;
+                s.TargetId = DiskIdentity.Of(dst);      // the disk shown in the confirmation; checked again on the opened disk
                 pending = s;
                 txtConfirmTitle.Text = L.F("confirm.title", dst.Number);
                 txtConfirmBody.Text = L.F("confirm.body", dst.Title, dst.Subtitle);

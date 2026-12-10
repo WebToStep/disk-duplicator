@@ -170,6 +170,21 @@ namespace DiskDuplicator
             return d.Serial;
         }
 
+        /// <summary>Model, serial, bus, size and logical sector size of an open disk, read the same way as List does. Size 0 / sector 0 when unknown.</summary>
+        public static DiskInfo Query(SafeFileHandle h)
+        {
+            DiskInfo d = new DiskInfo();
+            d.Size = 0; d.SectorSize = 0;
+            byte[] geo = new byte[64];
+            if (Native.IoctlOut(h, Native.IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, geo))
+            {
+                d.SectorSize = BitConverter.ToInt32(geo, 20);
+                d.Size = BitConverter.ToInt64(geo, 24);
+            }
+            Describe(h, d);
+            return d;
+        }
+
         static string Ascii(byte[] b, int off)
         {
             if (off <= 0 || off >= b.Length) return "";
@@ -923,19 +938,34 @@ namespace DiskDuplicator
             return t;
         }
 
-        public static DiskTarget OpenDisk(DiskInfo d, long sourceSize, bool grow, Action<string> log)
+        /// <summary>
+        /// Opens a disk as the target. Order matters: the disk handle is opened first and the disk behind it is checked against
+        /// <paramref name="expected"/> (the disk the user chose) and <paramref name="sectorSize"/> (the source's logical sector
+        /// size, 0 = no check, below 0 = unknown, refused). Only then are its volumes locked and dismounted and the layout deleted.
+        /// </summary>
+        public static DiskTarget OpenDisk(DiskInfo d, DiskIdentity expected, int sectorSize, long sourceSize, bool grow, Action<string> log)
         {
             DiskTarget t = new DiskTarget();
             try
             {
                 t.log = log; t.diskNumber = d.Number; t.sourceSize = sourceSize; t.grow = grow;
                 t.title = d.Title; t.serial = d.Serial;
-                int n = t.LockVolumes(d);
-                if (n > 0) log(L.F("log.dismount", n));
                 t.path = @"\\.\PhysicalDrive" + d.Number;
+                // 1. Open the disk. Opening changes nothing on it.
                 t.dev = RawDevice.OpenWrite(t.path, 0);
                 t.dev.Title = t.title;
                 t.Length = t.dev.Length;
+                // 2. The disk behind this very handle must be the one the user confirmed: the number may now belong to another disk.
+                DiskInfo now = DiskEnumerator.Query(t.dev.Handle);
+                now.Number = d.Number;
+                if (!DiskIdentity.MatchesHandle(expected, now, t.dev.Length))
+                    throw new IOException(DiskIdentity.ChangedMessage(d.Number, now));
+                // 3. Partitions keep their LBAs: a disk with another logical sector size would get an unreadable table.
+                string bad = DiskIdentity.SectorProblem(sectorSize, now.SectorSize);
+                if (bad != null) throw new IOException(bad);
+                // 4. Only now: lock and dismount its volumes, then delete the layout.
+                int n = t.LockVolumes(d);
+                if (n > 0) log(L.F("log.dismount", n));
                 Native.Ioctl(t.dev.Handle, Native.IOCTL_DISK_DELETE_DRIVE_LAYOUT);
                 Native.Ioctl(t.dev.Handle, Native.IOCTL_DISK_UPDATE_PROPERTIES);
                 t.deferFirst = true;
@@ -1697,9 +1727,18 @@ namespace DiskDuplicator
             catch (Exception) { return false; }
         }
 
-        /// <summary>True when the image path is on a volume of the disk that is being backed up (matched by drive letter).</summary>
+        /// <summary>
+        /// True when the image path is on the disk that is being backed up: by the physical disks under the path (this sees through
+        /// subst, folder mount points and VHDs), and by drive letter as a fallback. When the disks cannot be told, only the letters count.
+        /// </summary>
         public static bool IsOnDisk(DiskInfo d, string imagePath)
         {
+            try
+            {
+                FileLocation.Where w = FileLocation.DisksOf(imagePath);
+                if (w.Known && w.Disks.Contains(d.Number)) return true;
+            }
+            catch (Exception) { }
             try
             {
                 string root = Path.GetPathRoot(Path.GetFullPath(imagePath)).TrimEnd('\\').ToUpperInvariant();
