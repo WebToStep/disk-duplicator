@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -197,9 +198,16 @@ namespace DiskDuplicator
                 root["system"] = sys;
                 root["net"] = Guard<string>(NetVersion);
                 root["lang"] = L.Ru ? "ru" : "en";
-                root["install"] = Guard<string>(InstallId);
+                root["install"] = Guard<string>(PeekInstallId);       // created only when the report is sent or queued (EnsureInstall)
                 root["mode"] = spec != null ? spec.Mode.ToString().ToLowerInvariant() : null;
                 root["options"] = spec == null ? null : Options(spec);
+                if (Demo)
+                {
+                    // screenshots: nothing of this machine
+                    Dictionary<string, object> ds = new Dictionary<string, object>();
+                    ds["edition"] = "Windows 11 Pro"; ds["arch"] = "x64"; ds["cpu"] = "AMD Ryzen 7 7700"; ds["cores"] = 16; ds["ramGB"] = 32; ds["uptimeH"] = 5;
+                    root["system"] = ds; root["os"] = "10.0.26100"; root["net"] = "4.8.1"; root["install"] = DemoNoInstall ? null : "0123456789abcdef0123456789abcdef";
+                }
                 root["source"] = Guard<Dictionary<string, object>>(delegate { return Endpoint(src, hs, spec != null ? spec.Source : null, sc); });
                 root["target"] = Guard<Dictionary<string, object>>(delegate { return Endpoint(dst, hd, spec != null ? spec.Target : null, sc); });
 
@@ -535,6 +543,44 @@ namespace DiskDuplicator
         /// <summary>For tests: DD_REPORTS_DIR moves the reports folder (and keeps the install id out of the registry).</summary>
         static string DirOverride { get { string d = Environment.GetEnvironmentVariable("DD_REPORTS_DIR"); return string.IsNullOrEmpty(d) ? null : d; } }
 
+        /// <summary>The install id if one already exists; creates nothing (building a report must leave no trace before the user agrees).</summary>
+        public static string PeekInstallId()
+        {
+            string over = DirOverride;
+            if (over != null)
+            {
+                string f = Path.Combine(over, "install.id");
+                return File.Exists(f) ? File.ReadAllText(f).Trim() : null;
+            }
+            using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\DiskDuplicator"))
+            {
+                string id = k != null ? k.GetValue("ReportId") as string : null;
+                return string.IsNullOrEmpty(id) ? null : id;
+            }
+        }
+
+        const string NoInstall = "\"install\":null";
+
+        /// <summary>Called when the user has agreed (Send, Enqueue): a report built without an id gets the real one now, created if needed.</summary>
+        void EnsureInstall()
+        {
+            try
+            {
+                int i = Json != null ? Json.IndexOf(NoInstall, StringComparison.Ordinal) : -1;
+                if (i >= 0) Json = Json.Substring(0, i) + "\"install\":\"" + InstallId() + "\"" + Json.Substring(i + NoInstall.Length);
+            }
+            catch (Exception) { }
+        }
+
+        /// <summary>The text for the "what will be sent" card: without an id yet, the line says one will be made when sending.</summary>
+        public string PreviewJson()
+        {
+            string j = Json ?? "";
+            int i = j.IndexOf(NoInstall, StringComparison.Ordinal);
+            if (i >= 0) j = j.Substring(0, i) + "\"install\":\"" + L.T("rep.install") + "\"" + j.Substring(i + NoInstall.Length);
+            return j;
+        }
+
         public static string InstallId()
         {
             string over = DirOverride;
@@ -590,6 +636,147 @@ namespace DiskDuplicator
             }
         }
 
+        // ---------------------------------------------------------------- sending
+
+        /// <summary>Demo (screenshots): the system and install fields are fixed values, not read from this machine.</summary>
+        public static bool Demo, DemoNoInstall;     // DemoNoInstall: the state before the first send, no install id yet
+
+        // TODO(owner): CHANGE-ME is a placeholder. The real address is known only after the Worker is deployed (docs/ERROR-REPORTS.md, question 2).
+        // While it contains CHANGE-ME nothing is sent: reports count as offline and go to the outbox.
+        public const string ReportEndpoint = "https://dd-reports.CHANGE-ME.workers.dev/v1/report";
+        /// <summary>Public application key, must equal APP_KEY in server/reports/wrangler.toml. Not a secret.</summary>
+        public const string AppKey = "dd-public-app-key-1";
+
+        /// <summary>The address to post to, or null when sending is not possible (placeholder address, or a DD_REPORT_URL that is not allowed).</summary>
+        public static string ReportUrl
+        {
+            get
+            {
+                string u = Environment.GetEnvironmentVariable("DD_REPORT_URL");
+                bool over = !string.IsNullOrEmpty(u);
+                if (!over) u = ReportEndpoint;
+                if (u.IndexOf("CHANGE-ME", StringComparison.OrdinalIgnoreCase) >= 0) return null;
+                if (u.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return u;
+                if (over && (IsLocalHttp(u, "http://127.0.0.1") || IsLocalHttp(u, "http://localhost"))) return u;
+                return null;
+            }
+        }
+
+        static bool IsLocalHttp(string u, string prefix)
+        {
+            if (!u.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+            return u.Length == prefix.Length || u[prefix.Length] == ':' || u[prefix.Length] == '/';
+        }
+
+        /// <summary>Posts the report. Returns the report id (R-XXXXX) from the answer, or null on any failure. Never throws.</summary>
+        public string Send() { return Send(10000); }
+
+        public string Send(int timeoutMs)
+        {
+            try
+            {
+                string url = ReportUrl;
+                if (url == null || Json == null) return null;
+                EnsureInstall();
+                ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;     // TLS 1.2
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = "POST";
+                req.UserAgent = "DiskDuplicator/" + Program.Version;
+                req.ContentType = "application/json";
+                req.Headers["X-DD-App"] = AppKey;
+                req.Timeout = timeoutMs;
+                req.ReadWriteTimeout = timeoutMs;
+                req.ServicePoint.Expect100Continue = false;
+                byte[] body = new UTF8Encoding(false).GetBytes(Json);
+                req.ContentLength = body.Length;
+                using (Stream rs = req.GetRequestStream()) rs.Write(body, 0, body.Length);
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    if ((int)resp.StatusCode < 200 || (int)resp.StatusCode > 299) return null;
+                    Dictionary<string, object> d = new JavaScriptSerializer().DeserializeObject(sr.ReadToEnd()) as Dictionary<string, object>;
+                    string id = d != null && d.ContainsKey("id") ? d["id"] as string : null;
+                    return id != null && Regex.IsMatch(id, @"^R-[A-Za-z0-9]{3,16}$") ? id : null;
+                }
+            }
+            catch (Exception) { return null; }
+        }
+
+        /// <summary>For a report the user agreed to send: puts it into the outbox, tries to send it and removes it from the outbox when that worked.
+        /// Returns the id, or null when it stays queued. Blocking.</summary>
+        public string SendOrQueue(int timeoutMs)
+        {
+            string path = Enqueue();
+            string id = Send(timeoutMs);
+            if (id != null) DeleteOutbox(path);
+            return id;
+        }
+
+        /// <summary>At program start: sends the outbox once, on a background thread.</summary>
+        public static void SendOutboxInBackground()
+        {
+            try
+            {
+                System.Threading.Thread t = new System.Threading.Thread(delegate() { SendOutbox(); });
+                t.IsBackground = true;
+                t.Start();
+            }
+            catch (Exception) { }
+        }
+
+        /// <summary>Sends the queued reports once (blocking; call from a background thread). A sent report leaves the outbox. Returns how many were sent.</summary>
+        public static int SendOutbox()
+        {
+            int sent = 0;
+            try
+            {
+                if (ReportUrl == null) return 0;
+                foreach (string path in ListOutbox())
+                {
+                    ErrorReport r = new ErrorReport();
+                    try { r.Json = File.ReadAllText(path, Encoding.UTF8); r.Kind = "queued"; } catch (Exception) { continue; }
+                    if (r.Send() == null) break;        // offline or refused: the rest waits for the next start
+                    DeleteOutbox(path);
+                    sent++;
+                }
+            }
+            catch (Exception) { }
+            return sent;
+        }
+
+        /// <summary>The same JSON with line breaks and indentation, for the "what will be sent" card.</summary>
+        public static string Pretty(string json)
+        {
+            if (json == null) return "";
+            StringBuilder sb = new StringBuilder();
+            int depth = 0; bool inStr = false;
+            for (int i = 0; i < json.Length; i++)
+            {
+                char c = json[i];
+                if (inStr)
+                {
+                    sb.Append(c);
+                    if (c == '\\' && i + 1 < json.Length) sb.Append(json[++i]);
+                    else if (c == '"') inStr = false;
+                    continue;
+                }
+                switch (c)
+                {
+                    case '"': inStr = true; sb.Append(c); break;
+                    case '{':
+                    case '[':
+                        if (i + 1 < json.Length && (json[i + 1] == '}' || json[i + 1] == ']')) { sb.Append(c).Append(json[++i]); break; }
+                        depth++; sb.Append(c).Append("\r\n").Append(' ', depth * 2); break;
+                    case '}':
+                    case ']': depth = Math.Max(0, depth - 1); sb.Append("\r\n").Append(' ', depth * 2).Append(c); break;
+                    case ',': sb.Append(c).Append("\r\n").Append(' ', depth * 2); break;
+                    case ':': sb.Append(": "); break;
+                    default: if (!char.IsWhiteSpace(c)) sb.Append(c); break;
+                }
+            }
+            return sb.ToString();
+        }
+
         // ---------------------------------------------------------------- local copies and the outbox
 
         public static string ReportsDir
@@ -614,7 +801,7 @@ namespace DiskDuplicator
         /// <summary>Puts the report into reports\outbox for sending later. Keeps at most 20 files younger than 14 days. Returns the path, or null.</summary>
         public string Enqueue()
         {
-            try { return Store(OutboxDir, KeepOutbox, OutboxDays); }
+            try { EnsureInstall(); return Store(OutboxDir, KeepOutbox, OutboxDays); }
             catch (Exception) { return null; }
         }
 

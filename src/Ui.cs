@@ -30,6 +30,16 @@ namespace DiskDuplicator
         readonly FrameworkElement donateBar, donateOverlay;
         readonly TextBlock txtDonateFree, txtDonateLink, txtDonateTitle, txtDonateBody, txtDonateHint;
         readonly Button btnDonateClose;
+        // error report: the question under the status line, the "what will be sent" card
+        readonly FrameworkElement reportRow, reportAskBox, reportOverlay, reportWhat;
+        readonly TextBlock txtReportAsk, txtReportWhat, txtReportTitle, txtReportBody;
+        readonly Button btnReportSend, btnReportSkip, btnReportClose;
+        readonly CheckBox chkReportAlways;
+        readonly TextBox txtReportResult, txtReportJson;
+        ErrorReport pendingReport;
+        int reportToken;
+        List<DiskInfo> lastDisks;
+        List<HealthReport> lastHealth;
         readonly FrameworkElement secSrcDisk, secSrcFile, secDstFile, secDstDisk, secPassword, secOptions, panelPwd2, setupPanel, runPanel, overlay;
         readonly ListBox listSrc, listDst;
         readonly TextBox txtSrcFile, txtDstFile, txtLog;
@@ -142,8 +152,23 @@ namespace DiskDuplicator
             Window.PreviewKeyDown += delegate(object s, System.Windows.Input.KeyEventArgs e)
             {
                 if (e.Key == System.Windows.Input.Key.Escape && donateOverlay.Visibility == Visibility.Visible) { donateOverlay.Visibility = Visibility.Collapsed; e.Handled = true; }
+                if (e.Key == System.Windows.Input.Key.Escape && reportOverlay.Visibility == Visibility.Visible) { reportOverlay.Visibility = Visibility.Collapsed; e.Handled = true; }
             };
             if (Program.DemoDonate && donateOk) donateOverlay.Visibility = Visibility.Visible;
+
+            reportRow = Get<FrameworkElement>("ReportRow"); reportAskBox = Get<FrameworkElement>("ReportAskBox");
+            reportOverlay = Get<FrameworkElement>("ReportOverlay"); reportWhat = Get<FrameworkElement>("ReportWhat");
+            txtReportAsk = Get<TextBlock>("TxtReportAsk"); txtReportWhat = Get<TextBlock>("TxtReportWhat");
+            txtReportTitle = Get<TextBlock>("TxtReportTitle"); txtReportBody = Get<TextBlock>("TxtReportBody");
+            btnReportSend = Get<Button>("BtnReportSend"); btnReportSkip = Get<Button>("BtnReportSkip"); btnReportClose = Get<Button>("BtnReportClose");
+            chkReportAlways = Get<CheckBox>("ChkReportAlways");
+            txtReportResult = Get<TextBox>("TxtReportResult"); txtReportJson = Get<TextBox>("TxtReportJson");
+            btnReportSend.Click += delegate { OnReportSend(); };
+            btnReportSkip.Click += delegate { pendingReport = null; reportRow.Visibility = Visibility.Collapsed; };
+            reportWhat.MouseLeftButtonUp += delegate { ShowReportCard(); };
+            btnReportClose.Click += delegate { reportOverlay.Visibility = Visibility.Collapsed; };
+            reportOverlay.MouseLeftButtonDown += delegate { reportOverlay.Visibility = Visibility.Collapsed; };
+            Get<FrameworkElement>("ReportCard").MouseLeftButtonDown += delegate(object s, System.Windows.Input.MouseButtonEventArgs e) { e.Handled = true; };
 
             root = Get<FrameworkElement>("Root");
             navBackup = Get<RadioButton>("NavBackup"); navRestore = Get<RadioButton>("NavRestore");
@@ -369,6 +394,9 @@ namespace DiskDuplicator
             txtDonateFree.Text = L.T("donate.free"); txtDonateLink.Text = L.T("donate.link");
             txtDonateTitle.Text = L.T("donate.title"); txtDonateBody.Text = L.T("donate.body");
             txtDonateHint.Text = L.T("donate.hint"); btnDonateClose.Content = L.T("donate.close");
+            txtReportAsk.Text = L.T("rep.ask"); btnReportSend.Content = L.T("rep.send"); btnReportSkip.Content = L.T("rep.skip");
+            txtReportWhat.Text = L.T("rep.what"); chkReportAlways.Content = L.T("rep.always");
+            txtReportTitle.Text = L.T("rep.card.title"); txtReportBody.Text = L.T("rep.card.body"); btnReportClose.Content = L.T("rep.close");
             navHealth.Content = L.T("nav.health");
             txtHealthTitle.Text = L.T("title.health"); txtHealthSub.Text = L.T("sub.health");
             btnHealthRefresh.Content = L.T("btn.refresh");
@@ -421,6 +449,7 @@ namespace DiskDuplicator
             catch (Exception) { disks = new List<DiskInfo>(); }
             List<DiskInfo> targets = new List<DiskInfo>();
             foreach (DiskInfo d in disks) if (!d.IsSystem) targets.Add(d);
+            lastDisks = disks;
             listSrc.ItemsSource = disks;
             listDst.ItemsSource = targets;
             foreach (DiskInfo d in disks) if (d.Number == src) listSrc.SelectedItem = d;
@@ -449,7 +478,7 @@ namespace DiskDuplicator
             t.ContinueWith(delegate(Task<List<HealthReport>> done)
             {
                 if (done.Exception != null) return;     // not readable (for example without administrator rights): no percentage
-                Window.Dispatcher.BeginInvoke(new Action(delegate { if (request == badgeRequest) ApplyBadges(disks, done.Result); }));
+                Window.Dispatcher.BeginInvoke(new Action(delegate { if (request == badgeRequest) { lastHealth = done.Result; ApplyBadges(disks, done.Result); } }));
             });
         }
 
@@ -555,6 +584,7 @@ namespace DiskDuplicator
         {
             healthList.Children.Clear();
             if (reports.Count == 0) { healthList.Children.Add(Tb(L.T("nodisks"), Res("Muted"), 13.5, false, false)); return; }
+            if (reports.Count > 0) lastHealth = reports;
             foreach (HealthReport r in reports) healthList.Children.Add(HealthCard(r));
         }
 
@@ -859,6 +889,7 @@ namespace DiskDuplicator
             ShowDetails(false);
             runSpec = spec;
             verifyBox.Visibility = Visibility.Collapsed;
+            HideReport();
             runCard.Visibility = txtRunStatus.Visibility = progressRow.Visibility = txtStats.Visibility = Visibility.Visible;
             SetTaskbar(System.Windows.Shell.TaskbarItemProgressState.Indeterminate, 0);
             if (awake != null) awake.Dispose();
@@ -1112,6 +1143,7 @@ namespace DiskDuplicator
             tileDstBox.BorderBrush = end;
             iconDst.Stroke = end;
             DrainLog();
+            if (err != null && !cancelled) OfferReport(err);
             if (runSpec != null && runSpec.Mode == JobMode.Verify && !cancelled)
             {
                 if (err == null)
@@ -1196,6 +1228,116 @@ namespace DiskDuplicator
             catch (Exception) { }
         }
 
+        // ---------------------------------------------------------------- error report
+
+        /// <summary>For crash reports, callable from any thread: the disks last listed and the paths of the running job (only used for scrubbing).</summary>
+        public IList<DiskInfo> KnownDisks { get { List<DiskInfo> d = lastDisks; return d == null ? null : new List<DiskInfo>(d); } }
+
+        public IList<string> KnownPaths
+        {
+            get
+            {
+                List<string> p = new List<string>();
+                JobSpec s = runSpec;
+                if (s != null) { p.Add(s.Source); p.Add(s.Target); }
+                return p;
+            }
+        }
+
+        DiskInfo FindDisk(string endpoint)
+        {
+            if (endpoint == null || !Jobs.IsDisk(endpoint) || lastDisks == null) return null;
+            foreach (DiskInfo d in lastDisks) if ("disk:" + d.Number == endpoint) return d;
+            return null;
+        }
+
+        HealthReport FindHealth(DiskInfo d)
+        {
+            if (d == null || lastHealth == null) return null;
+            foreach (HealthReport r in lastHealth) if (r.Disk != null && r.Disk.Number == d.Number) return r;
+            return null;
+        }
+
+        void HideReport()
+        {
+            reportToken++;      // a send still running no longer touches the screen
+            pendingReport = null;
+            reportRow.Visibility = Visibility.Collapsed;
+            reportOverlay.Visibility = Visibility.Collapsed;
+        }
+
+        /// <summary>A job failed (not cancelled): builds the report, keeps a local copy and, depending on SendReports, asks, sends or does nothing.</summary>
+        void OfferReport(Exception err)
+        {
+            try
+            {
+                JobSpec spec = runSpec;
+                if (spec == null) return;
+                DiskInfo s = FindDisk(spec.Source), d = spec.Mode == JobMode.Verify ? null : FindDisk(spec.Target);
+                List<string> log = new List<string>(txtLog.Text.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries));
+                ErrorReport r = ErrorReport.FromJob(err, spec, s, d, FindHealth(s), FindHealth(d), log, ctx != null ? ctx.Phase : -1, progress.Value / 1000.0);
+                ShowReport(r, Program.Demo ? "ask" : ErrorReport.SendReports);
+            }
+            catch (Exception) { }
+        }
+
+        void ShowReport(ErrorReport r, string how)
+        {
+            reportToken++;
+            if (!Program.Demo) r.SaveLocal();
+            if (how == "never") { pendingReport = null; reportRow.Visibility = Visibility.Collapsed; return; }
+            pendingReport = r;
+            reportRow.Visibility = Visibility.Visible;
+            if (how == "always") { StartSend(r); return; }
+            txtReportAsk.Visibility = Visibility.Visible;
+            reportAskBox.Visibility = Visibility.Visible;
+            txtReportResult.Visibility = Visibility.Collapsed;
+            chkReportAlways.IsChecked = false;
+        }
+
+        void OnReportSend()
+        {
+            ErrorReport r = pendingReport;
+            if (r == null) return;
+            if (chkReportAlways.IsChecked == true && !Program.Demo) { try { ErrorReport.SendReports = "always"; } catch (Exception) { } }
+            StartSend(r);
+        }
+
+        void ShowReportResult(string text)
+        {
+            txtReportAsk.Visibility = Visibility.Collapsed;
+            reportAskBox.Visibility = Visibility.Collapsed;
+            txtReportResult.Text = text;
+            txtReportResult.Visibility = Visibility.Visible;
+        }
+
+        /// <summary>Sends in the background: the report waits in the outbox until the answer comes, so closing the window loses nothing.</summary>
+        void StartSend(ErrorReport r)
+        {
+            pendingReport = null;
+            if (Program.Demo) { ShowReportResult(L.F("rep.sent", "R-7F3K2")); return; }
+            int token = ++reportToken;
+            ShowReportResult(L.T("rep.sending"));
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string id = r.SendOrQueue(10000);
+                Window.Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    if (token != reportToken) return;       // the user went back
+                    ShowReportResult(id != null ? L.F("rep.sent", id) : L.T("rep.queued"));
+                }));
+            });
+        }
+
+        void ShowReportCard()
+        {
+            ErrorReport r = pendingReport;
+            if (r == null) return;
+            txtReportJson.Text = ErrorReport.Pretty(r.PreviewJson());
+            txtReportJson.ScrollToHome();
+            reportOverlay.Visibility = Visibility.Visible;
+        }
+
         void OnCancelOrBack()
         {
             if (running)
@@ -1214,6 +1356,7 @@ namespace DiskDuplicator
                 return;
             }
             SetTaskbar(System.Windows.Shell.TaskbarItemProgressState.None, 0);
+            HideReport();       // a send that is already under way goes on in the background
             runPanel.Visibility = Visibility.Collapsed;
             setupPanel.Visibility = Visibility.Visible;
             SetNavEnabled(true);
@@ -1236,6 +1379,44 @@ namespace DiskDuplicator
             }
         }
 
+        static void DemoFail() { throw new IOException(L.F("err.verifywrite", 5242880)); }
+
+        /// <summary>Screenshots of the error report: "report" (the question), "reportwhat" (the card), "reportsent" (the result line). Only fixed demo data.</summary>
+        void DemoReportScreen(string kind)
+        {
+            ErrorReport.Demo = true;
+            if (kind == "reportwhatnoid") { ErrorReport.DemoNoInstall = true; kind = "reportwhat"; }
+            setupPanel.Visibility = Visibility.Collapsed;
+            runPanel.Visibility = Visibility.Visible;
+            txtRunTitle.Text = L.T("run.clone");
+            JobSpec demo = new JobSpec(); demo.Mode = JobMode.Clone; demo.Source = "disk:0"; demo.Target = "disk:2"; demo.VerifyWrite = true;
+            runSpec = demo;
+            lastDisks = DemoDisks();
+            lastHealth = DemoHealth();
+            Exception err = null;
+            try { DemoFail(); } catch (Exception e) { err = e; }
+            navClone.IsChecked = true;          // the sidebar shows the mode of the demo job
+            setupPanel.Visibility = Visibility.Collapsed;
+            runPanel.Visibility = Visibility.Visible;
+            PrepareVisual(demo);
+            ShowDetails(false);
+            txtRunStatus.Text = L.T("run.failed") + ": " + err.Message;
+            txtRunStatus.Foreground = Res("Danger");
+            progress.Foreground = Res("Danger");
+            progress.Value = 430; txtPercent.Text = "43.0%";
+            txtStats.Text = L.F("run.elapsed", Fmt.Size(215L << 30), Fmt.Size(500L << 30), "08:12");
+            runToggles.Visibility = Visibility.Collapsed;
+            btnCancel.Content = L.T("btn.back");
+            tileDstBox.BorderBrush = Res("Danger"); iconDst.Stroke = Res("Danger");
+            txtLog.Text = L.F("log.source", L.T("disk") + " 0", Fmt.Size(931L << 30)) + "\r\n" + L.F("log.target", L.T("disk") + " 2", Fmt.Size(466L << 30)) + "\r\n" +
+                          L.F("log.error", err.Message) + "\r\n";
+            ErrorReport r = ErrorReport.FromJob(err, demo, lastDisks[0], lastDisks[2], FindHealth(lastDisks[0]), null,
+                                                new List<string>(txtLog.Text.Split(new string[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries)), 1, 0.43);
+            ShowReport(r, "ask");
+            if (kind == "reportsent") StartSend(r);
+            else if (kind == "reportwhat") ShowReportCard();
+        }
+
         /// <summary>Renders the window to a PNG and exits. Used by the build's self-test.</summary>
         public void ScreenshotAndExit(string path, bool demoRun)
         {
@@ -1243,7 +1424,11 @@ namespace DiskDuplicator
             {
                 if (listSrc.Items.Count > 0) listSrc.SelectedIndex = 0;
                 if (listDst.Items.Count > 1) listDst.SelectedIndex = 1;
-                if (demoRun && Program.DemoRun.Length > 0)
+                if (demoRun && Program.DemoRun.StartsWith("report"))
+                {
+                    DemoReportScreen(Program.DemoRun);
+                }
+                else if (demoRun && Program.DemoRun.Length > 0)
                 {
                     // Result of an image check: "verifyok" or "verifyfail".
                     setupPanel.Visibility = Visibility.Collapsed;

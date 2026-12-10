@@ -173,6 +173,20 @@ namespace DiskDuplicator
             A("donate.hint", "Point your phone camera at the code", "Наведите камеру телефона");
             A("donate.close", "Close", "Закрыть");
 
+            A("rep.ask", "Send an error report to the developers?", "Отправить отчёт об ошибке разработчикам?");
+            A("rep.send", "Send", "Отправить");
+            A("rep.skip", "Don't send", "Не отправлять");
+            A("rep.what", "What will be sent?", "Что отправится?");
+            A("rep.always", "Always send, don't ask", "Отправлять всегда, не спрашивать");
+            A("rep.sending", "Sending the report…", "Отправка отчёта…");
+            A("rep.sent", "Report sent, number {0}", "Отчёт отправлен, номер {0}");
+            A("rep.queued", "No connection — the report will be sent at the next start", "Нет связи — отчёт отправится при следующем запуске");
+            A("rep.card.title", "What will be sent", "Что отправится");
+            A("rep.card.body", "Exactly this text and nothing else. It has no file paths, volume names, disk serial numbers, or user and computer names.",
+                               "Именно этот текст и ничего больше. В нём нет путей к файлам, имён томов, серийных номеров дисков, имён пользователя и компьютера.");
+            A("rep.install", "(a random number, made when you press Send)", "(случайный номер, появится при нажатии «Отправить»)");
+            A("rep.close", "Close", "Закрыть");
+
             A("confirm.title","Erase disk {0}?", "Стереть диск {0}?");
             A("confirm.body", "{0}\n{1}\n\nEverything on this disk, including all partitions, will be destroyed and replaced. This cannot be undone.",
                               "{0}\n{1}\n\nВсё содержимое этого диска, включая все разделы, будет уничтожено и заменено. Отменить это нельзя.");
