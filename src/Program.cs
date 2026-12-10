@@ -76,8 +76,8 @@ namespace DiskDuplicator
     ///   health
     ///   update [check]
     ///   backup  &lt;disk:N|file&gt; &lt;image.ddup&gt; [--password P] [--no-compress] [--no-vss] [--no-smart]
-    ///   restore &lt;image.ddup&gt; &lt;disk:N|file&gt; [--password P] --yes
-    ///   clone   &lt;disk:N|file&gt; &lt;disk:N|file&gt; [--no-vss] [--no-smart] --yes
+    ///   restore &lt;image.ddup&gt; &lt;disk:N|file&gt; [--password P] [--verify-write] --yes
+    ///   clone   &lt;disk:N|file&gt; &lt;disk:N|file&gt; [--no-vss] [--no-smart] [--verify-write] --yes
     ///   verify  &lt;image.ddup&gt; [--password P]
     /// Common: --log &lt;file&gt;, --lang en|ru. Exit code 0 on success.
     /// </summary>
@@ -87,7 +87,7 @@ namespace DiskDuplicator
         {
             List<string> pos = new List<string>();
             string password = null, logPath = null;
-            bool yes = false, compress = true, vss = true, smart = true, growDisk = true, shutdown = false;
+            bool yes = false, compress = true, vss = true, smart = true, growDisk = true, shutdown = false, verifyWrite = false;
             for (int i = 0; i < args.Length; i++)
             {
                 string a = args[i];
@@ -100,6 +100,7 @@ namespace DiskDuplicator
                 else if (a == "--no-smart") smart = false;
                 else if (a == "--no-grow") growDisk = false;
                 else if (a == "--shutdown") shutdown = true;
+                else if (a == "--verify-write") verifyWrite = true;
                 else pos.Add(a);
             }
 
@@ -150,7 +151,7 @@ namespace DiskDuplicator
                 }
 
                 JobSpec spec = new JobSpec();
-                spec.Password = password; spec.Compress = compress; spec.Vss = vss; spec.Smart = smart; spec.Grow = growDisk;
+                spec.Password = password; spec.Compress = compress; spec.Vss = vss; spec.Smart = smart; spec.Grow = growDisk; spec.VerifyWrite = verifyWrite;
                 if (cmd == "backup" && pos.Count == 3) { spec.Mode = JobMode.Backup; spec.Source = pos[1]; spec.Target = pos[2]; }
                 else if (cmd == "restore" && pos.Count == 3) { spec.Mode = JobMode.Restore; spec.Source = pos[1]; spec.Target = pos[2]; }
                 else if (cmd == "clone" && pos.Count == 3) { spec.Mode = JobMode.Clone; spec.Source = pos[1]; spec.Target = pos[2]; }
@@ -158,7 +159,7 @@ namespace DiskDuplicator
                 else
                 {
                     log("Usage: list | health | update [check] | backup <disk:N|file> <image.ddup> | restore <image.ddup> <disk:N|file> --yes | clone <src> <dst> --yes | verify <image.ddup>");
-                    log("Options: --password P  --no-compress  --no-vss  --no-smart  --no-grow  --shutdown  --log file  --lang en|ru");
+                    log("Options: --password P  --no-compress  --no-vss  --no-smart  --no-grow  --verify-write  --shutdown  --log file  --lang en|ru");
                     return 2;
                 }
                 if ((spec.Mode == JobMode.Restore || spec.Mode == JobMode.Clone) && Jobs.IsDisk(spec.Target) && !yes)

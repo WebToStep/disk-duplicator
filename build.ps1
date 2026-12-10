@@ -69,7 +69,8 @@ try { Copy-Item build\DiskDuplicator.exe dist\DiskDuplicator.exe -Force }
 catch { Write-Warning 'dist\DiskDuplicator.exe is in use. Close the program and build again; the new build is in build\DiskDuplicator.exe.' }
 if ($Test) {
     (Get-Content src\app.manifest -Raw).Replace('requireAdministrator', 'asInvoker') | Set-Content build\test.manifest -Encoding utf8
-    Invoke-Csc 'build\DiskDuplicator.test.exe' 'build\test.manifest'
+    # VERIFYTEST: a hook that damages a file target before it is read back (build\test-engine.ps1). Never in the release exe.
+    Invoke-Csc 'build\DiskDuplicator.test.exe' 'build\test.manifest' 'VERIFYTEST'
     # Reports itself as version 1.9.0, so build\test-update.ps1 can try the updater against a real release.
     Invoke-Csc 'build\DiskDuplicator.old.exe' 'build\test.manifest' 'OLDVERSION'
 }

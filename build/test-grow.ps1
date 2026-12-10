@@ -119,16 +119,18 @@ try {
     Log "GPT source: disk $ns, $($src.Count) partitions, $($want.Count) files"
 
     New-Vhd $b 3072; $nd = Attach $b 3072
-    Check 'gpt clone to a larger disk' ((Run @('clone', "disk:$ns", "disk:$nd", '--yes', '--lang', 'en', '--log', "`"$Dir\g1.log`"")) -eq 0)
+    Check 'gpt clone to a larger disk' ((Run @('clone', "disk:$ns", "disk:$nd", '--yes', '--verify-write', '--lang', 'en', '--log', "`"$Dir\g1.log`"")) -eq 0)
     Get-Content "$Dir\g1.log" -Encoding utf8 | ForEach-Object { Log "      $_" }
     Check 'gpt clone: growth reported' (Select-String -Path "$Dir\g1.log" -Pattern 'takes the whole disk' -Quiet)
+    Check 'gpt clone: write verified' (Select-String -Path "$Dir\g1.log" -Pattern 'Write verified:' -SimpleMatch -Quiet)
     Detach $b; Detach $a
     Inspect 'gpt clone:' $want $src $true
 
     $ns = Attach $a 1024
     New-Vhd $b 3072; $nd = Attach $b 3072
-    Check 'gpt clone with --no-grow' ((Run @('clone', "disk:$ns", "disk:$nd", '--yes', '--no-grow', '--lang', 'en', '--log', "`"$Dir\g2.log`"")) -eq 0)
+    Check 'gpt clone with --no-grow' ((Run @('clone', "disk:$ns", "disk:$nd", '--yes', '--no-grow', '--verify-write', '--lang', 'en', '--log', "`"$Dir\g2.log`"")) -eq 0)
     Get-Content "$Dir\g2.log" -Encoding utf8 | ForEach-Object { Log "      $_" }
+    Check 'gpt no-grow: write verified' (Select-String -Path "$Dir\g2.log" -Pattern 'Write verified:' -SimpleMatch -Quiet)
     Detach $b; Detach $a
     Inspect 'gpt no-grow:' $want $src $false
 
@@ -136,8 +138,9 @@ try {
     Check 'gpt backup to image' ((Run @('backup', "disk:$ns", "`"$img`"", '--password', 'grow-test', '--lang', 'en', '--log', "`"$Dir\g3.log`"")) -eq 0)
     Detach $a
     New-Vhd $b 3072; $nd = Attach $b 3072
-    Check 'gpt restore image to a larger disk' ((Run @('restore', "`"$img`"", "disk:$nd", '--password', 'grow-test', '--yes', '--lang', 'en', '--log', "`"$Dir\g4.log`"")) -eq 0)
+    Check 'gpt restore image to a larger disk' ((Run @('restore', "`"$img`"", "disk:$nd", '--password', 'grow-test', '--yes', '--verify-write', '--lang', 'en', '--log', "`"$Dir\g4.log`"")) -eq 0)
     Get-Content "$Dir\g4.log" -Encoding utf8 | ForEach-Object { Log "      $_" }
+    Check 'gpt restore: write verified' (Select-String -Path "$Dir\g4.log" -Pattern 'Write verified:' -SimpleMatch -Quiet)
     Detach $b
     Inspect 'gpt restore:' $want $src $true
     Remove-Item $img -Force
@@ -147,7 +150,9 @@ try {
     Detach $b; Remove-Item $b -Force
     "create vdisk file=`"$b`" maximum=1024 type=expandable" | diskpart | Out-Null
     $nd = Attach $b 1024
-    Check 'gpt clone to an equal disk' ((Run @('clone', "disk:$ns", "disk:$nd", '--yes', '--lang', 'en', '--log', "`"$Dir\g5.log`"")) -eq 0)
+    Check 'gpt clone to an equal disk' ((Run @('clone', "disk:$ns", "disk:$nd", '--yes', '--verify-write', '--lang', 'en', '--log', "`"$Dir\g5.log`"")) -eq 0)
+    Get-Content "$Dir\g5.log" -Encoding utf8 | ForEach-Object { Log "      $_" }
+    Check 'equal disk: write verified' (Select-String -Path "$Dir\g5.log" -Pattern 'Write verified:' -SimpleMatch -Quiet)
     Detach $b; Detach $a
     $nd = Attach $b 1024
     $d = Get-Disk -Number $nd; if ($d.IsOffline) { Set-Disk -Number $nd -IsOffline $false }
@@ -166,14 +171,16 @@ try {
     $src = @{ Count = 1; Signature = (Get-Disk -Number $ns).Signature; DataSize = (Get-Partition -DiskNumber $ns -PartitionNumber 1).Size }
     Log "MBR source: disk $ns, $($want.Count) files"
     New-Vhd $b 3072; $nd = Attach $b 3072
-    Check 'mbr clone to a larger disk' ((Run @('clone', "disk:$ns", "disk:$nd", '--yes', '--lang', 'en', '--log', "`"$Dir\m1.log`"")) -eq 0)
+    Check 'mbr clone to a larger disk' ((Run @('clone', "disk:$ns", "disk:$nd", '--yes', '--verify-write', '--lang', 'en', '--log', "`"$Dir\m1.log`"")) -eq 0)
     Get-Content "$Dir\m1.log" -Encoding utf8 | ForEach-Object { Log "      $_" }
+    Check 'mbr clone: write verified' (Select-String -Path "$Dir\m1.log" -Pattern 'Write verified:' -SimpleMatch -Quiet)
     Detach $b; Detach $a
     Inspect 'mbr clone:' $want $src $true
 
     $ns = Attach $a 1024
     New-Vhd $b 3072; $nd = Attach $b 3072
-    Check 'mbr clone with --no-grow' ((Run @('clone', "disk:$ns", "disk:$nd", '--yes', '--no-grow', '--lang', 'en', '--log', "`"$Dir\m2.log`"")) -eq 0)
+    Check 'mbr clone with --no-grow' ((Run @('clone', "disk:$ns", "disk:$nd", '--yes', '--no-grow', '--verify-write', '--lang', 'en', '--log', "`"$Dir\m2.log`"")) -eq 0)
+    Check 'mbr no-grow: write verified' (Select-String -Path "$Dir\m2.log" -Pattern 'Write verified:' -SimpleMatch -Quiet)
     Detach $b; Detach $a
     Inspect 'mbr no-grow:' $want $src $false
 }
