@@ -263,12 +263,26 @@ namespace DiskDuplicator
             A("run.damage", "Unreadable so far: {0} in {1} areas  ·  skipped for later: {2}", "Не прочитано пока: {0} на {1} участках  ·  отложено на потом: {2}");
             A("run.donedamaged", "Completed with unreadable areas", "Завершено с нечитаемыми участками");
             A("resume.title", "Continue the unfinished copy?", "Продолжить незавершённое копирование?");
-            A("resume.body", "An unfinished copy of this disk to this target was found: {0} copied, {1} left. Continue it?",
-                             "Найдено незавершённое копирование этого диска на этот же целевой диск: скопировано {0}, осталось {1}. Продолжить его?");
+            A("resume.body", "An unfinished copy of this disk to this target was found: {0} done, {1} left. Continue it?",
+                             "Найдено незавершённое копирование этого диска на этот же целевой диск: готово {0}, осталось {1}. Продолжить его?");
             A("resume.continue", "Continue", "Продолжить");
             A("resume.restart", "Start over", "Начать заново");
             A("log.rescue.first", "Read error on the source at {0}. The damaged area is left for later and the copy goes on; it is read again at the end, carefully.",
                                   "Ошибка чтения источника на отметке {0}. Повреждённый участок отложен, копирование продолжается; в конце он будет перечитан бережно.");
+            A("log.rescue.first0", "Read error on the source at {0}. The damaged area is left unread and the copy goes on (the time limit for damaged areas is 0: they are not read again).",
+                                   "Ошибка чтения источника на отметке {0}. Повреждённый участок пропущен, копирование продолжается (лимит времени на повреждённые участки — 0: повторно они не читаются).");
+            A("log.rescue.inuse", "Volumes in use, read without a snapshot: {0}. Files that change during the copy may be inconsistent in the copy. If you can, copy this disk from another computer or from a boot medium.",
+                                  "Тома заняты и читаются без снимка: {0}. Файлы, изменяющиеся во время копирования, могут оказаться в копии несогласованными. По возможности копируйте этот диск с другого компьютера или с загрузочного носителя.");
+            A("log.rescue.nomapfolder", "Progress cannot be saved anywhere but on the source disk itself, so it is not saved: this copy cannot be continued if it stops.",
+                                        "Сохранить ход работы можно только на самом исходном диске, поэтому он не сохраняется: при остановке это копирование нельзя будет продолжить.");
+            A("log.rescue.notsaved", "Progress could not be saved: this copy cannot be continued, the next one starts from the beginning.",
+                                     "Ход работы сохранить не удалось: это копирование нельзя продолжить, следующее начнётся с начала.");
+            A("log.rescue.savedstop", "Progress is saved. To continue later, start the same clone again and choose Continue (command line: --resume).",
+                                      "Ход работы сохранён. Чтобы продолжить позже, запустите то же клонирование и выберите «Продолжить» (в командной строке: --resume).");
+            A("log.rescue.discarded", "The state of the target is not known after this error, so this copy cannot be continued: the next one starts from the beginning.",
+                                      "После этой ошибки состояние целевого диска неизвестно, поэтому это копирование продолжить нельзя: следующее начнётся с начала.");
+            A("log.rescue.why.source", "the start of the source disk (its partition table) is different, or it cannot be checked on a disk without a serial number",
+                                       "начало исходного диска (таблица разделов) другое, или его нельзя проверить на диске без серийного номера");
             A("log.rescue.snapdrop", "Snapshots are removed: they would keep writing to the failing disk. The disk is read directly from now on.",
                                      "Снимки удалены: они продолжали бы писать на сбоящий диск. Дальше диск читается напрямую.");
             A("log.rescue.nosnap", "The health of this disk is bad: no snapshots are created (they would write to it). The disk is read directly.",

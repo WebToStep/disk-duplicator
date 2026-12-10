@@ -73,6 +73,27 @@ namespace DiskDuplicator
         public static extern bool GetVolumePathNamesForVolumeNameW(string volume, [Out] char[] names, int len, out int returned);
 
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern bool GetVolumePathNameW(string path, StringBuilder volumePath, int len);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern bool GetVolumeNameForVolumeMountPointW(string mountPoint, StringBuilder volumeName, int len);
+
+        /// <summary>The volume (\\?\Volume{guid}\) holding a path, or null. Never throws.</summary>
+        public static string VolumeOf(string path)
+        {
+            try
+            {
+                StringBuilder mp = new StringBuilder(1024), vn = new StringBuilder(260);
+                if (!GetVolumePathNameW(System.IO.Path.GetFullPath(path), mp, mp.Capacity)) return null;
+                string m = mp.ToString();
+                if (!m.EndsWith("\\")) m += "\\";
+                if (!GetVolumeNameForVolumeMountPointW(m, vn, vn.Capacity)) return null;
+                return vn.ToString();
+            }
+            catch (Exception) { return null; }
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         public static extern bool GetVolumeInformationW(string root, StringBuilder label, int labelLen, out uint serial, out uint maxComp, out uint flags, StringBuilder fs, int fsLen);
 
         [DllImport("kernel32.dll")]
@@ -397,6 +418,7 @@ namespace DiskDuplicator
         public long BadBytes { get { return Bad.Bytes; } }
 #if VERIFYTEST
         public TestFaults Faults;           // test builds only: simulated bad areas and a vanishing device (build\test-engine.ps1)
+        public TestTargetFaults TFaults;    // test builds only: a target whose write cache is lost (build\test-engine.ps1)
 #endif
 
         const int SlowMs = 2000;
@@ -483,6 +505,7 @@ namespace DiskDuplicator
 #if VERIFYTEST
                     int fc, fms;
                     if (Faults != null && Faults.Fail(o, count - done, out fc, out fms)) throw Failed("read", o, count - done, fc, fms, IoErrors.SystemMessage(fc));
+                    if (TFaults != null) TFaults.Read(Role, o);
 #endif
                     int t0 = Environment.TickCount;
                     bool ok = Native.ReadFile(Handle, p + bufOffset + done, count - done, out got, &ov);
@@ -607,17 +630,17 @@ namespace DiskDuplicator
             return d;
         }
 
-        /// <summary>Sparse files: gives the space of a range back to the file system (it reads as zeros). Never throws.</summary>
-        public void ZeroData(long offset, long length)
+        /// <summary>Sparse files: gives the space of a range back to the file system (it reads as zeros). Returns whether that worked. Never throws.</summary>
+        public bool ZeroData(long offset, long length)
         {
             try
             {
                 long* z = stackalloc long[2];
                 z[0] = offset; z[1] = offset + length;
                 int ret;
-                Native.DeviceIoControl(Handle, Native.FSCTL_SET_ZERO_DATA, (byte*)z, 16, null, 0, out ret, IntPtr.Zero);
+                return Native.DeviceIoControl(Handle, Native.FSCTL_SET_ZERO_DATA, (byte*)z, 16, null, 0, out ret, IntPtr.Zero);
             }
-            catch (Exception) { }
+            catch (Exception) { return false; }
         }
 
         /// <summary>Reads like ReadAt, but on a disk unreadable sectors are replaced with zeros and counted (see TolerantRead).</summary>
@@ -630,6 +653,9 @@ namespace DiskDuplicator
 
         public void WriteAt(long offset, byte[] buf, int bufOffset, int count)
         {
+#if VERIFYTEST
+            if (TFaults != null && TFaults.Write(Role, offset, count)) return;      // "acknowledged" by the simulated cache, never stored
+#endif
             int done = 0;
             fixed (byte* p = buf)
             {
@@ -669,6 +695,22 @@ namespace DiskDuplicator
             RawIoException e = Failed("flush", -1, 0, err, el, IoErrors.SystemMessage(err));
             if (WatchLoss) CheckLost(e);
             DiagLog.Warn(Role + ": flush error ignored (the device still answers)");
+        }
+
+        /// <summary>Flushes and throws when that fails (DeviceLostException for a vanished watched disk, otherwise an IOException).</summary>
+        public void FlushStrict()
+        {
+#if VERIFYTEST
+            if (TFaults != null) TFaults.Flush(Role);
+#endif
+            int t0 = Environment.TickCount;
+            bool ok = Native.FlushFileBuffers(Handle);
+            int el = Environment.TickCount - t0;
+            if (ok) { if (el > SlowMs) Slow("flush", 0, 0, el); return; }
+            int err = Marshal.GetLastWin32Error();
+            RawIoException e = Failed("flush", -1, 0, err, el, IoErrors.SystemMessage(err));
+            if (WatchLoss) CheckLost(e);
+            throw new IOException(Role + ": flush failed: " + IoErrors.SystemMessage(err) + " (error " + err + ")");
         }
 
         /// <summary>A control call whose failure is only logged (the caller ignored it before too). Returns whether it worked.</summary>

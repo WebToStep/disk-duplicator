@@ -863,9 +863,19 @@ namespace DiskDuplicator
         /// <summary>Clone: an unfinished copy of the same disks is offered for continuing (once, here); otherwise the job starts.</summary>
         void AskResume(JobSpec s)
         {
-            ResumeCheck rc = null;
-            try { rc = RescueSession.ProbeClone(s); }
-            catch (Exception) { rc = null; }
+            // The check lists the disks and reads the target: off the UI thread, with the setup page held meanwhile.
+            setupPanel.IsEnabled = false;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                ResumeCheck found = null;
+                try { found = RescueSession.ProbeClone(s); }
+                catch (Exception) { found = null; }
+                Window.Dispatcher.BeginInvoke(new Action(delegate { setupPanel.IsEnabled = true; OfferResume(s, found); }));
+            });
+        }
+
+        void OfferResume(JobSpec s, ResumeCheck rc)
+        {
             if (rc == null || !rc.Ok) { StartJob(s); return; }        // the job itself logs why an unfinished copy cannot be continued
             resumeSpec = s;
             txtResumeTitle.Text = L.T("resume.title");
@@ -1333,6 +1343,7 @@ namespace DiskDuplicator
                 {
                     // A clone of a damaged disk: still revisiting skipped areas, or completed with unreadable areas.
                     bool doneDemo = Program.DemoRun == "rescuedone";
+                    SelectMode(JobMode.Clone);
                     setupPanel.Visibility = Visibility.Collapsed;
                     runPanel.Visibility = Visibility.Visible;
                     txtRunTitle.Text = L.T("run.clone");
