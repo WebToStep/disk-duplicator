@@ -52,6 +52,26 @@ Check 'not an image rejected' ((Run @('verify',"`"$src`"")) -eq 1)
 
 Check 'clone file to file' ((Run @('clone',"`"$src`"","`"$Dir\d.out`"")) -eq 0)
 Check 'clone identical' ((Hash "$Dir\d.out") -eq $h)
+
+# read-back verification of the written target
+function LogHas($f, $s) { (Test-Path $f) -and (Get-Content $f -Raw).Contains($s) }
+Check 'restore --verify-write' ((Run @('restore',"`"$Dir\b.ddup`"","`"$Dir\v.out`"",'--verify-write','--lang','en','--log',"`"$Dir\v.log`"")) -eq 0)
+Check 'restore --verify-write: verification logged' (LogHas "$Dir\v.log" 'read back from the target matches what was written')
+Check 'restore --verify-write: data identical' ((Hash "$Dir\v.out") -eq $h)
+Check 'clone --verify-write' ((Run @('clone',"`"$src`"","`"$Dir\w.out`"",'--verify-write','--lang','en','--log',"`"$Dir\w.log`"")) -eq 0)
+Check 'clone --verify-write: verification logged' (LogHas "$Dir\w.log" 'Write verified:')
+Check 'clone --verify-write: data identical' ((Hash "$Dir\w.out") -eq $h)
+# The test build damages one byte of the target between writing and reading back (DDUP_TEST_CORRUPT = byte offset).
+# 5 MiB + 100 lies in random data (reported as the start of its 1 MiB piece), 20 MiB + 100 in the zero area (reported exactly).
+try {
+    $env:DDUP_TEST_CORRUPT = '5243000'
+    Check 'damaged data detected' ((Run @('restore',"`"$Dir\b.ddup`"","`"$Dir\x.out`"",'--verify-write','--lang','en','--log',"`"$Dir\x1.log`"")) -eq 1)
+    Check 'damaged data: offset reported' (LogHas "$Dir\x1.log" 'Write verification failed: the data read back from the target at byte offset 5242880 differs')
+    $env:DDUP_TEST_CORRUPT = '20971620'
+    Check 'damaged zeros detected' ((Run @('clone',"`"$src`"","`"$Dir\x.out`"",'--verify-write','--lang','en','--log',"`"$Dir\x2.log`"")) -eq 1)
+    Check 'damaged zeros: offset reported' (LogHas "$Dir\x2.log" 'at byte offset 20971620 differs')
+    Check 'no verification without --verify-write' ((Run @('restore',"`"$Dir\b.ddup`"","`"$Dir\x.out`"")) -eq 0)
+} finally { Remove-Item Env:\DDUP_TEST_CORRUPT -ErrorAction SilentlyContinue }
 Check 'disk target without --yes refused' ((Run @('restore',"`"$Dir\b.ddup`"",'disk:0')) -eq 2)
 Check 'failed backup leaves no file' ((Run @('backup',"`"$Dir\missing.img`"","`"$Dir\e.ddup`"")) -eq 1 -and -not (Test-Path "$Dir\e.ddup"))
 "--- log of first backup ---"; Get-Content "$Dir\a.log"

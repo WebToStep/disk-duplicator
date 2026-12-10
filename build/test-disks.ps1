@@ -75,9 +75,10 @@ try {
 
     # --- 1. disk -> disk ---
     $nd = Attach $b
-    Check 'clone disk to disk' ((Run @('clone', "disk:$ns", "disk:$nd", '--yes', '--lang', 'en', '--log', "`"$Dir\clone.log`"")) -eq 0)
+    Check 'clone disk to disk' ((Run @('clone', "disk:$ns", "disk:$nd", '--yes', '--verify-write', '--lang', 'en', '--log', "`"$Dir\clone.log`"")) -eq 0)
     Get-Content "$Dir\clone.log" -Encoding utf8 | ForEach-Object { Log "      $_" }
     Check 'clone: every sector readable' (-not (Select-String -Path (Join-Path $Dir 'clone.log') -Pattern 'Unreadable' -Quiet))
+    Check 'clone: write verified' (Select-String -Path (Join-Path $Dir 'clone.log') -Pattern 'Write verified:' -SimpleMatch -Quiet)
     Detach $b; Detach $a
     Inspect $b $want 'clone:'
 
@@ -94,8 +95,9 @@ try {
     New-Vhd $b
     $nd = Attach $b
     Check 'restore with wrong password refused' ((Run @('restore', "`"$img`"", "disk:$nd", '--password', 'nope', '--yes')) -eq 1)
-    Check 'restore image to disk' ((Run @('restore', "`"$img`"", "disk:$nd", '--password', 'vhd-test', '--yes', '--lang', 'en', '--log', "`"$Dir\restore.log`"")) -eq 0)
+    Check 'restore image to disk' ((Run @('restore', "`"$img`"", "disk:$nd", '--password', 'vhd-test', '--yes', '--verify-write', '--lang', 'en', '--log', "`"$Dir\restore.log`"")) -eq 0)
     Get-Content "$Dir\restore.log" -Encoding utf8 | ForEach-Object { Log "      $_" }
+    Check 'restore: write verified' (Select-String -Path (Join-Path $Dir 'restore.log') -Pattern 'Write verified:' -SimpleMatch -Quiet)
     Detach $b
     Inspect $b $want 'restore:'
 }

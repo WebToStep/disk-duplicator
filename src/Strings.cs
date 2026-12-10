@@ -185,6 +185,11 @@ namespace DiskDuplicator
                                  "Раздел увеличен до {0}, но расширить файловую систему автоматически не удалось. Расширьте том в «Управлении дисками».");
             A("log.grow.none", "No partition on this disk can be extended automatically; the extra space stays unallocated.",
                                "На этом диске нет раздела, который можно расширить автоматически; лишнее место останется нераспределённым.");
+            A("log.writeverified", "Write verified: {0} read back from the target matches what was written.", "Запись проверена: {0} прочитано с цели и совпадает с записанным.");
+            A("err.verifywrite", "Write verification failed: the data read back from the target at byte offset {0} differs from what was written.",
+                                 "Проверка записи не пройдена: данные, прочитанные с цели по смещению {0} байт, отличаются от записанных.");
+            A("err.verifyread", "Write verification failed: the target could not be read back at byte offset {0}: {1}",
+                                "Проверка записи не пройдена: не удалось прочитать цель по смещению {0} байт: {1}");
             A("log.vss", "Creating a snapshot of volume {0}…", "Создаётся снимок тома {0}…");
             A("log.vssfail", "Snapshot of {0} failed ({1}); the volume is copied as is.", "Снимок тома {0} не создан ({1}); том копируется как есть.");
             A("log.used", "Volume {0} — {1} in use of {2}", "Том {0} — занято {1} из {2}");

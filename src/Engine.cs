@@ -18,12 +18,14 @@ namespace DiskDuplicator
         public bool Vss = true;
         public bool Smart = true;
         public bool Grow = true;        // let the main partition take the extra space of a larger target
+        public bool VerifyWrite;        // restore and clone: read the target back after writing it
     }
 
     internal sealed class JobContext
     {
         public CancellationToken Cancel;
         public Action<string> Log;
+        public volatile int Phase;      // 0 copying, 1 reading the target back; Report restarts from 0 in phase 1
         long done, total;
         public long Done { get { return Volatile.Read(ref done); } }
         public long Total { get { return Volatile.Read(ref total); } }
@@ -82,10 +84,18 @@ namespace DiskDuplicator
                 case JobMode.Clone:
                     using (DiskSource src = OpenSource(spec, ctx))
                     using (DiskTarget dst = OpenTarget(spec, src.Length, ctx))
+                    {
+                        if (spec.VerifyWrite) dst.EnableVerify();
                         Engine.Clone(src, dst, ctx);
+                    }
                     break;
                 case JobMode.Restore:
-                    Engine.Restore(spec.Source, spec.Password, delegate(long size) { return OpenTarget(spec, size, ctx); }, ctx);
+                    Engine.Restore(spec.Source, spec.Password, delegate(long size)
+                    {
+                        DiskTarget dst = OpenTarget(spec, size, ctx);
+                        if (spec.VerifyWrite) dst.EnableVerify();
+                        return dst;
+                    }, ctx);
                     break;
                 case JobMode.Verify:
                     Engine.Restore(spec.Source, spec.Password, null, ctx);
@@ -118,7 +128,7 @@ namespace DiskDuplicator
         }
 
         /// <summary>Parallel loop that rethrows the first real error instead of an AggregateException.</summary>
-        static void Each(int n, Action<int> body)
+        internal static void Each(int n, Action<int> body)
         {
             try { Parallel.For(0, n, body); }
             catch (AggregateException ae) { throw ae.Flatten().InnerExceptions[0]; }
@@ -219,8 +229,8 @@ namespace DiskDuplicator
                 else skipped += len;
                 if ((idx & 15) == 15) ctx.Report(off + len, size);
             }
-            dst.Complete();
-            ctx.Report(size, size);
+            dst.Finish(ctx);
+            if (ctx.Phase == 0) ctx.Report(size, size);
             ctx.Log(L.F("log.clonesummary", Fmt.Size(size), Fmt.Size(skipped)));
             if (src.BadBytes > 0) ctx.Log(L.F("log.bad", Fmt.Size(src.BadBytes)));
         }
@@ -291,9 +301,9 @@ namespace DiskDuplicator
                         }
                         else throw new ImageException(L.T("err.corrupt"));
                     }
-                    if (dst != null) { dst.Complete(); ctx.Log(L.T("log.restored")); }
+                    if (dst != null) { dst.Finish(ctx); ctx.Log(L.T("log.restored")); }
                     else ctx.Log(L.T("log.verified"));
-                    ctx.Report(size, size);
+                    if (ctx.Phase == 0) ctx.Report(size, size);
                 }
                 finally { if (dst != null) dst.Dispose(); }
             }
