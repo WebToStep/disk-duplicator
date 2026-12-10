@@ -31,7 +31,20 @@ namespace DiskDuplicator
         readonly ListBox listSrc, listDst;
         readonly TextBox txtSrcFile, txtDstFile, txtLog;
         readonly PasswordBox pwd1, pwd2;
-        readonly CheckBox chkCompress, chkVss, chkSmart, chkConfirm;
+        readonly CheckBox chkCompress, chkVss, chkSmart, chkConfirm, chkGrow;
+        readonly FrameworkElement rowCompress, rowVss, rowSmart, rowGrow, optionsBody;
+        readonly System.Windows.Shapes.Path optArrow;
+        readonly Button btnOptions, btnEye;
+        readonly TextBox txtPwd1, txtPwd2;
+        bool pwdShown;
+        readonly CheckBox chkShutdown, chkSound;
+        readonly DispatcherTimer soundTimer = new DispatcherTimer();
+        readonly DispatcherTimer shutdownTimer = new DispatcherTimer();
+        int shutdownLeft;
+        string doneText;
+
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+        static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
         readonly ProgressBar progress;
         readonly Canvas flow;
         readonly UniformGrid map;
@@ -113,6 +126,35 @@ namespace DiskDuplicator
             pwd1 = Get<PasswordBox>("Pwd1"); pwd2 = Get<PasswordBox>("Pwd2");
             chkCompress = Get<CheckBox>("ChkCompress"); chkVss = Get<CheckBox>("ChkVss");
             chkSmart = Get<CheckBox>("ChkSmart"); chkConfirm = Get<CheckBox>("ChkConfirm");
+            chkGrow = Get<CheckBox>("ChkGrow"); chkShutdown = Get<CheckBox>("ChkShutdown");
+            rowCompress = Get<FrameworkElement>("RowCompress"); rowVss = Get<FrameworkElement>("RowVss");
+            rowSmart = Get<FrameworkElement>("RowSmart"); rowGrow = Get<FrameworkElement>("RowGrow");
+            optionsBody = Get<FrameworkElement>("OptionsBody"); optArrow = Get<System.Windows.Shapes.Path>("OptArrow");
+            btnOptions = Get<Button>("BtnOptions"); btnEye = Get<Button>("BtnEye");
+            txtPwd1 = Get<TextBox>("TxtPwd1"); txtPwd2 = Get<TextBox>("TxtPwd2");
+            btnOptions.Click += delegate { ShowOptions(optionsBody.Visibility != Visibility.Visible); };
+            btnEye.Click += delegate { ShowPassword(!pwdShown); };
+            // While the password is visible the text boxes are edited; the password boxes stay the source of truth.
+            txtPwd1.TextChanged += delegate { if (pwdShown) pwd1.Password = txtPwd1.Text; };
+            txtPwd2.TextChanged += delegate { if (pwdShown) pwd2.Password = txtPwd2.Text; };
+            if (Program.DemoOptions) ShowOptions(true);
+            chkSound = Get<CheckBox>("ChkSound");
+            // The "done" signal repeats once a minute until the user comes back to the window.
+            soundTimer.Interval = TimeSpan.FromMinutes(1);
+            soundTimer.Tick += delegate { if (Window.IsActive) soundTimer.Stop(); else Sounds.PlayDone(); };
+            Window.Activated += delegate { soundTimer.Stop(); };
+            shutdownTimer.Interval = TimeSpan.FromSeconds(1);
+            shutdownTimer.Tick += delegate { OnShutdownTick(); };
+            Window.SourceInitialized += delegate
+            {
+                // Rounded window corners (Windows 11; earlier versions ignore the request).
+                try
+                {
+                    int round = 2;
+                    DwmSetWindowAttribute(new System.Windows.Interop.WindowInteropHelper(Window).Handle, 33, ref round, 4);
+                }
+                catch (Exception) { }
+            };
             progress = Get<ProgressBar>("Progress");
             flow = Get<Canvas>("Flow"); map = Get<UniformGrid>("Map");
             tileSrcBox = Get<Border>("TileSrcBox"); tileDstBox = Get<Border>("TileDstBox"); logBox = Get<Border>("LogBox");
@@ -167,7 +209,7 @@ namespace DiskDuplicator
             txtVersion.Text = "v" + Program.Version;
             ApplyTexts();
             RefreshDisks();
-            if (Program.DemoUpdate) { update = new UpdateInfo(); update.Version = new Version(2, 2, 0); ShowUpdate(); }
+            if (Program.DemoUpdate) { update = new UpdateInfo(); Version cur = new Version(Program.Version); update.Version = new Version(cur.Major, cur.Minor + 1, 0); ShowUpdate(); }
             else if (!Program.Demo && Updater.Enabled) CheckForUpdate();
         }
 
@@ -276,8 +318,11 @@ namespace DiskDuplicator
             secDstDisk.Visibility = Vis(mode == JobMode.Restore || mode == JobMode.Clone);
             secPassword.Visibility = Vis(mode != JobMode.Clone);
             panelPwd2.Visibility = Vis(mode == JobMode.Backup);
-            secOptions.Visibility = Vis(mode == JobMode.Backup || mode == JobMode.Clone);
-            chkCompress.Visibility = Vis(mode == JobMode.Backup);
+            secOptions.Visibility = Vis(mode != JobMode.Verify);
+            rowCompress.Visibility = Vis(mode == JobMode.Backup);
+            rowVss.Visibility = Vis(mode == JobMode.Backup || mode == JobMode.Clone);
+            rowSmart.Visibility = rowVss.Visibility;
+            rowGrow.Visibility = Vis(mode == JobMode.Restore || mode == JobMode.Clone);
 
             lblSrcDisk.Text = L.T("lbl.srcdisk"); lblDstDisk.Text = L.T("lbl.dstdisk");
             lblSrcFile.Text = L.T("lbl.srcfile"); lblDstFile.Text = L.T("lbl.dstfile");
@@ -285,6 +330,11 @@ namespace DiskDuplicator
             lblOptions.Text = L.T("lbl.options");
             txtPwdHint.Text = L.T(mode == JobMode.Backup ? "hint.password" : "hint.password.open");
             chkCompress.Content = L.T("opt.compress"); chkVss.Content = L.T("opt.vss"); chkSmart.Content = L.T("opt.smart");
+            chkGrow.Content = L.T("opt.grow");
+            Get<FrameworkElement>("InfoCompress").ToolTip = L.T("hint.compress"); Get<FrameworkElement>("InfoVss").ToolTip = L.T("hint.vss");
+            Get<FrameworkElement>("InfoSmart").ToolTip = L.T("hint.smart"); Get<FrameworkElement>("InfoGrow").ToolTip = L.T("hint.grow");
+            btnEye.ToolTip = L.T(pwdShown ? "tip.hidepwd" : "tip.showpwd");
+            chkShutdown.Content = L.T("opt.shutdown"); chkSound.Content = L.T("opt.sound");
             btnBrowseSrc.Content = L.T("btn.browse"); btnBrowseDst.Content = L.T("btn.browse");
             btnRefresh.Content = L.T("btn.refresh");
             txtNoSrc.Text = L.T("nodisks"); txtNoDst.Text = L.T("nodisks");
@@ -591,6 +641,7 @@ namespace DiskDuplicator
             s.Compress = chkCompress.IsChecked == true;
             s.Vss = chkVss.IsChecked == true;
             s.Smart = chkSmart.IsChecked == true;
+            s.Grow = chkGrow.IsChecked == true;
             DiskInfo src = listSrc.SelectedItem as DiskInfo;
             DiskInfo dst = listDst.SelectedItem as DiskInfo;
             string srcFile = txtSrcFile.Text.Trim(), dstFile = txtDstFile.Text.Trim();
@@ -642,6 +693,8 @@ namespace DiskDuplicator
             SetNavEnabled(false);
             txtRunTitle.Text = L.T("run." + spec.Mode.ToString().ToLowerInvariant());
             btnUpdate.IsEnabled = false;
+            soundTimer.Stop();
+            if (chkSound.IsChecked == true && !Program.Demo) Sounds.PlayStart();
             txtRunStatus.Text = L.T("run.preparing");
             txtRunStatus.Foreground = (Brush)Window.FindResource("Muted");
             progress.Foreground = (Brush)Window.FindResource("Accent");
@@ -871,6 +924,51 @@ namespace DiskDuplicator
             btnCancel.IsEnabled = true;
             cts.Dispose();
             cts = null;
+            if (good && chkSound.IsChecked == true && !Program.Demo)
+            {
+                Sounds.PlayDone();
+                if (!Window.IsActive) soundTimer.Start();
+            }
+            if (good && chkShutdown.IsChecked == true && !Program.Demo)
+            {
+                // A minute to change one's mind; only after a successful run, so an error stays on screen.
+                doneText = txtRunStatus.Text;
+                shutdownLeft = 60;
+                txtRunStatus.Text = doneText + "  ·  " + L.F("run.shutdown", shutdownLeft);
+                btnCancel.Content = L.T("btn.noshutdown");
+                shutdownTimer.Start();
+            }
+        }
+
+        void ShowOptions(bool open)
+        {
+            optionsBody.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            optArrow.RenderTransform = new RotateTransform(open ? 90 : 0);
+        }
+
+        void ShowPassword(bool show)
+        {
+            pwdShown = false;       // no echo into the password boxes while the text is being moved
+            if (show) { txtPwd1.Text = pwd1.Password; txtPwd2.Text = pwd2.Password; }
+            else { txtPwd1.Clear(); txtPwd2.Clear(); }
+            pwdShown = show;
+            txtPwd1.Visibility = txtPwd2.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            pwd1.Visibility = pwd2.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+            btnEye.Foreground = (Brush)Window.FindResource(show ? "Accent" : "Muted");
+            btnEye.ToolTip = L.T(show ? "tip.hidepwd" : "tip.showpwd");
+        }
+
+        void OnShutdownTick()
+        {
+            if (--shutdownLeft > 0) { txtRunStatus.Text = doneText + "  ·  " + L.F("run.shutdown", shutdownLeft); return; }
+            shutdownTimer.Stop();
+            try
+            {
+                System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo("shutdown.exe", "/s /t 0");
+                psi.UseShellExecute = false; psi.CreateNoWindow = true;
+                System.Diagnostics.Process.Start(psi);
+            }
+            catch (Exception) { }
         }
 
         void OnCancelOrBack()
@@ -882,11 +980,19 @@ namespace DiskDuplicator
                 txtRunStatus.Text = L.T("run.stopping");
                 return;
             }
+            soundTimer.Stop();
+            if (shutdownTimer.IsEnabled)
+            {
+                shutdownTimer.Stop();
+                txtRunStatus.Text = doneText;
+                btnCancel.Content = L.T("btn.back");
+                return;
+            }
             runPanel.Visibility = Visibility.Collapsed;
             setupPanel.Visibility = Visibility.Visible;
             SetNavEnabled(true);
             btnUpdate.IsEnabled = true;
-            pwd1.Clear(); pwd2.Clear();
+            ShowPassword(false); pwd1.Clear(); pwd2.Clear();
             RefreshDisks();
         }
 

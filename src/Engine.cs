@@ -17,6 +17,7 @@ namespace DiskDuplicator
         public bool Compress = true;
         public bool Vss = true;
         public bool Smart = true;
+        public bool Grow = true;        // let the main partition take the extra space of a larger target
     }
 
     internal sealed class JobContext
@@ -66,8 +67,8 @@ namespace DiskDuplicator
                         throw new IOException(L.T("err.imageontarget"));
             }
             ctx.Log(L.F("log.target", d.Title, Fmt.Size(d.Size)));
-            if (d.Size > required) ctx.Log(L.T("log.larger"));
-            return DiskTarget.OpenDisk(d, ctx.Log);
+            if (d.Size > required && !spec.Grow) ctx.Log(L.T("log.larger"));
+            return DiskTarget.OpenDisk(d, required, spec.Grow, ctx.Log);
         }
 
         public static void Run(JobSpec spec, JobContext ctx)

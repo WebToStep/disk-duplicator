@@ -4,6 +4,7 @@
 /build/app.ico
 /build/icon.png
 /build/test.manifest
+/build/sounds/
 
 # Disk images and test leftovers
 *.ddup

@@ -496,15 +496,206 @@ namespace DiskDuplicator
         }
     }
 
-    /// <summary>A disk (or a raw file) as a write target. Disks are dismounted and their partition table is written last.</summary>
-    internal sealed class DiskTarget : IDisposable
+    /// <summary>
+    /// What has to change in the partition table when a disk is written to a larger one:
+    /// the backup GPT moves to the new end of the disk and, when asked, the main data partition grows into the new space.
+    /// On GPT disks the partitions that follow it (usually the small recovery partition) are moved to the end of the disk.
+    /// </summary>
+    internal sealed class PartitionPlan
     {
+        public byte[] FinalFirst, TempFirst;        // the first chunk with the final table, and with temporary identifiers
+        public byte[] FinalBackup, TempBackup;      // backup GPT (entries + header); null on MBR disks
+        public long BackupOffset;
+        public int TableLength;                     // bytes at the start of the disk that hold the partition table
+        public long GrowOffset = -1, GrowLength;    // partition to extend, in bytes
+        public List<long[]> Moves = new List<long[]>();     // { start, end, delta } in bytes of the source layout
+        public long DropFrom = -1;                  // source bytes from here on (the old backup GPT) are not written
+        public bool NothingToGrow;
+
+        static readonly byte[] BasicData = new Guid("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7").ToByteArray();
+        static readonly uint[] CrcTable = MakeCrcTable();
+
+        static uint[] MakeCrcTable()
+        {
+            uint[] t = new uint[256];
+            for (uint i = 0; i < 256; i++)
+            {
+                uint c = i;
+                for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1;
+                t[i] = c;
+            }
+            return t;
+        }
+
+        static uint Crc32(byte[] b, int off, int len)
+        {
+            uint c = 0xFFFFFFFF;
+            for (int i = 0; i < len; i++) c = CrcTable[(c ^ b[off + i]) & 0xFF] ^ (c >> 8);
+            return c ^ 0xFFFFFFFF;
+        }
+
+        static void Put(byte[] b, int off, long v) { Buffer.BlockCopy(BitConverter.GetBytes(v), 0, b, off, 8); }
+        static void Put32(byte[] b, int off, uint v) { Buffer.BlockCopy(BitConverter.GetBytes(v), 0, b, off, 4); }
+
+        public static PartitionPlan Build(byte[] first, int len, int sector, long sourceSize, long targetSize, bool grow)
+        {
+            if (targetSize <= sourceSize || len < sector * 3 || first[510] != 0x55 || first[511] != 0xAA) return null;
+            bool gpt = false;
+            for (int i = 0; i < 4; i++) if (first[446 + i * 16 + 4] == 0xEE) gpt = true;
+            if (gpt && System.Text.Encoding.ASCII.GetString(first, sector, 8) == "EFI PART")
+                return Gpt(first, len, sector, targetSize, grow);
+            return gpt || !grow ? null : Mbr(first, len, sector, targetSize);
+        }
+
+        sealed class Part { public int Index; public long First, Last; public bool Data; }
+
+        static PartitionPlan Gpt(byte[] first, int len, int S, long targetSize, bool grow)
+        {
+            int h = S;
+            int headerSize = BitConverter.ToInt32(first, h + 12);
+            long entLba = BitConverter.ToInt64(first, h + 72);
+            int count = BitConverter.ToInt32(first, h + 80), size = BitConverter.ToInt32(first, h + 84);
+            if (headerSize < 92 || headerSize > S || size < 128 || size > 1024 || count <= 0 || count > 1024 || entLba < 2) return null;
+            long entOff = entLba * S;
+            int entBytes = count * size;
+            if (entOff + entBytes > len) return null;
+            long T = targetSize / S;
+            int entSectors = (entBytes + S - 1) / S;
+            long newLastUsable = T - 2 - entSectors;
+            long oldLastUsable = BitConverter.ToInt64(first, h + 48);
+            long align = Math.Max(1, (1 << 20) / S);
+
+            byte[] ent = new byte[entBytes];
+            Buffer.BlockCopy(first, (int)entOff, ent, 0, entBytes);
+            List<Part> parts = new List<Part>();
+            for (int i = 0; i < count; i++)
+            {
+                int o = i * size;
+                bool used = false, data = true;
+                for (int k = 0; k < 16; k++) { if (ent[o + k] != 0) used = true; if (ent[o + k] != BasicData[k]) data = false; }
+                if (!used) continue;
+                Part p = new Part();
+                p.Index = i; p.Data = data;
+                p.First = BitConverter.ToInt64(ent, o + 32); p.Last = BitConverter.ToInt64(ent, o + 40);
+                if (p.First < 1 || p.Last < p.First || p.Last > oldLastUsable) return null;
+                parts.Add(p);
+            }
+            parts.Sort(delegate(Part a, Part b) { return a.First.CompareTo(b.First); });
+
+            PartitionPlan plan = new PartitionPlan();
+            if (grow)
+            {
+                Part target = null;
+                long maxLast = 0;
+                foreach (Part p in parts) { if (p.Data) target = p; if (p.Last > maxLast) maxLast = p.Last; }
+                long delta = target == null ? 0 : (newLastUsable - maxLast) / align * align;
+                if (delta > 0)
+                {
+                    foreach (Part p in parts)
+                    {
+                        if (p.First <= target.First) continue;
+                        plan.Moves.Add(new long[] { p.First * S, (p.Last + 1) * S, delta * S });
+                        Put(ent, p.Index * size + 32, p.First + delta);
+                        Put(ent, p.Index * size + 40, p.Last + delta);
+                    }
+                    Put(ent, target.Index * size + 40, target.Last + delta);
+                    plan.GrowOffset = target.First * S;
+                    plan.GrowLength = (target.Last + delta - target.First + 1) * S;
+                    plan.DropFrom = (oldLastUsable + 1) * S;
+                }
+                else plan.NothingToGrow = true;
+            }
+
+            byte[] guid = new byte[16];
+            Buffer.BlockCopy(first, h + 56, guid, 0, 16);
+            plan.BackupOffset = (T - 1 - entSectors) * S;
+            plan.TableLength = (int)((entOff + entBytes + S - 1) / S * S);
+            plan.FinalFirst = MakeGpt(first, len, S, ent, guid, T, entSectors, newLastUsable, headerSize, out plan.FinalBackup);
+            if (plan.GrowOffset >= 0)
+            {
+                // Temporary identifiers keep Windows from taking the disk offline as a duplicate of the source
+                // while the file system is being extended. The real ones are written back at the end.
+                byte[] tmp = (byte[])ent.Clone();
+                foreach (Part p in parts) Buffer.BlockCopy(Guid.NewGuid().ToByteArray(), 0, tmp, p.Index * size + 16, 16);
+                plan.TempFirst = MakeGpt(first, len, S, tmp, Guid.NewGuid().ToByteArray(), T, entSectors, newLastUsable, headerSize, out plan.TempBackup);
+            }
+            return plan;
+        }
+
+        static byte[] MakeGpt(byte[] first, int len, int S, byte[] ent, byte[] diskGuid, long T, int entSectors, long lastUsable, int headerSize, out byte[] backup)
+        {
+            byte[] f = new byte[len];
+            Buffer.BlockCopy(first, 0, f, 0, len);
+            int h = S;
+            long entLba = BitConverter.ToInt64(f, h + 72);
+            Buffer.BlockCopy(ent, 0, f, (int)(entLba * S), ent.Length);
+            for (int i = 0; i < 4; i++)
+                if (f[446 + i * 16 + 4] == 0xEE) Put32(f, 446 + i * 16 + 12, (uint)Math.Min(T - 1, 0xFFFFFFFFL));
+
+            Put(f, h + 24, 1); Put(f, h + 32, T - 1); Put(f, h + 48, lastUsable);
+            Buffer.BlockCopy(diskGuid, 0, f, h + 56, 16);
+            Put32(f, h + 88, Crc32(ent, 0, ent.Length));
+            Put32(f, h + 16, 0);
+            Put32(f, h + 16, Crc32(f, h, headerSize));
+
+            backup = new byte[(entSectors + 1) * S];
+            Buffer.BlockCopy(ent, 0, backup, 0, ent.Length);
+            int b = entSectors * S;
+            Buffer.BlockCopy(f, h, backup, b, S);
+            Put(backup, b + 24, T - 1); Put(backup, b + 32, 1); Put(backup, b + 72, T - 1 - entSectors);
+            Put32(backup, b + 16, 0);
+            Put32(backup, b + 16, Crc32(backup, b, headerSize));
+            return f;
+        }
+
+        static PartitionPlan Mbr(byte[] first, int len, int S, long targetSize)
+        {
+            PartitionPlan plan = new PartitionPlan();
+            int last = -1;
+            uint lastStart = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                int o = 446 + i * 16;
+                byte type = first[o + 4];
+                if (type == 0) continue;
+                if (type == 0x05 || type == 0x0F || type == 0x85) { plan.NothingToGrow = true; return plan; }
+                uint start = BitConverter.ToUInt32(first, o + 8);
+                if (last < 0 || start > lastStart) { last = i; lastStart = start; }
+            }
+            long align = Math.Max(1, (1 << 20) / S);
+            long T = Math.Min(targetSize / S, 0xFFFFFFFFL);
+            if (last < 0 || first[446 + last * 16 + 4] != 0x07) { plan.NothingToGrow = true; return plan; }
+            int e = 446 + last * 16;
+            long newCount = (T - lastStart) / align * align;
+            if (newCount <= BitConverter.ToUInt32(first, e + 12)) { plan.NothingToGrow = true; return plan; }
+
+            plan.FinalFirst = new byte[len];
+            Buffer.BlockCopy(first, 0, plan.FinalFirst, 0, len);
+            Put32(plan.FinalFirst, e + 12, (uint)newCount);
+            plan.TempFirst = (byte[])plan.FinalFirst.Clone();
+            Buffer.BlockCopy(Guid.NewGuid().ToByteArray(), 0, plan.TempFirst, 0x1B8, 4);
+            plan.TableLength = S;
+            plan.GrowOffset = (long)lastStart * S;
+            plan.GrowLength = newCount * S;
+            return plan;
+        }
+    }
+
+    /// <summary>A disk (or a raw file) as a write target. Disks are dismounted and their partition table is written last.</summary>
+    internal sealed unsafe class DiskTarget : IDisposable
+    {
+        const uint FSCTL_EXTEND_VOLUME = 0x000900F0;
+
         RawDevice dev;
         readonly List<SafeFileHandle> locks = new List<SafeFileHandle>();
-        bool deferFirst;
+        bool deferFirst, grow;
         byte[] first;
         int firstLen;
         byte[] zeros;
+        long sourceSize;
+        int diskNumber = -1;
+        Action<string> log;
+        PartitionPlan plan;
         public long Length;
 
         public static DiskTarget OpenFile(string path, long length)
@@ -515,24 +706,14 @@ namespace DiskDuplicator
             return t;
         }
 
-        public static DiskTarget OpenDisk(DiskInfo d, Action<string> log)
+        public static DiskTarget OpenDisk(DiskInfo d, long sourceSize, bool grow, Action<string> log)
         {
             DiskTarget t = new DiskTarget();
             try
             {
-                foreach (VolumeInfo v in d.Volumes)
-                {
-                    SafeFileHandle h = Native.CreateFileW(v.Name.TrimEnd('\\'), Native.GENERIC_READ | Native.GENERIC_WRITE, Native.SHARE_RW, IntPtr.Zero, Native.OPEN_EXISTING, 0, IntPtr.Zero);
-                    if (h.IsInvalid) { h.Dispose(); continue; }
-                    for (int i = 0; i < 5; i++)
-                    {
-                        if (Native.Ioctl(h, Native.FSCTL_LOCK_VOLUME)) break;
-                        Thread.Sleep(300);
-                    }
-                    Native.Ioctl(h, Native.FSCTL_DISMOUNT_VOLUME);
-                    t.locks.Add(h);
-                }
-                if (d.Volumes.Count > 0) log(L.F("log.dismount", d.Volumes.Count));
+                t.log = log; t.diskNumber = d.Number; t.sourceSize = sourceSize; t.grow = grow;
+                int n = t.LockVolumes(d);
+                if (n > 0) log(L.F("log.dismount", n));
                 t.dev = RawDevice.OpenWrite(@"\\.\PhysicalDrive" + d.Number, 0);
                 t.Length = t.dev.Length;
                 Native.Ioctl(t.dev.Handle, Native.IOCTL_DISK_DELETE_DRIVE_LAYOUT);
@@ -543,6 +724,31 @@ namespace DiskDuplicator
             catch { t.Dispose(); throw; }
         }
 
+        int LockVolumes(DiskInfo d)
+        {
+            int n = 0;
+            foreach (VolumeInfo v in d.Volumes)
+            {
+                SafeFileHandle h = Native.CreateFileW(v.Name.TrimEnd('\\'), Native.GENERIC_READ | Native.GENERIC_WRITE, Native.SHARE_RW, IntPtr.Zero, Native.OPEN_EXISTING, 0, IntPtr.Zero);
+                if (h.IsInvalid) { h.Dispose(); continue; }
+                for (int i = 0; i < 5; i++)
+                {
+                    if (Native.Ioctl(h, Native.FSCTL_LOCK_VOLUME)) break;
+                    Thread.Sleep(300);
+                }
+                Native.Ioctl(h, Native.FSCTL_DISMOUNT_VOLUME);
+                locks.Add(h);
+                n++;
+            }
+            return n;
+        }
+
+        void Unlock()
+        {
+            foreach (SafeFileHandle h in locks) h.Dispose();
+            locks.Clear();
+        }
+
         public void Write(long offset, byte[] buf, int len)
         {
             if (deferFirst && offset == 0)
@@ -551,9 +757,42 @@ namespace DiskDuplicator
                 first = new byte[len];
                 Buffer.BlockCopy(buf, 0, first, 0, len);
                 firstLen = len;
+                if (Length > sourceSize)
+                {
+                    plan = PartitionPlan.Build(first, len, dev.SectorSize, sourceSize, Length, grow);
+                    if (plan != null && plan.FinalFirst == null) { if (grow) log(L.T("log.grow.none")); plan = null; }
+                    else if (plan != null && plan.NothingToGrow) log(L.T("log.grow.none"));
+                    else if (plan == null && grow) log(L.T("log.grow.none"));
+                }
                 return;
             }
-            dev.WriteAt(offset, buf, 0, len);
+            Put(offset, buf, 0, len, false);
+        }
+
+        /// <summary>Writes a piece of the source layout, shifted or dropped where the partition plan says so.</summary>
+        void Put(long offset, byte[] buf, int bufOff, int len, bool zero)
+        {
+            while (len > 0)
+            {
+                long delta = 0, stop = offset + len;
+                bool drop = false;
+                if (plan != null)
+                {
+                    if (plan.DropFrom >= 0)
+                    {
+                        if (offset >= plan.DropFrom) drop = true;
+                        else if (stop > plan.DropFrom) stop = plan.DropFrom;
+                    }
+                    foreach (long[] m in plan.Moves)
+                    {
+                        if (offset >= m[0] && offset < m[1]) { delta = m[2]; drop = false; if (stop > m[1]) stop = m[1]; break; }
+                        if (m[0] > offset && m[0] < stop) stop = m[0];
+                    }
+                }
+                int n = (int)(stop - offset);
+                if (!drop) dev.WriteAt(offset + delta, zero ? zeros : buf, zero ? 0 : bufOff, n);
+                offset += n; bufOff += n; len -= n;
+            }
         }
 
         public void WriteZeros(long offset, long len)
@@ -562,23 +801,84 @@ namespace DiskDuplicator
             while (len > 0)
             {
                 int n = (int)Math.Min(len, zeros.Length);
-                dev.WriteAt(offset, zeros, 0, n);
+                Put(offset, null, 0, n, true);
                 offset += n; len -= n;
             }
         }
 
-        public void Complete()
+        void WriteTable(byte[] firstChunk, byte[] backup, int len)
         {
-            if (first != null) dev.WriteAt(0, first, 0, firstLen);
+            if (backup != null) dev.WriteAt(plan.BackupOffset, backup, 0, backup.Length);
+            dev.WriteAt(0, firstChunk, 0, len);
             dev.Flush();
             if (dev.IsDevice) Native.Ioctl(dev.Handle, Native.IOCTL_DISK_UPDATE_PROPERTIES);
+        }
+
+        public void Complete()
+        {
+            if (first == null || plan == null)
+            {
+                if (first != null) dev.WriteAt(0, first, 0, firstLen);
+                dev.Flush();
+                if (dev.IsDevice) Native.Ioctl(dev.Handle, Native.IOCTL_DISK_UPDATE_PROPERTIES);
+                return;
+            }
+            Unlock();
+            if (plan.TempFirst != null)
+            {
+                WriteTable(plan.TempFirst, plan.TempBackup, firstLen);
+                bool ok = false;
+                try { ok = ExtendFileSystem(); } catch (Exception) { }
+                log(L.F(ok ? "log.grow.ok" : "log.grow.fsfail", Fmt.Size(plan.GrowLength)));
+                foreach (DiskInfo d in DiskEnumerator.List())
+                    if (d.Number == diskNumber) LockVolumes(d);
+            }
+            // After the file system was extended only the table itself is rewritten: on small disks the first chunk
+            // also holds the start of the first partition, whose boot sector has just been updated.
+            WriteTable(plan.FinalFirst, plan.FinalBackup, plan.TempFirst != null ? plan.TableLength : firstLen);
+        }
+
+        /// <summary>Waits for Windows to mount the grown partition, then asks NTFS to take the new space.</summary>
+        bool ExtendFileSystem()
+        {
+            for (int attempt = 0; attempt < 40; attempt++)
+            {
+                Thread.Sleep(500);
+                VolumeInfo vol = null;
+                foreach (DiskInfo d in DiskEnumerator.List())
+                    if (d.Number == diskNumber)
+                        foreach (VolumeInfo v in d.Volumes)
+                            if (v.Offset == plan.GrowOffset && v.Length == plan.GrowLength) vol = v;
+                if (vol == null) continue;
+                using (SafeFileHandle h = Native.CreateFileW(vol.Name.TrimEnd('\\'), Native.GENERIC_READ | Native.GENERIC_WRITE, Native.SHARE_RW, IntPtr.Zero, Native.OPEN_EXISTING, 0, IntPtr.Zero))
+                {
+                    if (h.IsInvalid) continue;
+                    byte[] nt = new byte[128];
+                    if (!Native.IoctlOut(h, Native.FSCTL_GET_NTFS_VOLUME_DATA, nt)) { if (attempt < 10) continue; return false; }
+                    int bps = BitConverter.ToInt32(nt, 40);
+                    if (bps < 512) return false;
+                    long sectors = plan.GrowLength / bps;
+                    if (sectors - 1 <= BitConverter.ToInt64(nt, 8)) return true;        // already this size
+                    int ret;
+                    for (int k = 0; k < 2; k++)
+                    {
+                        long want = sectors - k;
+                        if (Native.DeviceIoControl(h, FSCTL_EXTEND_VOLUME, (byte*)&want, 8, null, 0, out ret, IntPtr.Zero))
+                        {
+                            Native.FlushFileBuffers(h);
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+            }
+            return false;
         }
 
         public void Dispose()
         {
             if (dev != null) { dev.Dispose(); dev = null; }
-            foreach (SafeFileHandle h in locks) h.Dispose();
-            locks.Clear();
+            Unlock();
         }
     }
 }

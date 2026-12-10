@@ -21,6 +21,7 @@ One file, about 160 KB, Windows 10/11 x64. No installation — download and run.
 | **Disk health** | Shows health, temperature, running time, SSD wear and all S.M.A.R.T. attributes of every drive |
 
 - **The system disk is copied while Windows is running.** NTFS volumes are read from a Volume Shadow Copy (VSS) snapshot, so the copy is consistent.
+- **Fits a larger disk**: when the target is bigger than the source, the main partition is extended to use all of it. One switch turns this off.
 - **Whole disk, every partition**: partition table (GPT or MBR), EFI system partition, Windows, recovery partition, and anything else, including non-Windows partitions.
 - **Free space is skipped** on NTFS volumes, so image size and copy time follow the used space, not the disk size.
 - **Encryption**: AES-256-GCM with a key derived from your password (PBKDF2-HMAC-SHA256).
@@ -134,12 +135,43 @@ Everything on the target disk is replaced.
 2. Pick the source and the target disk.
 3. Press **Clone**, tick the confirmation box and confirm.
 
+### A target larger than the source
+
+Both **File → Disk** and **Disk → Disk** have the option **Use all the space of the target disk**. It is on by default.
+
+- **On.** The main partition is extended to fill the new disk. Example: a 32 GB disk written to a 120 GB one gives a 120 GB drive, ready to use.
+- **Off.** The partitions keep their original sizes. In the same example 32 GB are used and 88 GB stay unallocated; you can extend or partition them later in Windows Disk Management.
+
+How it works:
+
+- On a GPT disk the last data partition grows — on a Windows disk that is `C:`. Partitions that follow it, usually the small recovery partition, are moved to the end of the disk.
+- On an MBR disk the last partition grows, if it is NTFS.
+- The file system is extended together with the partition. This works for NTFS.
+
+When it does not apply, the disk is still written correctly and the extra space stays unallocated; the log says so:
+
+- the disk has no partition of a suitable type (for example Linux partitions, or an MBR disk with an extended partition);
+- the partition was enlarged but its file system could not be extended (not NTFS, or a locked BitLocker volume). Extend the volume in Disk Management.
+
+With a target of the same size nothing is changed.
+
 ### Restoring the system disk
 
 Windows cannot be overwritten from inside itself, and the program refuses to try. To restore the disk Windows boots from, use one of these:
 
 - Boot from a WinPE rescue drive that includes .NET Framework 4.x (for example Win10XPE or Hiren's BootCD PE), and run `DiskDuplicator.exe` from there.
 - Connect the disk to another computer and restore it there.
+
+### Options
+
+The options are folded away under **Options**; click the heading to open them. The small **i** next to an option explains it when you point at it. The password field has an eye button that shows what you typed.
+
+### When the job is finished
+
+Two of the options apply to backup, restore and clone alike:
+
+- **Play a sound when finished** (on by default). A short quiet signal marks the start. A longer and louder one, about five seconds, marks a successful finish; if the program window is not in front, it repeats once a minute until you return to the window. Turning the option off silences both.
+- **Shut down the computer when finished** (off by default). After a successful run a 60-second countdown starts, with a **Cancel shutdown** button. After an error or a stop the computer stays on, so the message remains on screen. The shutdown is not forced: a program with unsaved work can hold it.
 
 ## Safety checks
 
@@ -156,7 +188,7 @@ Writing to a disk then requires an explicit confirmation: a dialog naming the di
 ## Limitations
 
 - **Whole disks only.** Individual partitions cannot be selected.
-- **The target must not be smaller than the source disk**, even if the source is mostly empty. A larger target works; the extra space is left unallocated.
+- **The target must not be smaller than the source disk**, even if the source is mostly empty. A larger target works, see [A target larger than the source](#a-target-larger-than-the-source). On an MBR disk no more than 2 TB can be used.
 - **A clone keeps the source's disk identifier.** While both disks are attached to one computer, Windows keeps one of them offline.
 - **Snapshots and free-space skipping are NTFS only.** Other partitions (EFI, FAT32, exFAT, Linux) are copied as they are, in full.
 - **Dynamic disks, Storage Spaces and BitLocker**: copied as raw sectors. A BitLocker volume is read through the snapshot in unlocked form, so the image holds decrypted data — protect it with a password. This case has not been tested.
@@ -164,7 +196,7 @@ Writing to a disk then requires an explicit confirmation: a dialog naming the di
 
 ## Testing status
 
-Automated tests cover the image format and the copy engine (20 checks) and a real-disk run on two virtual disks: clone, image, restore, file-by-file comparison and `chkdsk`. A live 477 GB NVMe system disk was imaged and verified.
+Automated tests cover the image format and the copy engine (20 checks) and a real-disk run on two virtual disks: clone, image, restore, file-by-file comparison and `chkdsk`. Writing to a larger disk was tested on virtual disks, 1 GB to 3 GB, with GPT (data partition followed by a recovery partition) and MBR layouts, with the option on and off (55 checks). A live 477 GB NVMe system disk was imaged and verified.
 
 The self-update was run end to end against a real release: download, verification, replacement, restart of the new file.
 
@@ -179,8 +211,8 @@ DiskDuplicator.exe list
 DiskDuplicator.exe health
 DiskDuplicator.exe update [check]
 DiskDuplicator.exe backup  disk:1 D:\backup.ddup --password "secret" [--no-compress] [--no-vss] [--no-smart]
-DiskDuplicator.exe restore D:\backup.ddup disk:2 --password "secret" --yes
-DiskDuplicator.exe clone   disk:1 disk:2 --yes
+DiskDuplicator.exe restore D:\backup.ddup disk:2 --password "secret" --yes [--no-grow]
+DiskDuplicator.exe clone   disk:1 disk:2 --yes [--no-grow]
 DiskDuplicator.exe verify  D:\backup.ddup --password "secret"
 ```
 
@@ -190,6 +222,8 @@ DiskDuplicator.exe verify  D:\backup.ddup --password "secret"
 | `--no-compress` | Store blocks uncompressed |
 | `--no-vss` | Read volumes directly, without a snapshot |
 | `--no-smart` | Copy free space too |
+| `--no-grow` | Keep the original partition sizes on a larger target |
+| `--shutdown` | Shut the computer down one minute after a successful run |
 | `--yes` | Required to overwrite a disk |
 | `--log file` | Write the log to a file |
 | `--lang en\|ru` | Language of messages |
@@ -256,6 +290,8 @@ This also builds `build\DiskDuplicator.test.exe`, a variant that starts without 
   `build\test-update.ps1 -Dir <empty folder>`
 - **Real-disk test**, from an elevated prompt. It creates two 1 GB VHD files in the folder and touches only those:
   `build\test-disks.ps1 -Dir <empty folder> -Exe dist\DiskDuplicator.exe`
+- **Larger-target test**, from an elevated prompt. It creates 1 GB and 3 GB VHD files in the folder and touches only those:
+  `build\test-grow.ps1 -Dir <empty folder> -Exe dist\DiskDuplicator.exe`
 
 ## Project layout
 
@@ -268,6 +304,7 @@ This also builds `build\DiskDuplicator.test.exe`, a variant that starts without 
 | `src/Engine.cs` | Backup, restore, clone, verify |
 | `src/Health.cs` | S.M.A.R.T. and NVMe health reading |
 | `src/Updater.cs` | Update check and self-replacement |
+| `src/Sounds.cs` | Start and finish signals, synthesized at run time |
 | `src/Ui.cs`, `src/MainWindow.xaml` | Interface |
 | `src/Strings.cs` | English and Russian texts |
 | `src/Program.cs` | Entry point and command line |

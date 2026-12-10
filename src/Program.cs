@@ -11,9 +11,9 @@ namespace DiskDuplicator
 #if OLDVERSION
         public const string Version = "1.9.0";      // test builds only: lets the updater be tried against a real release
 #else
-        public const string Version = "2.1.0";
+        public const string Version = "2.2.0";
 #endif
-        public static bool Demo, DemoUpdate;
+        public static bool Demo, DemoUpdate, DemoOptions;
 
         public static bool IsAdmin()
         {
@@ -54,6 +54,7 @@ namespace DiskDuplicator
             if (args.Length > 3) L.Ru = args[3] == "ru";
             Demo = args.Length > 0;
             DemoUpdate = args.Length > 4 && args[4] == "update";
+            DemoOptions = args.Length > 4 && args[4] == "options";
             Updater.CleanupOld();
             MainUi ui = new MainUi();
             if (args.Length > 1)
@@ -86,7 +87,7 @@ namespace DiskDuplicator
         {
             List<string> pos = new List<string>();
             string password = null, logPath = null;
-            bool yes = false, compress = true, vss = true, smart = true;
+            bool yes = false, compress = true, vss = true, smart = true, growDisk = true, shutdown = false;
             for (int i = 0; i < args.Length; i++)
             {
                 string a = args[i];
@@ -97,6 +98,8 @@ namespace DiskDuplicator
                 else if (a == "--no-compress") compress = false;
                 else if (a == "--no-vss") vss = false;
                 else if (a == "--no-smart") smart = false;
+                else if (a == "--no-grow") growDisk = false;
+                else if (a == "--shutdown") shutdown = true;
                 else pos.Add(a);
             }
 
@@ -147,7 +150,7 @@ namespace DiskDuplicator
                 }
 
                 JobSpec spec = new JobSpec();
-                spec.Password = password; spec.Compress = compress; spec.Vss = vss; spec.Smart = smart;
+                spec.Password = password; spec.Compress = compress; spec.Vss = vss; spec.Smart = smart; spec.Grow = growDisk;
                 if (cmd == "backup" && pos.Count == 3) { spec.Mode = JobMode.Backup; spec.Source = pos[1]; spec.Target = pos[2]; }
                 else if (cmd == "restore" && pos.Count == 3) { spec.Mode = JobMode.Restore; spec.Source = pos[1]; spec.Target = pos[2]; }
                 else if (cmd == "clone" && pos.Count == 3) { spec.Mode = JobMode.Clone; spec.Source = pos[1]; spec.Target = pos[2]; }
@@ -155,7 +158,7 @@ namespace DiskDuplicator
                 else
                 {
                     log("Usage: list | health | update [check] | backup <disk:N|file> <image.ddup> | restore <image.ddup> <disk:N|file> --yes | clone <src> <dst> --yes | verify <image.ddup>");
-                    log("Options: --password P  --no-compress  --no-vss  --no-smart  --log file  --lang en|ru");
+                    log("Options: --password P  --no-compress  --no-vss  --no-smart  --no-grow  --shutdown  --log file  --lang en|ru");
                     return 2;
                 }
                 if ((spec.Mode == JobMode.Restore || spec.Mode == JobMode.Clone) && Jobs.IsDisk(spec.Target) && !yes)
@@ -169,6 +172,13 @@ namespace DiskDuplicator
                 ctx.Log = log;
                 DateTime t0 = DateTime.UtcNow;
                 Jobs.Run(spec, ctx);
+                if (shutdown && spec.Mode != JobMode.Verify)
+                {
+                    log(L.T("log.shutdown"));
+                    System.Diagnostics.ProcessStartInfo off = new System.Diagnostics.ProcessStartInfo("shutdown.exe", "/s /t 60");
+                    off.UseShellExecute = false; off.CreateNoWindow = true;
+                    System.Diagnostics.Process.Start(off);
+                }
                 log("OK  " + Fmt.Time(DateTime.UtcNow - t0));
                 return 0;
             }

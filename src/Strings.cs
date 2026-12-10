@@ -114,6 +114,22 @@ namespace DiskDuplicator
             A("hint.password.open", "Needed only when the image is encrypted.", "Нужен, только если образ зашифрован.");
             A("opt.compress", "Compress the image", "Сжимать образ");
             A("opt.vss", "Use a snapshot (VSS) to copy volumes that are in use", "Использовать снимок (VSS) для копирования занятых томов");
+            A("opt.sound", "Play a sound when finished", "Воспроизвести звук по завершении");
+            A("opt.shutdown", "Shut down the computer when finished", "Выключить компьютер по завершении");
+            A("tip.showpwd", "Show the password", "Показать пароль");
+            A("tip.hidepwd", "Hide the password", "Скрыть пароль");
+            A("hint.compress", "Makes the image file smaller at the cost of a little more processor time. Data that is already compressed, such as video and archives, barely shrinks.",
+                               "Файл образа получается меньше ценой небольшой нагрузки на процессор. Уже сжатые данные, например видео и архивы, почти не уменьшаются.");
+            A("hint.vss", "Windows takes a snapshot of each volume, so files that are open or changing are copied in a consistent state. Needed for the system disk. When off, volumes are read as they are at the moment of copying.",
+                          "Windows делает снимок каждого тома, поэтому открытые и изменяющиеся файлы копируются в согласованном состоянии. Нужно для системного диска. Если отключить, тома читаются как есть на момент копирования.");
+            A("hint.smart", "Only the used part of NTFS volumes is copied: the job is faster and the image is smaller. Turn off to copy every sector, for example to keep deleted files recoverable.",
+                            "Копируется только занятая часть томов NTFS: быстрее и образ меньше. Отключите, чтобы копировать все секторы, например ради возможности восстановить удалённые файлы.");
+            A("run.shutdown", "The computer will shut down in {0} s", "Компьютер выключится через {0} с");
+            A("btn.noshutdown", "Cancel shutdown", "Отменить выключение");
+            A("log.shutdown", "The computer shuts down in one minute. To cancel: shutdown /a", "Компьютер выключится через минуту. Отмена: shutdown /a");
+            A("opt.grow", "Use all the space of the target disk", "Использовать всё пространство целевого диска");
+            A("hint.grow", "When the target is larger, the main partition is extended to fill it. Turn off to keep the original partition sizes and leave the rest unallocated.",
+                           "Если целевой диск больше, основной раздел расширяется на всё место. Отключите, чтобы сохранить исходные размеры разделов, а остальное оставить нераспределённым.");
             A("opt.smart", "Skip free space on NTFS volumes", "Пропускать свободное место на томах NTFS");
             A("btn.browse", "Browse", "Обзор");
             A("btn.refresh", "Refresh", "Обновить");
@@ -159,6 +175,11 @@ namespace DiskDuplicator
             A("log.source", "Source: {0}, {1}", "Источник: {0}, {1}");
             A("log.target", "Target: {0}, {1}", "Цель: {0}, {1}");
             A("log.larger", "The target is larger than the source; the extra space stays unallocated.", "Цель больше источника; лишнее место останется нераспределённым.");
+            A("log.grow.ok", "The main partition now takes the whole disk: {0}", "Основной раздел расширен на весь диск: {0}");
+            A("log.grow.fsfail", "The partition was enlarged to {0}, but the file system could not be extended automatically. Extend the volume in Disk Management.",
+                                 "Раздел увеличен до {0}, но расширить файловую систему автоматически не удалось. Расширьте том в «Управлении дисками».");
+            A("log.grow.none", "No partition on this disk can be extended automatically; the extra space stays unallocated.",
+                               "На этом диске нет раздела, который можно расширить автоматически; лишнее место останется нераспределённым.");
             A("log.vss", "Creating a snapshot of volume {0}…", "Создаётся снимок тома {0}…");
             A("log.vssfail", "Snapshot of {0} failed ({1}); the volume is copied as is.", "Снимок тома {0} не создан ({1}); том копируется как есть.");
             A("log.used", "Volume {0} — {1} in use of {2}", "Том {0} — занято {1} из {2}");
