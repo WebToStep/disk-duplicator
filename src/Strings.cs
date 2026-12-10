@@ -115,6 +115,8 @@ namespace DiskDuplicator
             A("opt.compress", "Compress the image", "Сжимать образ");
             A("opt.vss", "Use a snapshot (VSS) to copy volumes that are in use", "Использовать снимок (VSS) для копирования занятых томов");
             A("opt.sound", "Play a sound when finished", "Воспроизвести звук по завершении");
+            A("run.tgl.sound", "Sound when finished", "Звук по завершении");
+            A("run.tgl.shutdown", "Shut down when finished", "Выключить по завершении");
             A("opt.shutdown", "Shut down the computer when finished", "Выключить компьютер по завершении");
             A("health.badge.hint", "Estimate from S.M.A.R.T. data. Click for details.", "Оценка по данным S.M.A.R.T. Нажмите, чтобы открыть подробности.");
             A("verify.ok", "The image is intact", "Образ цел");
