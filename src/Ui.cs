@@ -210,6 +210,7 @@ namespace DiskDuplicator
             txtPwd1.TextChanged += delegate { if (pwdShown) pwd1.Password = txtPwd1.Text; };
             txtPwd2.TextChanged += delegate { if (pwdShown) pwd2.Password = txtPwd2.Text; };
             if (Program.DemoOptions) ShowOptions(true);
+            InitReportSetting();
             chkSound = Get<CheckBox>("ChkSound");
             tglSound = Get<CheckBox>("TglSound"); tglShutdown = Get<CheckBox>("TglShutdown"); runToggles = Get<FrameworkElement>("RunToggles");
             // The setup checkboxes stay the single source of truth: a switch only writes through to its checkbox.
@@ -431,6 +432,11 @@ namespace DiskDuplicator
             Get<FrameworkElement>("InfoSmart").ToolTip = L.T("hint.smart"); Get<FrameworkElement>("InfoGrow").ToolTip = L.T("hint.grow");
             btnEye.ToolTip = L.T(pwdShown ? "tip.hidepwd" : "tip.showpwd");
             chkShutdown.Content = L.T("opt.shutdown"); chkSound.Content = L.T("opt.sound");
+            Get<TextBlock>("LblReports").Text = L.T("opt.reports");
+            radReportsAsk.Content = L.T("opt.reports.ask"); radReportsAlways.Content = L.T("opt.reports.always"); radReportsNever.Content = L.T("opt.reports.never");
+            Get<FrameworkElement>("InfoReports").ToolTip = L.T("hint.reports");
+            Get<Button>("BtnResetId").Content = L.T("opt.resetid"); Get<FrameworkElement>("InfoResetId").ToolTip = L.T("hint.resetid");
+            Get<TextBlock>("TxtResetDone").Text = "";
             tglSound.Content = L.T("run.tgl.sound"); tglShutdown.Content = L.T("run.tgl.shutdown");
             btnBrowseSrc.Content = L.T("btn.browse"); btnBrowseDst.Content = L.T("btn.browse");
             btnRefresh.Content = L.T("btn.refresh");
@@ -1197,6 +1203,41 @@ namespace DiskDuplicator
             ShowDetails(!ok);
         }
 
+        RadioButton radReportsAsk, radReportsAlways, radReportsNever;
+        bool reportSettingReady;
+
+        /// <summary>The error report setting in Options: the three choices write SendReports at once; "never" also deletes the waiting reports.
+        /// Screenshots (demo) show "ask" and change nothing.</summary>
+        void InitReportSetting()
+        {
+            radReportsAsk = Get<RadioButton>("RadReportsAsk");
+            radReportsAlways = Get<RadioButton>("RadReportsAlways");
+            radReportsNever = Get<RadioButton>("RadReportsNever");
+            string how = "ask";
+            if (!Program.Demo) { try { how = ErrorReport.SendReports; } catch (Exception) { } }
+            (how == "always" ? radReportsAlways : how == "never" ? radReportsNever : radReportsAsk).IsChecked = true;
+            radReportsAsk.Checked += delegate { SetReportSetting("ask"); };
+            radReportsAlways.Checked += delegate { SetReportSetting("always"); };
+            radReportsNever.Checked += delegate { SetReportSetting("never"); };
+            Get<Button>("BtnResetId").Click += delegate
+            {
+                if (!Program.Demo) { try { ErrorReport.ResetInstallId(); } catch (Exception) { } }
+                Get<TextBlock>("TxtResetDone").Text = L.T("opt.resetid.done");
+            };
+            reportSettingReady = true;
+        }
+
+        void SetReportSetting(string how)
+        {
+            if (!reportSettingReady || Program.Demo) return;
+            try
+            {
+                ErrorReport.SendReports = how;
+                if (how == "never") ErrorReport.ClearOutbox();
+            }
+            catch (Exception) { }
+        }
+
         void ShowOptions(bool open)
         {
             optionsBody.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
@@ -1232,6 +1273,9 @@ namespace DiskDuplicator
 
         /// <summary>For crash reports, callable from any thread: the disks last listed and the paths of the running job (only used for scrubbing).</summary>
         public IList<DiskInfo> KnownDisks { get { List<DiskInfo> d = lastDisks; return d == null ? null : new List<DiskInfo>(d); } }
+
+        /// <summary>What the last job met (an image's volume labels and host name, the disks it opened); only used for scrubbing.</summary>
+        public ReportSecrets KnownSecrets { get { JobContext c = ctx; return c != null ? c.Secrets : null; } }
 
         public IList<string> KnownPaths
         {
@@ -1275,7 +1319,8 @@ namespace DiskDuplicator
                 if (spec == null) return;
                 DiskInfo s = FindDisk(spec.Source), d = spec.Mode == JobMode.Verify ? null : FindDisk(spec.Target);
                 List<string> log = new List<string>(txtLog.Text.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries));
-                ErrorReport r = ErrorReport.FromJob(err, spec, s, d, FindHealth(s), FindHealth(d), log, ctx != null ? ctx.Phase : -1, progress.Value / 1000.0);
+                ErrorReport r = ErrorReport.FromJob(err, spec, s, d, FindHealth(s), FindHealth(d), log, ctx != null ? ctx.Phase : -1, progress.Value / 1000.0,
+                                                    KnownDisks, KnownSecrets);
                 ShowReport(r, Program.Demo ? "ask" : ErrorReport.SendReports);
             }
             catch (Exception) { }
@@ -1299,7 +1344,7 @@ namespace DiskDuplicator
         {
             ErrorReport r = pendingReport;
             if (r == null) return;
-            if (chkReportAlways.IsChecked == true && !Program.Demo) { try { ErrorReport.SendReports = "always"; } catch (Exception) { } }
+            if (chkReportAlways.IsChecked == true && !Program.Demo) { try { ErrorReport.SendReports = "always"; radReportsAlways.IsChecked = true; } catch (Exception) { } }
             StartSend(r);
         }
 
@@ -1324,7 +1369,8 @@ namespace DiskDuplicator
                 Window.Dispatcher.BeginInvoke(new Action(delegate
                 {
                     if (token != reportToken) return;       // the user went back
-                    ShowReportResult(id != null ? L.F("rep.sent", id) : L.T("rep.queued"));
+                    if (r.Outcome == "refused") { reportRow.Visibility = Visibility.Collapsed; return; }
+                    ShowReportResult(id != null ? L.F("rep.sent", id) : L.T(r.Outcome == "duplicate" ? "rep.dup" : "rep.queued"));
                 }));
             });
         }
@@ -1465,6 +1511,9 @@ namespace DiskDuplicator
                     btnCancel.Content = L.T("btn.stop");
                     Window.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate { flowActive = true; BuildFlow(); UpdateMap(0.427, true); }));
                 }
+                // the options screenshot shows the whole open Options section, the error report setting at its end included
+                if (Program.DemoOptions && !demoRun)
+                    Window.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate { ((ScrollViewer)setupPanel).ScrollToEnd(); }));
                 DispatcherTimer shot = new DispatcherTimer();
                 shot.Interval = TimeSpan.FromSeconds(2.3);
                 shot.Tick += delegate

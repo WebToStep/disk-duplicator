@@ -78,6 +78,31 @@ $rep = "$Dir\reports"
 try {
     $env:DD_REPORTS_DIR = $rep
     Check 'report self-test' (((Run @('report-selftest','--log',"`"$Dir\rs.log`"")) -eq 0) -and (LogHas "$Dir\rs.log" 'report selftest OK'))
+    Check 'report self-test: I2 audit leak strings and real log lines' (LogHas "$Dir\rs.log" 'case I2 paths, accounts, addresses, log lines: ok')
+    Check 'report self-test: C1 image of another PC, I1 labels of disks the job met' (LogHas "$Dir\rs.log" 'case C1 image host and labels, I1 disks met by the job: ok')
+    Check 'report self-test: M1 address, M3 once per error, M6 claim, M12 never sends nothing' (LogHas "$Dir\rs.log" 'case M1 M3 M6 M12 sending: ok')
+} finally { Remove-Item Env:\DD_REPORTS_DIR -ErrorAction SilentlyContinue }
+# C1 through the command line: an image of a file in a folder with spaces, cut short, fails verify after its description was logged.
+# The description holds the source file name and the host name; the report must hold neither. I2: a missing file in that folder.
+$pd = "$Dir\Ivan Petrov Docs"; $rep4 = "$Dir\rep4"
+New-Item -ItemType Directory -Force $pd | Out-Null
+[IO.File]::WriteAllBytes("$pd\tax return 2025.img", [byte[]]$b)
+try {
+    $env:DD_REPORTS_DIR = $rep4
+    Check 'C1: backup of a file with spaces in its name' ((Run @('backup',"`"$pd\tax return 2025.img`"","`"$pd\laptop backup.ddup`"",'--lang','en')) -eq 0)
+    $li = [IO.File]::ReadAllBytes("$pd\laptop backup.ddup"); [IO.File]::WriteAllBytes("$pd\laptop backup.ddup", $li[0..($li.Length-300)])
+    Check 'C1: verify of the cut image fails' ((Run @('verify',"`"$pd\laptop backup.ddup`"",'--lang','en','--log',"`"$Dir\c1.log`"")) -eq 1)
+    Check 'C1: the log shows the host and the file name' ((LogHas "$Dir\c1.log" "on $env:COMPUTERNAME") -and (LogHas "$Dir\c1.log" 'tax return 2025.img'))
+    Check 'I2: backup of a missing file in a folder with spaces fails' ((Run @('backup',"`"$pd\missing medical record.img`"","`"$Dir\m.ddup`"",'--lang','en')) -eq 1)
+    $c1 = @(Get-ChildItem $rep4 -Filter '*.json' -ErrorAction SilentlyContinue)
+    $c1leak = @()
+    foreach ($f in $c1) {
+        $t = [IO.File]::ReadAllText($f.FullName)
+        foreach ($s in @('Ivan', 'Petrov', 'tax return', 'laptop backup', 'medical record', (Split-Path $Dir -Leaf))) { if ($t.IndexOf($s, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $c1leak += $s } }
+        if ($t -match ('(?i)(?<![\p{L}\p{N}])' + [regex]::Escape($env:COMPUTERNAME) + '(?![\p{L}\p{N}])')) { $c1leak += 'computer name' }
+    }
+    Check 'C1/I2: two reports written, no host, file or folder name in them' ($c1.Count -eq 2 -and $c1leak.Count -eq 0)
+    if ($c1leak.Count -gt 0) { "      leaked: $($c1leak -join ', ')" }
 } finally { Remove-Item Env:\DD_REPORTS_DIR -ErrorAction SilentlyContinue }
 Add-Type -AssemblyName System.Web.Extensions
 $jsr = New-Object System.Web.Script.Serialization.JavaScriptSerializer
@@ -150,6 +175,8 @@ try {
     Check 'report url: local http allowed with DD_REPORT_URL' (((Run @('report-url','--log',"`"$Dir\u1.log`"")) -eq 0) -and (LogHas "$Dir\u1.log" 'report url: ok'))
     $env:DD_REPORT_URL = 'http://example.com/v1/report'
     Check 'report url: other plain http refused' (((Run @('report-url','--log',"`"$Dir\u2.log`"")) -eq 0) -and (LogHas "$Dir\u2.log" 'report url: none'))
+    $env:DD_REPORT_URL = 'http://localhost:1@evil.example/v1/report'
+    Check 'M1 report url: loopback name with user info pointing elsewhere refused' (((Run @('report-url','--log',"`"$Dir\u4.log`"")) -eq 0) -and (LogHas "$Dir\u4.log" 'report url: none'))
     $env:DD_REPORT_URL = "http://127.0.0.1:$port/v1/report"
 
     # failed job with --send-report: one POST, correct header and body, id shown
@@ -174,6 +201,15 @@ try {
     Check 'no flag: nothing received' ((RxCount) -eq 1)
     Check 'no flag: local copy written' ((CountJson $rep2) -eq 2)
     Check 'no flag: not queued' ((CountJson "$rep2\outbox") -eq 0)
+
+    # M12: SendReports = never (kept in the reports folder in test mode, the registry is not touched) wins over --send-report
+    [IO.File]::WriteAllText("$rep2\send-reports", 'never')
+    $e7 = Run @('backup',"`"$Dir\missing.img`"","`"$Dir\e7.ddup`"",'--send-report','--lang','en','--log',"`"$Dir\s7.log`"")
+    Check 'M12 never: still exits 1' ($e7 -eq 1)
+    Check 'M12 never: nothing received' ((RxCount) -eq 1)
+    Check 'M12 never: not queued' ((CountJson "$rep2\outbox") -eq 0)
+    Check 'M12 never: local copy written' ((CountJson $rep2) -eq 3)
+    Remove-Item "$rep2\send-reports"
 } finally {
     $tcp.Stop()
     try { [void]$ps.EndInvoke($async) } catch { }
@@ -185,7 +221,7 @@ try {
     Check 'offline: exits 1' ($e3 -eq 1)
     Check 'offline: report queued in the outbox' ((CountJson "$rep2\outbox") -eq 1)
     Check 'offline: queued line in the log' (LogHas "$Dir\s3.log" 'will be sent at the next start')
-    Check 'offline: local copy written' ((CountJson $rep2) -eq 3)
+    Check 'offline: local copy written' ((CountJson $rep2) -eq 4)
 
     # the placeholder address (CHANGE-ME) and no DD_REPORT_URL: no request is made at all, the report is queued
     Remove-Item Env:\DD_REPORT_URL -ErrorAction SilentlyContinue
