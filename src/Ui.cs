@@ -188,6 +188,8 @@ namespace DiskDuplicator
             btnHealthRefresh = Get<Button>("BtnHealthRefresh");
             navHealth.Checked += delegate { healthView = true; setupPanel.Visibility = Visibility.Collapsed; healthPanel.Visibility = Visibility.Visible; LoadHealth(); };
             btnHealthRefresh.Click += delegate { LoadHealth(); };
+            listSrc.AddHandler(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, new RoutedEventHandler(OnDiskListButton));
+            listDst.AddHandler(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, new RoutedEventHandler(OnDiskListButton));
             btnDetails.Click += delegate { ShowDetails(logBox.Visibility != Visibility.Visible); };
             flow.SizeChanged += delegate { BuildFlow(); };
             for (int i = 0; i < MapCells; i++)
@@ -383,7 +385,16 @@ namespace DiskDuplicator
             LoadBadges(disks);
         }
 
-        /// <summary>Reads drive health in the background and puts a warning badge on cards that need one; the list is never held up.</summary>
+        /// <summary>The health percentage on a disk card: opens the Disk health page (not while a job runs, when navigation is off).</summary>
+        void OnDiskListButton(object sender, RoutedEventArgs e)
+        {
+            FrameworkElement b = e.OriginalSource as FrameworkElement;
+            if (b == null || !"health".Equals(b.Tag)) return;
+            e.Handled = true;
+            if (navHealth.IsEnabled) navHealth.IsChecked = true;
+        }
+
+        /// <summary>Reads drive health in the background and shows the health percentage on the cards; the list is never held up.</summary>
         void LoadBadges(List<DiskInfo> disks)
         {
             int request = ++badgeRequest;
@@ -392,7 +403,7 @@ namespace DiskDuplicator
             Task<List<HealthReport>> t = Task.Factory.StartNew<List<HealthReport>>(delegate { return Health.ReadAll(); });
             t.ContinueWith(delegate(Task<List<HealthReport>> done)
             {
-                if (done.Exception != null) return;     // not readable (for example without administrator rights): no badge
+                if (done.Exception != null) return;     // not readable (for example without administrator rights): no percentage
                 Window.Dispatcher.BeginInvoke(new Action(delegate { if (request == badgeRequest) ApplyBadges(disks, done.Result); }));
             });
         }
@@ -406,7 +417,7 @@ namespace DiskDuplicator
                 {
                     if (d.Number != r.Disk.Number) continue;
                     string why = r.Notes.Count > 0 ? r.Notes[0] : Health.StatusText(r.Status);
-                    d.SetHealth(r.Status, why + "\n" + L.T("health.badge.hint"));
+                    d.SetHealth(r.Score, why + "\n" + L.T("health.badge.hint"));
                 }
             }
         }
@@ -530,9 +541,11 @@ namespace DiskDuplicator
             left.Children.Add(subText);
             head.Children.Add(left);
             Border badge = new Border();
-            badge.BorderBrush = status; badge.BorderThickness = new Thickness(1); badge.CornerRadius = new CornerRadius(6);
+            int band = Health.Band(r.Score);
+            Brush badgeBrush = band < 0 ? status : Res(band == 0 ? "Good" : band == 1 ? "Warn" : "Danger");     // same colour as the percentage on the disk cards
+            badge.BorderBrush = badgeBrush; badge.BorderThickness = new Thickness(1); badge.CornerRadius = new CornerRadius(6);
             badge.Padding = new Thickness(10, 4, 10, 4); badge.VerticalAlignment = VerticalAlignment.Top; badge.Margin = new Thickness(12, 0, 0, 0);
-            badge.Child = Tb(Health.StatusText(r.Status), status, 11.5, true, false);
+            badge.Child = Tb(r.Score >= 0 ? r.Score + "%  ·  " + Health.StatusText(r.Status) : Health.StatusText(r.Status), badgeBrush, 11.5, true, false);
             Grid.SetColumn(badge, 1);
             head.Children.Add(badge);
             sp.Children.Add(head);
@@ -645,7 +658,7 @@ namespace DiskDuplicator
             HealthReport b = new HealthReport();
             b.Disk = disks[1]; b.Status = 1; b.Kind = "HDD"; b.Firmware = "01.01A01"; b.Ata = true;
             b.Temp = 36; b.Hours = 31544; b.Cycles = 2210;
-            b.Notes.Add(L.F("health.note.realloc", 8));
+            b.Notes.Add(L.F("health.note.realloc", 8)); b.Realloc = 8;
             string[][] rows =
             {
                 new string[] { "01", "1", "200", "200", "51", "0" }, new string[] { "03", "3", "173", "170", "21", "4316" },
@@ -663,6 +676,13 @@ namespace DiskDuplicator
                 b.Attrs.Add(x);
             }
             list.Add(b);
+
+            HealthReport c = new HealthReport();
+            c.Disk = disks[2]; c.Status = 0; c.Kind = "SSD"; c.Firmware = "2.01";
+            c.Temp = 33; c.Hours = 1204; c.Cycles = 310;
+            list.Add(c);
+
+            foreach (HealthReport r in list) Health.ComputeScore(r);
             return list;
         }
 
@@ -803,7 +823,7 @@ namespace DiskDuplicator
             samples.Clear();
             lastPhase = 0; phase0Done = 0; phase0Total = 0;
 
-            cts =new CancellationTokenSource();
+            cts = new CancellationTokenSource();
             ctx = new JobContext();
             ctx.Cancel = cts.Token;
             ctx.Log = delegate(string line) { logQueue.Enqueue(line); };

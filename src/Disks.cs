@@ -28,10 +28,10 @@ namespace DiskDuplicator
     {
         public event PropertyChangedEventHandler PropertyChanged;
 
-        // Health arrives later than the list, so the card is told to redraw its second badge.
-        int healthStatus = -1;
+        // Health arrives later than the list, so the card is told to redraw its percentage.
+        int healthScore = -1;
         string healthTip = "";
-        static readonly System.Windows.Media.Brush WarnBrush = Frozen(0xE2, 0xB4, 0x55), DangerBrush = Frozen(0xE5, 0x60, 0x4D);
+        static readonly System.Windows.Media.Brush GoodBrush = Frozen(0x8D, 0xBF, 0x8B), WarnBrush = Frozen(0xE2, 0xB4, 0x55), DangerBrush = Frozen(0xE5, 0x60, 0x4D);
 
         static System.Windows.Media.Brush Frozen(byte r, byte g, byte b)
         {
@@ -40,18 +40,18 @@ namespace DiskDuplicator
             return br;
         }
 
-        /// <summary>Called on the UI thread with the drive's health: 0 good, 1 caution, 2 bad, -1 unknown.</summary>
-        public void SetHealth(int status, string tip)
+        /// <summary>Called on the UI thread with the drive's health score (0..100, -1 unknown) and the tooltip text.</summary>
+        public void SetHealth(int score, string tip)
         {
-            healthStatus = status; healthTip = tip ?? "";
+            healthScore = score; healthTip = tip ?? "";
             if (PropertyChanged == null) return;
-            foreach (string n in new string[] { "HealthBadge", "HealthBadgeVisibility", "HealthBrush", "HealthTip" })
+            foreach (string n in new string[] { "HealthText", "HealthVisibility", "HealthBrush", "HealthTip" })
                 PropertyChanged(this, new PropertyChangedEventArgs(n));
         }
 
-        public string HealthBadge { get { return healthStatus > 0 ? Health.StatusText(healthStatus) : ""; } }
-        public Visibility HealthBadgeVisibility { get { return healthStatus == 1 || healthStatus == 2 ? Visibility.Visible : Visibility.Collapsed; } }
-        public System.Windows.Media.Brush HealthBrush { get { return healthStatus == 2 ? DangerBrush : WarnBrush; } }
+        public string HealthText { get { return healthScore >= 0 ? healthScore + "%" : ""; } }
+        public Visibility HealthVisibility { get { return healthScore >= 0 ? Visibility.Visible : Visibility.Collapsed; } }
+        public System.Windows.Media.Brush HealthBrush { get { int b = Health.Band(healthScore); return b == 2 ? DangerBrush : b == 1 ? WarnBrush : GoodBrush; } }
         public string HealthTip { get { return healthTip; } }
 
         public int Number;

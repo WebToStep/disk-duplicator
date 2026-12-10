@@ -23,7 +23,7 @@ One file, about 160 KB, Windows 10/11 x64. No installation — download and run.
 - **The system disk is copied while Windows is running.** NTFS volumes are read from a Volume Shadow Copy (VSS) snapshot, so the copy is consistent.
 - **Fits a larger disk**: when the target is bigger than the source, the main partition is extended to use all of it. One switch turns this off.
 - **Verify after writing** (optional): after a restore or clone, everything written is read back from the target disk and compared.
-- **Drives in poor health are flagged**: a **CAUTION** or **BAD** badge appears on the disk cards in every mode, so you see it before you pick a disk.
+- **Every disk card shows a health percentage**: green from 80%, orange from 40 to 79%, red below 40%. You see it before you pick a disk, and a click opens the Disk health page.
 - **Progress on the taskbar icon**, and the computer does not go to sleep while a job runs.
 - **Opening an image**: drop a `.ddup` file on the program window or on `DiskDuplicator.exe`.
 - **Whole disk, every partition**: partition table (GPT or MBR), EFI system partition, Windows, recovery partition, and anything else, including non-Windows partitions.
@@ -56,6 +56,8 @@ Every drive gets one verdict:
 | **BAD** | An attribute has reached its failure threshold, NVMe spare space is below its threshold, or the drive raises a critical warning |
 
 For SSDs the card also shows the life left and the total amount written. A verdict of CAUTION or BAD is a reason to back the drive up now.
+
+The percentage shown next to the verdict, and on every disk card, is the program's own estimate from S.M.A.R.T. counters: the remaining life of an SSD; reallocated, pending and uncorrectable sectors; NVMe media errors and spare space. It is not a value reported by the drive and not a prediction of when a drive will fail. A drive that reports no health data shows no percentage.
 
 The verdict follows common rules of thumb. Raw values of vendor-specific attributes are shown as plain numbers and may need the manufacturer's documentation to interpret.
 
@@ -180,7 +182,7 @@ The options are folded away under **Options**; click the heading to open them. T
 
 **File → Disk** and **Disk → Disk** have the option **Verify after writing**. It is off by default.
 
-- After the data is written, everything that was written is read back from the target disk and compared with the source. This happens before the partition table is made active; afterwards the partition table itself is read back and checked too.
+- After the data is written, everything that was written is read back from the target disk and compared with what was written (checksums taken during the write; the source is not read again). This happens before the partition table is made active; afterwards the partition table itself is read back and checked too.
 - It roughly doubles the time of the job.
 - Free space that was skipped is not read, because nothing was written there.
 - It confirms what the drive returns after the write. On a physical drive that answer may partly come from the drive's own cache, so this is a strong check, not an absolute one.
