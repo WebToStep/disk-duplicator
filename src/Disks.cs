@@ -130,22 +130,7 @@ namespace DiskDuplicator
                     d.SectorSize = BitConverter.ToInt32(geo, 20);
                     d.Size = BitConverter.ToInt64(geo, 24);
                     if (d.Size <= 0) continue;
-
-                    byte[] query = new byte[12];
-                    byte[] desc = new byte[1024];
-                    int ret;
-                    bool ok;
-                    fixed (byte* pq = query, pd = desc)
-                        ok = Native.DeviceIoControl(h, Native.IOCTL_STORAGE_QUERY_PROPERTY, pq, 12, pd, desc.Length, out ret, IntPtr.Zero);
-                    if (ok)
-                    {
-                        string vendor = Ascii(desc, BitConverter.ToInt32(desc, 12));
-                        string product = Ascii(desc, BitConverter.ToInt32(desc, 16));
-                        d.Model = (vendor + " " + product).Trim();
-                        d.Serial = Ascii(desc, BitConverter.ToInt32(desc, 24));
-                        int bus = BitConverter.ToInt32(desc, 28);
-                        if (bus > 0 && bus < BusNames.Length) d.Bus = BusNames[bus];
-                    }
+                    Describe(h, d);
                     foreach (VolumeInfo v in vols)
                     {
                         if (v.DiskNumber != n) continue;
@@ -157,6 +142,32 @@ namespace DiskDuplicator
                 }
             }
             return disks;
+        }
+
+        /// <summary>Model, serial number and bus of an open disk (IOCTL_STORAGE_QUERY_PROPERTY). Left empty when the query fails.</summary>
+        static void Describe(SafeFileHandle h, DiskInfo d)
+        {
+            byte[] query = new byte[12];
+            byte[] desc = new byte[1024];
+            int ret;
+            bool ok;
+            fixed (byte* pq = query, pd = desc)
+                ok = Native.DeviceIoControl(h, Native.IOCTL_STORAGE_QUERY_PROPERTY, pq, 12, pd, desc.Length, out ret, IntPtr.Zero);
+            if (!ok) return;
+            string vendor = Ascii(desc, BitConverter.ToInt32(desc, 12));
+            string product = Ascii(desc, BitConverter.ToInt32(desc, 16));
+            d.Model = (vendor + " " + product).Trim();
+            d.Serial = Ascii(desc, BitConverter.ToInt32(desc, 24));
+            int bus = BitConverter.ToInt32(desc, 28);
+            if (bus > 0 && bus < BusNames.Length) d.Bus = BusNames[bus];
+        }
+
+        /// <summary>Serial number of an open disk, read the same way as List does; "" when unknown.</summary>
+        public static string Serial(SafeFileHandle h)
+        {
+            DiskInfo d = new DiskInfo();
+            Describe(h, d);
+            return d.Serial;
         }
 
         static string Ascii(byte[] b, int off)
@@ -297,6 +308,7 @@ namespace DiskDuplicator
         public int SectorSize = 512;
         public int DiskNumber = -1;
         public string Metadata = "";
+        public string Title = "";       // disk title or file path, for messages
 
         public long BadBytes
         {
@@ -310,6 +322,7 @@ namespace DiskDuplicator
         {
             DiskSource s = new DiskSource();
             s.disk = RawDevice.OpenRead(path);
+            s.Title = path;
             s.Length = s.disk.Length;
             if (s.Length <= 0) { s.Dispose(); throw new IOException(L.T("err.empty")); }
             s.Metadata = "created=" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "\nhost=" + Environment.MachineName +
@@ -323,6 +336,7 @@ namespace DiskDuplicator
             try
             {
                 s.DiskNumber = d.Number;
+                s.Title = d.Title;
                 s.disk = RawDevice.OpenRead(@"\\.\PhysicalDrive" + d.Number);
                 s.Length = s.disk.Length;
                 s.SectorSize = s.disk.SectorSize;
@@ -430,8 +444,17 @@ namespace DiskDuplicator
             finally { Marshal.FreeHGlobal(mem); }
         }
 
-        /// <summary>Fills buf with len bytes from the given disk offset. Returns false (and reads nothing) when the whole range is free space.</summary>
+        /// <summary>
+        /// Fills buf with len bytes from the given disk offset. Returns false (and reads nothing) when the whole range is free space.
+        /// Bad sectors become zeros; a source that cannot be read at all (a file, or a disk that is gone) throws DiskIOException.
+        /// </summary>
         public bool ReadChunk(long offset, byte[] buf, int len)
+        {
+            try { return Read(offset, buf, len); }
+            catch (Win32Exception ex) { throw DiskIOException.Make(false, Title, offset, ex); }
+        }
+
+        bool Read(long offset, byte[] buf, int len)
         {
             long pos = offset, end = offset + len;
             bool any = false;
@@ -473,7 +496,10 @@ namespace DiskDuplicator
             return any;
         }
 
-        /// <summary>Reads from the snapshot; whatever the snapshot refuses to return is taken from the disk itself.</summary>
+        /// <summary>
+        /// Reads from the snapshot; whatever the snapshot refuses to return is taken from the disk itself. Any snapshot error,
+        /// a "device gone" one included, falls back to the disk; only when the disk itself is gone does the read fail.
+        /// </summary>
         void ReadRegion(Region r, long volOff, byte[] buf, int bo, int count)
         {
             try { r.Dev.ReadAt(volOff, buf, bo, count); return; }
@@ -732,12 +758,20 @@ namespace DiskDuplicator
         Action<string> log;
         PartitionPlan plan;
         public long Length;
+        string title = "", path, serial = "";      // serial: to recognise the disk after it reconnects
+        long written;                               // bytes passed to Write
+        // Per Write call, oldest first: { source offset, written before it, WriteCheck mark (3 values) }. Covers the last RewindBytes.
+        readonly List<long[]> marks = new List<long[]>();
+
+        public const int MaxReconnects = 3;
+        const long RewindBytes = 256L << 20;        // written again after a reconnect: the drive may have lost its write cache
 
         public static DiskTarget OpenFile(string path, long length)
         {
             DiskTarget t = new DiskTarget();
             t.dev = RawDevice.OpenWrite(path, length);
             t.Length = length;
+            t.title = t.path = path;
             return t;
         }
 
@@ -747,9 +781,12 @@ namespace DiskDuplicator
             try
             {
                 t.log = log; t.diskNumber = d.Number; t.sourceSize = sourceSize; t.grow = grow;
+                t.title = d.Title; t.serial = d.Serial;
                 int n = t.LockVolumes(d);
                 if (n > 0) log(L.F("log.dismount", n));
-                t.dev = RawDevice.OpenWrite(@"\\.\PhysicalDrive" + d.Number, 0);
+                t.path = @"\\.\PhysicalDrive" + d.Number;
+                t.dev = RawDevice.OpenWrite(t.path, 0);
+                t.dev.Title = t.title;
                 t.Length = t.dev.Length;
                 Native.Ioctl(t.dev.Handle, Native.IOCTL_DISK_DELETE_DRIVE_LAYOUT);
                 Native.Ioctl(t.dev.Handle, Native.IOCTL_DISK_UPDATE_PROPERTIES);
@@ -786,14 +823,18 @@ namespace DiskDuplicator
 
         public void Write(long offset, byte[] buf, int len)
         {
+            Mark(offset);
+            written += len;
             if (deferFirst && offset == 0)
             {
                 // The chunk holding the partition table goes last, so Windows never sees a half-written disk as valid.
+                // After a reconnect it may come again: the plan made the first time stays, as data was already written by it.
+                bool again = first != null;
                 first = new byte[len];
                 Buffer.BlockCopy(buf, 0, first, 0, len);
                 firstLen = len;
                 headLen = len;
-                if (Length > sourceSize)
+                if (!again && Length > sourceSize)
                 {
                     plan = PartitionPlan.Build(first, len, dev.SectorSize, sourceSize, Length, grow);
                     if (plan != null && plan.FinalFirst == null) { if (grow) log(L.T("log.grow.none")); plan = null; }
@@ -818,7 +859,7 @@ namespace DiskDuplicator
             if (t < 0) { headCheck = 0; return; }       // a file system starts at sector 0: nothing here is safe to read back late
             if (t < firstLen)
             {
-                dev.WriteAt(t, first, t, firstLen - t);
+                WriteDev(t, first, t, firstLen - t);
                 check.Add(t, first, t, firstLen - t);
                 headLen = t;
             }
@@ -846,6 +887,8 @@ namespace DiskDuplicator
             if (check == null) check = new WriteCheck();
         }
 
+        public bool Verified { get { return check != null; } }
+
         /// <summary>Writes a piece of the source layout, shifted or dropped where the partition plan says so.</summary>
         void Put(long offset, byte[] buf, int bufOff, int len, bool zero)
         {
@@ -871,11 +914,127 @@ namespace DiskDuplicator
                 int n = (int)(stop - offset);
                 if (!drop)
                 {
-                    dev.WriteAt(offset + delta, zero ? zeros : buf, zero ? 0 : bufOff, n);
+                    WriteDev(offset + delta, zero ? zeros : buf, zero ? 0 : bufOff, n);
                     if (check != null) check.Add(offset + delta, zero ? null : buf, bufOff, n);
                 }
                 offset += n; bufOff += n; len -= n;
             }
+        }
+
+        void WriteDev(long offset, byte[] buf, int bufOff, int len)
+        {
+            try { dev.WriteAt(offset, buf, bufOff, len); }
+            catch (Win32Exception ex) { throw DiskIOException.Make(true, title, offset, ex); }
+        }
+
+        void Mark(long offset)
+        {
+            long[] w = check != null ? check.Mark() : new long[3];
+            marks.Add(new long[] { offset, written, w[0], w[1], w[2] });
+            while (marks.Count > 1 && written - marks[1][1] >= RewindBytes) marks.RemoveAt(0);
+        }
+
+        /// <summary>Whether Reconnect may be tried: disks (it still refuses one without a serial number), and file targets in tests.</summary>
+        public bool CanReconnect
+        {
+            get
+            {
+#if VERIFYTEST
+                if (diskNumber < 0) return TestHooks.FailWriteAt >= 0;
+#endif
+                return diskNumber >= 0;
+            }
+        }
+
+        /// <summary>
+        /// Clone only, after a write failed because the disk dropped off the bus (typically a USB dock resetting). Waits for the
+        /// disk to come back and makes sure it is the same disk: Windows may give its number to another disk after a reset.
+        /// Returns the source offset to go on from: the last RewindBytes before the failed write are written again, because the
+        /// drive may have lost them from its cache. Throws err, with the reason, if the disk does not come back or is not the same.
+        /// </summary>
+        public long Reconnect(DiskIOException err, int attempt, JobContext ctx)
+        {
+            if (diskNumber >= 0 && serial.Length == 0) throw err.With(L.T("err.gone.noserial"));
+            int interval = 2000;
+#if VERIFYTEST
+            interval = TestHooks.WaitMs;
+#endif
+            long limit = interval * 30L;
+            ctx.Log(L.F("log.gone.wait", Fmt.Size(err.Offset), (limit + 999) / 1000, attempt, MaxReconnects));
+            if (dev != null) { dev.Dispose(); dev = null; }
+            Unlock();
+            System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+            long noted = 0;
+            RawDevice d;
+            while (true)
+            {
+                ctx.Cancel.ThrowIfCancellationRequested();
+                bool same;
+                d = TryReopen(out same);
+                if (d != null && !same) { d.Dispose(); throw err.With(L.T("err.gone.other")); }
+                if (d != null) break;
+                if (sw.ElapsedMilliseconds >= limit) throw err.With(L.F("err.gone.timeout", (limit + 999) / 1000));
+                if (sw.ElapsedMilliseconds - noted >= 20000)
+                {
+                    noted = sw.ElapsedMilliseconds;
+                    ctx.Log(L.F("log.gone.still", noted / 1000));
+                }
+                ctx.Cancel.WaitHandle.WaitOne(interval);
+            }
+            dev = d;
+            dev.Title = title;
+
+            // The newest write at least RewindBytes before the failed one (the failed one is the last mark), else the oldest kept.
+            long failed = marks[marks.Count - 1][1];
+            int k = 0;
+            for (int i = marks.Count - 1; i >= 0; i--)
+                if (failed - marks[i][1] >= RewindBytes) { k = i; break; }
+            long[] m = marks[k];
+            marks.RemoveRange(k, marks.Count - k);
+            long again = written - m[1];
+            written = m[1];
+            // What the verification recorded from there on is forgotten; it is recorded again as it is written again.
+            if (check != null) check.Truncate(new long[] { m[2], m[3], m[4] });
+            ctx.Log(L.F("log.gone.back", Fmt.Size(again)));
+            return m[0];
+        }
+
+        /// <summary>Opens the target again. Null while it is not back; same = false if what came back is another disk.</summary>
+        RawDevice TryReopen(out bool same)
+        {
+            same = false;
+#if VERIFYTEST
+            if (diskNumber < 0)
+            {
+                // A file target in a test stands in for a disk: it is recognised by its path and length.
+                if (TestHooks.FailReopen) return null;
+                RawDevice f = RawDevice.OpenExistingFile(path);
+                f.Length += TestHooks.ReopenLengthDelta;
+                same = f.Length == Length;
+                return f;
+            }
+#endif
+            RawDevice d;
+            try { d = RawDevice.OpenWrite(path, 0); }
+            catch (Exception) { return null; }
+            try
+            {
+                // The serial number is read from the very handle that will be written to; the list adds the system disk check.
+                string s = DiskEnumerator.Serial(d.Handle);
+                DiskInfo info = null;
+                if (s.Length > 0)
+                    foreach (DiskInfo x in DiskEnumerator.List())
+                        if (x.Number == diskNumber) info = x;
+                if (s.Length == 0 || info == null || d.Length <= 0) { d.Dispose(); return null; }       // still coming up
+                same = s == serial && info.Serial == serial && d.Length == Length && !info.IsSystem;
+                if (same)
+                {
+                    int n = LockVolumes(info);
+                    if (n > 0) log(L.F("log.dismount", n));
+                }
+                return d;
+            }
+            catch (Exception) { d.Dispose(); throw; }
         }
 
         public void WriteZeros(long offset, long len)
@@ -891,8 +1050,8 @@ namespace DiskDuplicator
 
         void WriteTable(byte[] firstChunk, byte[] backup, int len)
         {
-            if (backup != null) dev.WriteAt(plan.BackupOffset, backup, 0, backup.Length);
-            dev.WriteAt(0, firstChunk, 0, len);
+            if (backup != null) WriteDev(plan.BackupOffset, backup, 0, backup.Length);
+            WriteDev(0, firstChunk, 0, len);
             dev.Flush();
             if (dev.IsDevice) Native.Ioctl(dev.Handle, Native.IOCTL_DISK_UPDATE_PROPERTIES);
         }
@@ -902,7 +1061,7 @@ namespace DiskDuplicator
             // headLen is the whole first chunk, except with verification, where the part after the table is already written.
             if (first == null || plan == null)
             {
-                if (first != null) dev.WriteAt(0, first, 0, headLen);
+                if (first != null) WriteDev(0, first, 0, headLen);
                 dev.Flush();
                 if (dev.IsDevice) Native.Ioctl(dev.Handle, Native.IOCTL_DISK_UPDATE_PROPERTIES);
                 return;
@@ -1054,6 +1213,23 @@ namespace DiskDuplicator
 
         Piece At(int i) { return segs[i >> SegBits][i & ((1 << SegBits) - 1)]; }
 
+        /// <summary>The state Truncate goes back to: { pieces, length of the last piece (zero runs grow by merging), bytes }.</summary>
+        public long[] Mark()
+        {
+            return new long[] { count, count > 0 ? At(count - 1).Len : 0, Bytes };
+        }
+
+        /// <summary>
+        /// Forgets what was recorded after Mark. After a reconnect the same range is written again, possibly with other bytes
+        /// where the source is not a snapshot; recording it twice would then report a false mismatch, and count its bytes twice.
+        /// </summary>
+        public void Truncate(long[] mark)
+        {
+            count = (int)mark[0];
+            if (count > 0) segs[(count - 1) >> SegBits][(count - 1) & ((1 << SegBits) - 1)].Len = (int)mark[1];
+            Bytes = mark[2];
+        }
+
         static bool IsZero(byte[] buf, int off, int len)
         {
             fixed (byte* b = buf)
@@ -1073,7 +1249,12 @@ namespace DiskDuplicator
             try { dev.ReadAt(off, buf, 0, len); }
             catch (Exception ex)
             {
-                if (ex is Win32Exception || ex is EndOfStreamException) throw new IOException(L.F("err.verifyread", off, ex.Message));
+                if (ex is Win32Exception || ex is EndOfStreamException)
+                {
+                    string msg = L.F("err.verifyread", off, ex.Message.Trim(), dev.Title ?? dev.Path);
+                    if (DeviceErrors.IsGone(ex)) msg += " " + L.T("err.gone.hint");
+                    throw new IOException(msg, ex);
+                }
                 throw;
             }
         }

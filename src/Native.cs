@@ -154,6 +154,86 @@ namespace DiskDuplicator
         }
     }
 
+    /// <summary>Win32 errors that mean the device itself is gone (unplugged, reset, powered off), not that a sector is bad.</summary>
+    internal static class DeviceErrors
+    {
+        // 21 NOT_READY, 55 DEV_NOT_EXIST, 433 NO_SUCH_DEVICE, 483 DEVICE_HARDWARE_ERROR, 1110 MEDIA_CHANGED,
+        // 1167 DEVICE_NOT_CONNECTED, 1617 DEVICE_REMOVED
+        static readonly int[] Gone = { 21, 55, 433, 483, 1110, 1167, 1617 };
+
+        public static bool IsGone(int code) { return Array.IndexOf(Gone, code) >= 0; }
+
+        public static bool IsGone(Exception ex)
+        {
+            Win32Exception w = ex as Win32Exception;
+            return w != null && IsGone(w.NativeErrorCode);
+        }
+    }
+
+    /// <summary>A failed read or write of a RawDevice; Offset is where the failed request started.</summary>
+    internal sealed class RawIOException : Win32Exception
+    {
+        public readonly long Offset;
+        public RawIOException(int code, long offset) : base(code) { Offset = offset; }
+    }
+
+    /// <summary>A read of the source or a write to the target failed. The message says which side, where, and for a lost device what to do.</summary>
+    internal sealed class DiskIOException : IOException
+    {
+        public readonly bool Target, Gone;
+        public readonly long Offset;
+        readonly string name;
+
+        DiskIOException(string message, Win32Exception inner, bool target, bool gone, long offset, string name) : base(message, inner)
+        {
+            Target = target; Gone = gone; Offset = offset; this.name = name;
+        }
+
+        public static DiskIOException Make(bool target, string name, long offset, Win32Exception ex)
+        {
+            return Make(target, name, offset, ex, null);
+        }
+
+        static DiskIOException Make(bool target, string name, long offset, Win32Exception ex, string reason)
+        {
+            RawIOException r = ex as RawIOException;
+            if (r != null) offset = r.Offset;
+            bool gone = DeviceErrors.IsGone(ex.NativeErrorCode);
+            string msg = L.F(target ? "err.io.write" : "err.io.read", name, Fmt.Size(offset), ex.Message.Trim());
+            if (!msg.EndsWith(".")) msg += ".";
+            if (reason != null) msg += " " + reason;
+            if (gone) msg += " " + L.T("err.gone.hint");
+            return new DiskIOException(msg, ex, target, gone, offset, name);
+        }
+
+        /// <summary>The same error with a sentence on why the job could not go on.</summary>
+        public DiskIOException With(string reason)
+        {
+            return Make(Target, name, Offset, (Win32Exception)InnerException, reason);
+        }
+    }
+
+#if VERIFYTEST
+    /// <summary>Test builds only: fault injection for build\test-engine.ps1, driven by environment variables.</summary>
+    internal static class TestHooks
+    {
+        public static readonly long FailWriteAt = Env("DDUP_TEST_FAIL_WRITE", -1);         // a write covering this byte fails with error 433...
+        public static int FailWriteTimes = (int)Env("DDUP_TEST_FAIL_WRITE_TIMES", 1);      // ...this many times
+        public static readonly long FailReadAt = Env("DDUP_TEST_FAIL_READ", -1);           // every source read covering this byte fails...
+        public static readonly int FailReadCode = (int)Env("DDUP_TEST_FAIL_READ_CODE", 433); // ...with this error
+        public static readonly bool FailReopen = Env("DDUP_TEST_FAIL_REOPEN", 0) != 0;      // the lost target never comes back
+        public static readonly long ReopenLengthDelta = Env("DDUP_TEST_REOPEN_LENGTH", 0);  // the target comes back with another length
+        public static readonly int WaitMs = (int)Env("DDUP_TEST_WAIT_MS", 2000);            // interval of the reconnect attempts
+
+        static long Env(string name, long def)
+        {
+            long v;
+            string s = Environment.GetEnvironmentVariable(name);
+            return s != null && long.TryParse(s, out v) ? v : def;
+        }
+    }
+#endif
+
     /// <summary>Positional, sector-aligned access to a physical disk, a volume, a snapshot or a plain file.</summary>
     internal sealed unsafe class RawDevice : IDisposable
     {
@@ -163,6 +243,8 @@ namespace DiskDuplicator
         public bool IsDevice;
         public long BadBytes;
         public string Path;
+        public string Title;            // for messages; Path when null
+        public bool Writable;           // opened for writing (a target)
 
         public static bool IsDevicePath(string path)
         {
@@ -195,6 +277,7 @@ namespace DiskDuplicator
             RawDevice d = new RawDevice();
             d.Path = path;
             d.IsDevice = IsDevicePath(path);
+            d.Writable = true;
             d.Handle = Native.CreateFileW(path, Native.GENERIC_READ | Native.GENERIC_WRITE, d.IsDevice ? Native.SHARE_RW : 1,
                 IntPtr.Zero, d.IsDevice ? Native.OPEN_EXISTING : Native.OPEN_ALWAYS, 0, IntPtr.Zero);
             if (d.Handle.IsInvalid) throw OpenError(path);
@@ -208,6 +291,20 @@ namespace DiskDuplicator
             }
             return d;
         }
+
+#if VERIFYTEST
+        /// <summary>Test builds only: reopens an existing file target as it is, like a disk that came back.</summary>
+        public static RawDevice OpenExistingFile(string path)
+        {
+            RawDevice d = new RawDevice();
+            d.Path = path;
+            d.Writable = true;
+            d.Handle = Native.CreateFileW(path, Native.GENERIC_READ | Native.GENERIC_WRITE, 1, IntPtr.Zero, Native.OPEN_EXISTING, 0, IntPtr.Zero);
+            if (d.Handle.IsInvalid) throw OpenError(path);
+            d.QuerySize();
+            return d;
+        }
+#endif
 
         void QuerySize()
         {
@@ -229,6 +326,10 @@ namespace DiskDuplicator
 
         public void ReadAt(long offset, byte[] buf, int bufOffset, int count)
         {
+#if VERIFYTEST
+            if (!Writable && TestHooks.FailReadAt >= offset && TestHooks.FailReadAt < offset + count)
+                throw new RawIOException(TestHooks.FailReadCode, offset);
+#endif
             int done = 0;
             fixed (byte* p = buf)
             {
@@ -240,30 +341,38 @@ namespace DiskDuplicator
                     ov.OffsetHigh = (int)(o >> 32);
                     int got;
                     if (!Native.ReadFile(Handle, p + bufOffset + done, count - done, out got, &ov))
-                        throw new Win32Exception(Marshal.GetLastWin32Error());
+                        throw new RawIOException(Marshal.GetLastWin32Error(), o);
                     if (got == 0) throw new EndOfStreamException();
                     done += got;
                 }
             }
         }
 
-        /// <summary>Reads like ReadAt, but unreadable sectors are replaced with zeros and counted.</summary>
+        /// <summary>
+        /// Reads like ReadAt, but unreadable sectors are replaced with zeros and counted.
+        /// A device that is gone is not a bad sector: that error is thrown, or the whole rest of the disk would become zeros.
+        /// </summary>
         public void ReadAtTolerant(long offset, byte[] buf, int bufOffset, int count)
         {
+            bool tolerant = IsDevice;
+#if VERIFYTEST
+            if (TestHooks.FailReadAt >= 0) tolerant = true;      // a test file stands in for a disk
+#endif
             try { ReadAt(offset, buf, bufOffset, count); return; }
-            catch (Win32Exception) { if (!IsDevice) throw; }
+            catch (Win32Exception ex) { if (!tolerant || DeviceErrors.IsGone(ex)) throw; }
             const int Piece = 65536;
             for (int o = 0; o < count; o += Piece)
             {
                 int n = Math.Min(Piece, count - o);
                 try { ReadAt(offset + o, buf, bufOffset + o, n); continue; }
-                catch (Win32Exception) { }
+                catch (Win32Exception ex) { if (DeviceErrors.IsGone(ex)) throw; }
                 for (int s = 0; s < n; s += SectorSize)
                 {
                     int m = Math.Min(SectorSize, n - s);
                     try { ReadAt(offset + o + s, buf, bufOffset + o + s, m); }
-                    catch (Win32Exception)
+                    catch (Win32Exception ex)
                     {
+                        if (DeviceErrors.IsGone(ex)) throw;
                         Array.Clear(buf, bufOffset + o + s, m);
                         BadBytes += m;
                     }
@@ -273,6 +382,13 @@ namespace DiskDuplicator
 
         public void WriteAt(long offset, byte[] buf, int bufOffset, int count)
         {
+#if VERIFYTEST
+            if (TestHooks.FailWriteAt >= offset && TestHooks.FailWriteAt < offset + count && TestHooks.FailWriteTimes > 0)
+            {
+                TestHooks.FailWriteTimes--;
+                throw new RawIOException(433, offset);
+            }
+#endif
             int done = 0;
             fixed (byte* p = buf)
             {
@@ -284,7 +400,7 @@ namespace DiskDuplicator
                     ov.OffsetHigh = (int)(o >> 32);
                     int put;
                     if (!Native.WriteFile(Handle, p + bufOffset + done, count - done, out put, &ov))
-                        throw new Win32Exception(Marshal.GetLastWin32Error());
+                        throw new RawIOException(Marshal.GetLastWin32Error(), o);
                     if (put == 0) throw new IOException("write returned 0");
                     done += put;
                 }

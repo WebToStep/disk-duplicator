@@ -72,6 +72,53 @@ try {
     Check 'damaged zeros: offset reported' (LogHas "$Dir\x2.log" 'at byte offset 20971620 differs')
     Check 'no verification without --verify-write' ((Run @('restore',"`"$Dir\b.ddup`"","`"$Dir\x.out`"")) -eq 0)
 } finally { Remove-Item Env:\DDUP_TEST_CORRUPT -ErrorAction SilentlyContinue }
+
+# A disk that drops off the bus. The test build injects error 433 (ERROR_NO_SUCH_DEVICE):
+#   DDUP_TEST_FAIL_WRITE = byte offset: the target write covering it fails, DDUP_TEST_FAIL_WRITE_TIMES times (default 1);
+#   DDUP_TEST_FAIL_READ = byte offset: every source read covering it fails, with DDUP_TEST_FAIL_READ_CODE (default 433);
+#   DDUP_TEST_FAIL_REOPEN = 1: the target never comes back; DDUP_TEST_REOPEN_LENGTH = n: it comes back n bytes longer;
+#   DDUP_TEST_WAIT_MS: interval of the reconnect attempts (the wait is 30 intervals).
+# 50 MiB + 100 lies in the text area, 20 MiB + 100 in the zero area.
+function LogMatch($f, $re) { (Test-Path $f) -and ((Get-Content $f -Raw) -match $re) }
+function ZeroFrom($f, [long]$at) {
+    $b = [IO.File]::ReadAllBytes($f); $n = $b.Length - $at
+    $sha = [Security.Cryptography.SHA256]::Create()
+    [BitConverter]::ToString($sha.ComputeHash($b, $at, $n)) -eq [BitConverter]::ToString($sha.ComputeHash((New-Object byte[] $n)))
+}
+$hooks = 'DDUP_TEST_FAIL_WRITE','DDUP_TEST_FAIL_WRITE_TIMES','DDUP_TEST_FAIL_READ','DDUP_TEST_FAIL_READ_CODE','DDUP_TEST_FAIL_REOPEN','DDUP_TEST_REOPEN_LENGTH','DDUP_TEST_WAIT_MS'
+$hint = 'The disk seems to have disconnected'
+try {
+    $env:DDUP_TEST_WAIT_MS = '50'
+    $env:DDUP_TEST_FAIL_WRITE = '52428900'
+    Check 'clone, target lost once: succeeds' ((Run @('clone',"`"$src`"","`"$Dir\g1.out`"",'--lang','en','--log',"`"$Dir\g1.log`"")) -eq 0)
+    Check 'clone, target lost once: reconnect logged' ((LogHas "$Dir\g1.log" 'stopped responding') -and (LogHas "$Dir\g1.log" 'is back and it is the same disk'))
+    Check 'clone, target lost once: verification advised' (LogHas "$Dir\g1.log" 'Verify after writing')
+    Check 'clone, target lost once: data identical' ((Hash "$Dir\g1.out") -eq $h)
+    Check 'clone --verify-write, target lost once: verified' (((Run @('clone',"`"$src`"","`"$Dir\g2.out`"",'--verify-write','--lang','en','--log',"`"$Dir\g2.log`"")) -eq 0) -and (LogHas "$Dir\g2.log" 'Write verified:'))
+    Check 'clone --verify-write, target lost once: data identical' ((Hash "$Dir\g2.out") -eq $h)
+    $env:DDUP_TEST_FAIL_WRITE_TIMES = '4'
+    Check 'clone, target lost 4 times: fails' ((Run @('clone',"`"$src`"","`"$Dir\g3.out`"",'--lang','en','--log',"`"$Dir\g3.log`"")) -eq 1)
+    Check 'clone, target lost 4 times: clear message' ((LogMatch "$Dir\g3.log" 'Could not write to the target \(.*\) at 50[.,]0 MB') -and (LogHas "$Dir\g3.log" 'reconnected 3 times') -and (LogHas "$Dir\g3.log" $hint))
+    Remove-Item Env:\DDUP_TEST_FAIL_WRITE_TIMES
+    $env:DDUP_TEST_FAIL_REOPEN = '1'
+    Check 'clone, target never back: fails' ((Run @('clone',"`"$src`"","`"$Dir\g4.out`"",'--lang','en','--log',"`"$Dir\g4.log`"")) -eq 1)
+    Check 'clone, target never back: clear message' ((LogMatch "$Dir\g4.log" 'Error: Could not write to the target .* at 50[.,]0 MB') -and (LogHas "$Dir\g4.log" 'did not come back') -and (LogHas "$Dir\g4.log" $hint))
+    Remove-Item Env:\DDUP_TEST_FAIL_REOPEN
+    $env:DDUP_TEST_REOPEN_LENGTH = '4096'
+    Check 'clone, another disk comes back: fails' ((Run @('clone',"`"$src`"","`"$Dir\g5.out`"",'--lang','en','--log',"`"$Dir\g5.log`"")) -eq 1)
+    Check 'clone, another disk comes back: clear message' ((LogHas "$Dir\g5.log" 'not the same disk') -and (LogMatch "$Dir\g5.log" 'at 50[.,]0 MB'))
+    Check 'clone, another disk comes back: nothing written after' (ZeroFrom "$Dir\g5.out" 52428800)
+    Remove-Item Env:\DDUP_TEST_REOPEN_LENGTH
+    Check 'restore, target lost: fails' ((Run @('restore',"`"$Dir\b.ddup`"","`"$Dir\g6.out`"",'--lang','en','--log',"`"$Dir\g6.log`"")) -eq 1)
+    Check 'restore, target lost: clear message, no reconnect' ((LogMatch "$Dir\g6.log" 'Could not write to the target .* at 50[.,]0 MB') -and (LogHas "$Dir\g6.log" $hint) -and -not (LogHas "$Dir\g6.log" 'stopped responding'))
+    Remove-Item Env:\DDUP_TEST_FAIL_WRITE
+    $env:DDUP_TEST_FAIL_READ = '20971620'
+    Check 'clone, source lost: fails' ((Run @('clone',"`"$src`"","`"$Dir\g7.out`"",'--lang','en','--log',"`"$Dir\g7.log`"")) -eq 1)
+    Check 'clone, source lost: clear message, no zeros' ((LogMatch "$Dir\g7.log" 'Could not read the source .* at 20[.,]0 MB') -and (LogHas "$Dir\g7.log" $hint) -and -not (LogHas "$Dir\g7.log" 'replaced with zeros'))
+    Check 'backup, source lost: fails, no file' (((Run @('backup',"`"$src`"","`"$Dir\g8.ddup`"",'--lang','en','--log',"`"$Dir\g8.log`"")) -eq 1) -and -not (Test-Path "$Dir\g8.ddup") -and (LogHas "$Dir\g8.log" 'Could not read the source'))
+    $env:DDUP_TEST_FAIL_READ_CODE = '23'
+    Check 'clone, bad sector: still replaced with zeros' (((Run @('clone',"`"$src`"","`"$Dir\g9.out`"",'--lang','en','--log',"`"$Dir\g9.log`"")) -eq 0) -and (LogHas "$Dir\g9.log" 'Unreadable areas replaced with zeros: 512 B') -and ((Hash "$Dir\g9.out") -eq $h))
+} finally { foreach ($v in $hooks) { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue } }
 Check 'health score self-test' (((Run @('health-selftest','--log',"`"$Dir\hs.log`"")) -eq 0) -and (LogHas "$Dir\hs.log" 'selftest OK'))
 Check 'disk target without --yes refused' ((Run @('restore',"`"$Dir\b.ddup`"",'disk:0')) -eq 2)
 Check 'failed backup leaves no file' ((Run @('backup',"`"$Dir\missing.img`"","`"$Dir\e.ddup`"")) -eq 1 -and -not (Test-Path "$Dir\e.ddup"))

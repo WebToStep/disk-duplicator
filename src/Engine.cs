@@ -218,21 +218,36 @@ namespace DiskDuplicator
             long size = src.Length;
             long total = (size + ChunkSize - 1) / ChunkSize;
             byte[] buf = new byte[ChunkSize];
-            long skipped = 0;
+            long skipped = 0, reached = 0;      // reached: chunks done at least once (a reconnect goes back)
+            int reconnects = 0;
             ctx.Report(0, size);
             for (long idx = 0; idx < total; idx++)
             {
                 if ((idx & 15) == 0) ctx.Cancel.ThrowIfCancellationRequested();
                 long off = idx * ChunkSize;
                 int len = (int)Math.Min(ChunkSize, size - off);
-                if (src.ReadChunk(off, buf, len)) dst.Write(off, buf, len);
-                else skipped += len;
+                if (src.ReadChunk(off, buf, len))
+                {
+                    try { dst.Write(off, buf, len); }
+                    catch (DiskIOException ex)
+                    {
+                        // The target dropped off the bus: wait for the same disk to come back and repeat the last writes.
+                        if (!ex.Target || !ex.Gone || !dst.CanReconnect) throw;
+                        if (reconnects == DiskTarget.MaxReconnects) throw ex.With(L.F("err.gone.limit", reconnects));
+                        reconnects++;
+                        idx = dst.Reconnect(ex, reconnects, ctx) / ChunkSize - 1;
+                        continue;
+                    }
+                }
+                else if (idx >= reached) skipped += len;
+                if (idx >= reached) reached = idx + 1;
                 if ((idx & 15) == 15) ctx.Report(off + len, size);
             }
             dst.Finish(ctx);
             if (ctx.Phase == 0) ctx.Report(size, size);
             ctx.Log(L.F("log.clonesummary", Fmt.Size(size), Fmt.Size(skipped)));
             if (src.BadBytes > 0) ctx.Log(L.F("log.bad", Fmt.Size(src.BadBytes)));
+            if (reconnects > 0) ctx.Log(L.F(dst.Verified ? "log.gone.verified" : "log.gone.noverify", reconnects));
         }
 
         /// <summary>Restores an image. With openTarget == null it only verifies the image.</summary>

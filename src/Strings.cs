@@ -203,8 +203,27 @@ namespace DiskDuplicator
             A("log.writeverified", "Write verified: {0} read back from the target matches what was written.", "Запись проверена: {0} прочитано с цели и совпадает с записанным.");
             A("err.verifywrite", "Write verification failed: the data read back from the target at byte offset {0} differs from what was written.",
                                  "Проверка записи не пройдена: данные, прочитанные с цели по смещению {0} байт, отличаются от записанных.");
-            A("err.verifyread", "Write verification failed: the target could not be read back at byte offset {0}: {1}",
-                                "Проверка записи не пройдена: не удалось прочитать цель по смещению {0} байт: {1}");
+            A("err.verifyread", "Write verification failed: the target ({2}) could not be read back at byte offset {0}: {1}",
+                                "Проверка записи не пройдена: не удалось прочитать цель ({2}) по смещению {0} байт: {1}");
+            A("err.io.read", "Could not read the source ({0}) at {1}: {2}", "Не удалось прочитать источник ({0}) на позиции {1}: {2}");
+            A("err.io.write", "Could not write to the target ({0}) at {1}: {2}", "Не удалось записать на цель ({0}) на позиции {1}: {2}");
+            A("err.gone.hint", "The disk seems to have disconnected. Check its cable and power: USB adapters and docks often drop the connection during long copies. Connect the disk directly to SATA or use an adapter with its own power supply, then run the operation again.",
+                               "Похоже, диск отключился. Проверьте его кабель и питание: USB-адаптеры и док-станции часто теряют связь при долгом копировании. Подключите диск напрямую к SATA или через адаптер с собственным питанием и запустите операцию заново.");
+            A("err.gone.timeout", "The disk did not come back within {0} s.", "Диск не появился снова за {0} с.");
+            A("err.gone.other", "A disk came back under the same number, but it is not the same disk (size or serial number differ), so nothing more was written to it.",
+                                "Под тем же номером появился диск, но это другой диск (не совпадает размер или серийный номер), поэтому на него больше ничего не записано.");
+            A("err.gone.noserial", "The disk reports no serial number, so after reconnecting it could not be confirmed to be the same disk; the copy was not continued.",
+                                   "Диск не сообщает серийный номер, поэтому после переподключения нельзя убедиться, что это тот же диск; копирование не продолжено.");
+            A("err.gone.limit", "The disk disconnected too often (reconnected {0} times already).", "Диск отключается слишком часто (уже переподключался {0} раза).");
+            A("log.gone.wait", "The target disk stopped responding at {0}. Waiting up to {1} s for it to come back (reconnect {2} of {3})…",
+                               "Целевой диск перестал отвечать на позиции {0}. Ожидание до {1} с, пока он вернётся (переподключение {2} из {3})…");
+            A("log.gone.still", "Still waiting for the target disk: {0} s", "Всё ещё ждём целевой диск: {0} с");
+            A("log.gone.back", "The target disk is back and it is the same disk. The last {0} are written again, then the copy continues.",
+                               "Целевой диск вернулся, и это тот же диск. Последние {0} записываются заново, затем копирование продолжится.");
+            A("log.gone.verified", "The target disk disconnected during the copy and was reconnected (times: {0}); the write verification above covers the whole copy.",
+                                   "Во время копирования целевой диск отключался и был переподключён (раз: {0}); проверка записи выше охватывает всю копию.");
+            A("log.gone.noverify", "Warning: the target disk disconnected during the copy and was reconnected (times: {0}). The data around the disconnect was written again, but to be sure, run the copy once more with \"Verify after writing\" turned on.",
+                                   "Внимание: во время копирования целевой диск отключался и был переподключён (раз: {0}). Данные около места отключения записаны повторно, но для надёжности запустите копирование ещё раз с включённым параметром «Проверять после записи».");
             A("log.vss", "Creating a snapshot of volume {0}…", "Создаётся снимок тома {0}…");
             A("log.vssfail", "Snapshot of {0} failed ({1}); the volume is copied as is.", "Снимок тома {0} не создан ({1}); том копируется как есть.");
             A("log.used", "Volume {0} — {1} in use of {2}", "Том {0} — занято {1} из {2}");
