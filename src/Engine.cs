@@ -19,6 +19,8 @@ namespace DiskDuplicator
         public bool Smart = true;
         public bool Grow = true;        // let the main partition take the extra space of a larger target
         public bool VerifyWrite;        // restore and clone: read the target back after writing it
+        public bool Resume;             // clone: continue an unfinished copy of the same disks (see RescueSession)
+        public int RescueBudget = 30;   // minutes spent inside failed reads after the first pass; 0 = first pass only
     }
 
     internal sealed class JobContext
@@ -26,17 +28,31 @@ namespace DiskDuplicator
         public CancellationToken Cancel;
         public Action<string> Log;
         public volatile int Phase;      // 0 copying, 1 reading the target back; Report restarts from 0 in phase 1
-        long done, total;
+        public volatile int Step;       // rescue copy: 0 first pass, 1 returning to skipped areas, 2 sector by sector, 3 writing the image from the side file
+        public volatile RescueResult Rescue;    // set at the end of a job that used the rescue strategy
+        long done, total, dmgBytes, laterBytes, stepDone, stepTotal;
+        int dmgAreas;
         public long Done { get { return Volatile.Read(ref done); } }
         public long Total { get { return Volatile.Read(ref total); } }
         public void Report(long d, long t) { Volatile.Write(ref done, d); Volatile.Write(ref total, t); }
+
+        /// <summary>Damage found so far: unreadable bytes and areas, and bytes skipped for a later pass.</summary>
+        public void SetDamage(long bad, int areas, long later) { Volatile.Write(ref dmgBytes, bad); Volatile.Write(ref dmgAreas, areas); Volatile.Write(ref laterBytes, later); }
+        public long DamageBytes { get { return Volatile.Read(ref dmgBytes); } }
+        public int DamageAreas { get { return Volatile.Read(ref dmgAreas); } }
+        public long LaterBytes { get { return Volatile.Read(ref laterBytes); } }
+
+        /// <summary>Progress inside a step that has no place on the main bar (Step 3).</summary>
+        public void ReportStep(long d, long t) { Volatile.Write(ref stepDone, d); Volatile.Write(ref stepTotal, t); }
+        public long StepDone { get { return Volatile.Read(ref stepDone); } }
+        public long StepTotal { get { return Volatile.Read(ref stepTotal); } }
     }
 
     internal static class Jobs
     {
         public static bool IsDisk(string endpoint) { return endpoint != null && endpoint.StartsWith("disk:", StringComparison.OrdinalIgnoreCase); }
 
-        static DiskInfo FindDisk(string endpoint)
+        internal static DiskInfo FindDisk(string endpoint)
         {
             int n;
             if (!int.TryParse(endpoint.Substring(5), out n)) throw new IOException(L.F("err.nodisk", endpoint));
@@ -51,7 +67,16 @@ namespace DiskDuplicator
             DiskInfo d = FindDisk(spec.Source);
             DiagLog.Disk("source", d);
             ctx.Log(L.F("log.source", d.Title, Fmt.Size(d.Size)));
-            DiskSource s = DiskSource.OpenDisk(d, spec.Vss, spec.Vss && spec.Smart, ctx.Log);
+            bool vss = spec.Vss, live = false;
+            if (vss && DiagLog.HealthStatus(d.Number) == 2)
+            {
+                // A snapshot makes Windows copy every changed block first, i.e. write to the failing disk: not for a disk in bad health.
+                vss = false;
+                live = spec.Smart;
+                ctx.Log(L.T("log.rescue.nosnap"));
+                DiagLog.Warn("source health is bad (status shown in this session): no snapshots; " + (live ? "free space taken from the mounted volumes" : "no free-space skipping"));
+            }
+            DiskSource s = DiskSource.OpenDisk(d, vss, vss && spec.Smart, ctx.Log, live);
             DiagLog.Info("source partition style: " + s.Style + ", sector " + s.SectorSize + " bytes, length " + s.Length + " bytes");
             return s;
         }
@@ -83,14 +108,19 @@ namespace DiskDuplicator
             {
                 case JobMode.Backup:
                     using (DiskSource src = OpenSource(spec, ctx))
-                        Engine.Backup(src, spec.Target, spec.Password, spec.Compress, ctx);
+                        Engine.Backup(src, spec.Target, spec.Password, spec.Compress, ctx, spec);
                     break;
                 case JobMode.Clone:
                     using (DiskSource src = OpenSource(spec, ctx))
-                    using (DiskTarget dst = OpenTarget(spec, src.Length, ctx))
                     {
-                        if (spec.VerifyWrite) dst.EnableVerify();
-                        Engine.Clone(src, dst, ctx);
+                        // The resume check reads the target before OpenTarget changes it.
+                        RescueSession rs = src.RescueCapable ? RescueSession.BeginClone(spec, src, ctx) : null;
+                        using (DiskTarget dst = OpenTarget(spec, src.Length, ctx))
+                        {
+                            if (spec.VerifyWrite) dst.EnableVerify();
+                            if (rs != null) RescueRun.Clone(src, dst, rs, spec, ctx);
+                            else Engine.Clone(src, dst, ctx);
+                        }
                     }
                     break;
                 case JobMode.Restore:
@@ -151,7 +181,57 @@ namespace DiskDuplicator
             return true;
         }
 
-        public static void Backup(DiskSource src, string imagePath, string password, bool compress, JobContext ctx)
+        /// <summary>Writes encoded slots to the image in order, merging zero and free chunks into runs.</summary>
+        sealed class RunWriter
+        {
+            readonly ImageWriter w;
+            long runStart, runCount;
+            byte runType;
+            public long FreeChunks, ZeroChunks;
+
+            public RunWriter(ImageWriter w) { this.w = w; }
+
+            public void Put(Slot[] slots, int n)
+            {
+                Each(n, delegate(int i)
+                {
+                    Slot s = slots[i];
+                    if (s.Kind != 0) return;
+                    if (IsZero(s.Buf, s.Len)) s.Kind = 1;
+                    else s.Rec = w.EncodeData(s.Index, s.Buf, s.Len);
+                });
+                for (int i = 0; i < n; i++)
+                {
+                    Slot s = slots[i];
+                    byte t = s.Kind == 1 ? Rec.Zero : s.Kind == 2 ? Rec.Free : (byte)0;
+                    if (t != 0 && runCount > 0 && runType == t) { runCount++; }
+                    else
+                    {
+                        if (runCount > 0) { w.Write(w.EncodeRun(runType, runStart, runCount)); runCount = 0; }
+                        if (t != 0) { runType = t; runStart = s.Index; runCount = 1; }
+                        else { w.Write(s.Rec); s.Rec = null; }
+                    }
+                    if (s.Kind == 1) ZeroChunks++;
+                    if (s.Kind == 2) FreeChunks++;
+                }
+            }
+
+            public void End()
+            {
+                if (runCount > 0) w.Write(w.EncodeRun(runType, runStart, runCount));
+                runCount = 0;
+            }
+        }
+
+        /// <summary>
+        /// Disk to image. The image is one sequential stream, so the rescue strategy (see RescueJob) works like this when the
+        /// source is a disk: until the first media error the image is written directly, exactly as before. From the first
+        /// error on, the rest of the disk is collected in a sparse side file next to the image (&lt;image&gt;.rescue.tmp), the
+        /// damaged areas are revisited as for a clone, and then the side file is streamed into the image (and freed as it goes).
+        /// Without room or sparse-file support for the side file, each damaged chunk is rescued in place, in order (no skipping ahead).
+        /// The image format is unchanged; unreadable areas are zeros in it.
+        /// </summary>
+        public static void Backup(DiskSource src, string imagePath, string password, bool compress, JobContext ctx, JobSpec spec)
         {
             long size = src.Length;
             long total = (size + ChunkSize - 1) / ChunkSize;
@@ -159,60 +239,94 @@ namespace DiskDuplicator
             ctx.Report(0, size);
             ctx.Log(L.F("log.writing", imagePath));
             ctx.Log(string.IsNullOrEmpty(password) ? L.T("log.noenc") : L.T("log.enc"));
+            RescueSession rs = null;
+            RescueJob rj = null;
+            if (src.RescueCapable && spec != null)
+            {
+                rs = RescueSession.ForBackup(spec, src);
+                rj = new RescueJob(src, rs.Map, ctx, spec.RescueBudget);
+            }
+            string sidePath = imagePath + ".rescue.tmp";
+            RawDevice side = null;
             try
             {
                 using (FileStream fs = new FileStream(imagePath, FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 20))
                 using (ImageWriter w = new ImageWriter(fs, size, src.SectorSize, ChunkSize, compress, password, src.Metadata))
                 {
                     Slot[] slots = MakeSlots();
-                    long idx = 0, runStart = 0, runCount = 0, freeChunks = 0, zeroChunks = 0;
-                    byte runType = 0;
+                    RunWriter runs = new RunWriter(w);
+                    long idx = 0, pending = -1, sideFrom = 0;
+                    int mode = rj == null ? -1 : 0;     // -1 plain; 0 first pass, direct; 1 damaged chunks rescued in place; 2 the rest from the side file
                     while (idx < total)
                     {
                         ctx.Cancel.ThrowIfCancellationRequested();
                         int n = 0;
+                        long failAt = -1;
                         while (n < slots.Length && idx < total)
                         {
                             Slot s = slots[n];
                             long off = idx * ChunkSize;
                             s.Index = idx;
                             s.Len = (int)Math.Min(ChunkSize, size - off);
-                            s.Kind = src.ReadChunk(off, s.Buf, s.Len) ? 0 : 2;
-                            n++; idx++;
-                        }
-                        Each(n, delegate(int i)
-                        {
-                            Slot s = slots[i];
-                            if (s.Kind != 0) return;
-                            if (IsZero(s.Buf, s.Len)) s.Kind = 1;
-                            else s.Rec = w.EncodeData(s.Index, s.Buf, s.Len);
-                        });
-                        for (int i = 0; i < n; i++)
-                        {
-                            Slot s = slots[i];
-                            byte t = s.Kind == 1 ? Rec.Zero : s.Kind == 2 ? Rec.Free : (byte)0;
-                            if (t != 0 && runCount > 0 && runType == t) { runCount++; }
+                            if (mode < 0) s.Kind = src.ReadChunk(off, s.Buf, s.Len) ? 0 : 2;
+                            else if (mode == 2)
+                            {
+                                if (rs.Map.AllIs(off, s.Len, RState.Free)) s.Kind = 2;
+                                else { side.ReadAt(off, s.Buf, 0, s.Len); s.Kind = 0; }
+                            }
+                            else if (idx == pending) { rj.RescueInPlace(off, s.Buf, s.Len); s.Kind = 0; pending = -1; }
                             else
                             {
-                                if (runCount > 0) { w.Write(w.EncodeRun(runType, runStart, runCount)); runCount = 0; }
-                                if (t != 0) { runType = t; runStart = s.Index; runCount = 1; }
-                                else { w.Write(s.Rec); s.Rec = null; }
+                                int k = rj.Chunk(off, s.Buf, s.Len);
+                                if (k < 0 && mode == 0) { failAt = idx; break; }
+                                if (k < 0) { rj.RescueInPlace(off, s.Buf, s.Len); k = 0; }
+                                else rj.Done(off, s.Len, k);
+                                s.Kind = k;
                             }
-                            if (s.Kind == 1) zeroChunks++;
-                            if (s.Kind == 2) freeChunks++;
+                            n++; idx++;
                         }
-                        ctx.Report(Math.Min(idx * ChunkSize, size), size);
+                        runs.Put(slots, n);
+                        if (mode == 2)
+                        {
+                            if (n > 0) side.ZeroData(slots[0].Index * ChunkSize, (long)n * ChunkSize);
+                            ctx.ReportStep(Math.Min(idx * ChunkSize, size) - sideFrom, size - sideFrom);
+                        }
+                        else if (rj != null) rj.Progress();
+                        else ctx.Report(Math.Min(idx * ChunkSize, size), size);
+                        if (failAt < 0) continue;
+
+                        // First media error: everything before it is in the image; decide how to go on.
+                        idx = failAt;
+                        long failOff = failAt * ChunkSize;
+                        side = RescueRun.OpenSide(sidePath, src, failOff, size, ctx);
+                        if (side == null) { mode = 1; pending = failAt; continue; }
+                        RawDevice sd = side;
+                        RescueSink sink = delegate(long o, byte[] b, int bo, int c) { sd.WriteAt(o, b, bo, c); };
+                        rj.SkipAfter(failOff + Math.Min(ChunkSize, size - failOff));
+                        rj.Pass1(sink, slots[0].Buf);
+                        rj.Pass2(sink, 0, size);
+                        rj.Pass3(sink, 0, size);
+                        rj.End();
+                        mode = 2;
+                        sideFrom = failOff;
+                        ctx.ReportStep(0, size - sideFrom);
+                        ctx.Step = 3;
+                        DiagLog.Info("writing the image from the side file, from offset " + failOff);
                     }
-                    if (runCount > 0) w.Write(w.EncodeRun(runType, runStart, runCount));
+                    if (rj != null && mode != 2) rj.End();
+                    runs.End();
                     w.Finish(total);
                     fs.Flush(true);
-                    ctx.Log(L.F("log.summary", Fmt.Size(size), Fmt.Size(fs.Length), Fmt.Size((freeChunks + zeroChunks) * ChunkSize)));
+                    ctx.Step = 0;
+                    ctx.Log(L.F("log.summary", Fmt.Size(size), Fmt.Size(fs.Length), Fmt.Size((runs.FreeChunks + runs.ZeroChunks) * ChunkSize)));
                 }
                 if (src.BadBytes > 0) ctx.Log(L.F("log.bad", Fmt.Size(src.BadBytes)));
+                if (rj != null) RescueRun.Finish(rj, rs, src, ctx);
                 ok = true;
             }
             finally
             {
+                if (side != null) { side.Dispose(); try { File.Delete(sidePath); } catch (Exception) { } }
                 if (!ok) { try { File.Delete(imagePath); } catch (Exception) { } }
             }
         }

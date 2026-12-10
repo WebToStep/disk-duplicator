@@ -32,6 +32,7 @@ namespace DiskDuplicator
         static int beatPhase;
         static DateTime beatTime, jobStart;
         static readonly Dictionary<int, string> health = new Dictionary<int, string>();
+        static readonly Dictionary<int, int> healthStatus = new Dictionary<int, int>();
 
         /// <summary>The file of the last job (still set after it was closed), or null.</summary>
         public static string LastPath { get { lock (sync) return last; } }
@@ -53,6 +54,24 @@ namespace DiskDuplicator
             try { dirs.Add(Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DiskDuplicator"), "logs")); }
             catch (Exception) { }
             return dirs;
+        }
+
+        /// <summary>The first writable folder of the same list the logs use (rescue maps are kept there too), or null.</summary>
+        public static string DataFolder()
+        {
+            foreach (string dir in Folders())
+            {
+                try
+                {
+                    Directory.CreateDirectory(dir);
+                    string probe = Path.Combine(dir, "write-test-" + Guid.NewGuid().ToString("N") + ".tmp");
+                    File.WriteAllBytes(probe, new byte[0]);
+                    File.Delete(probe);
+                    return dir;
+                }
+                catch (Exception) { }
+            }
+            return null;
         }
 
         /// <summary>Opens a new log file (closing any open one). Returns its path, or null when no folder is writable.</summary>
@@ -221,7 +240,8 @@ namespace DiskDuplicator
                 Info("source: " + (spec.Source ?? "-"));
                 if (spec.Mode != JobMode.Verify) Info("target: " + (spec.Target ?? "-"));
                 Info("options: compress " + YesNo(spec.Compress) + ", vss " + YesNo(spec.Vss) + ", smart " + YesNo(spec.Smart) + ", grow " + YesNo(spec.Grow) +
-                     ", verify-write " + YesNo(spec.VerifyWrite) + ", shutdown " + YesNo(shutdown) + ", password: " + YesNo(!string.IsNullOrEmpty(spec.Password)));
+                     ", verify-write " + YesNo(spec.VerifyWrite) + ", shutdown " + YesNo(shutdown) + ", password: " + YesNo(!string.IsNullOrEmpty(spec.Password)) +
+                     ", resume " + YesNo(spec.Resume) + ", rescue budget " + spec.RescueBudget + " min");
                 FileLine("source", spec.Source, false);
                 if (spec.Mode != JobMode.Verify) FileLine("target", spec.Target, true);
                 lock (sync)
@@ -256,7 +276,14 @@ namespace DiskDuplicator
         public static void NoteHealth(int disk, int status, int score)
         {
             string s = status == 0 ? "good" : status == 1 ? "caution" : status == 2 ? "bad" : "unknown";
-            lock (sync) health[disk] = s + (score >= 0 ? ", score " + score : ", no score");
+            lock (sync) { health[disk] = s + (score >= 0 ? ", score " + score : ", no score"); healthStatus[disk] = status; }
+        }
+
+        /// <summary>The health status (0 good, 1 caution, 2 bad) shown for a disk in this session, or -1 when not known.</summary>
+        public static int HealthStatus(int disk)
+        {
+            int s;
+            lock (sync) return healthStatus.TryGetValue(disk, out s) ? s : -1;
         }
 
         public static void Disk(string role, DiskInfo d)
@@ -288,6 +315,12 @@ namespace DiskDuplicator
         /// <summary>Writes the final line and closes the log: success, cancelled, or failed with the exception in full.</summary>
         public static void EndJob(Exception err, bool cancelled)
         {
+            EndJob(err, cancelled, false);
+        }
+
+        /// <summary>As EndJob; damaged: the job finished, but unreadable areas of the source are zeros in the copy.</summary>
+        public static void EndJob(Exception err, bool cancelled, bool damaged)
+        {
             lock (sync)
             {
                 if (w == null) return;
@@ -302,6 +335,7 @@ namespace DiskDuplicator
                         Write("ERROR", "exception: " + err.ToString());
                         Write("ERROR", "RESULT: failed: " + err.GetType().FullName + ": " + err.Message + "; total time " + time);
                     }
+                    else if (damaged) Write("WARN", "RESULT: completed with unreadable areas (zeros in the copy); total time " + time);
                     else Write("INFO", "RESULT: success; total time " + time);
                 }
                 catch (Exception) { }

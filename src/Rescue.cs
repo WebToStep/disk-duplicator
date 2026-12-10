@@ -1,0 +1,1034 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace DiskDuplicator
+{
+    /// <summary>State of a byte range of the source during a rescue copy.</summary>
+    internal enum RState { Untried = 0, Copied = 1, Free = 2, Unread = 3, Bad = 4 }
+
+    /// <summary>
+    /// Map of the source: a sorted list of contiguous ranges [start, length, state] covering the whole disk, neighbours with
+    /// the same state merged. Byte granular (a bad area is known to the sector). Per-state byte and range counts are kept up
+    /// to date, so progress and damage figures cost nothing to read.
+    /// </summary>
+    internal sealed class RescueMap
+    {
+        struct R
+        {
+            public long Start, Len;
+            public RState S;
+            public R(long start, long len, RState s) { Start = start; Len = len; S = s; }
+        }
+
+        static readonly string[] Names = { "untried", "copied", "skipped-free", "unread", "bad" };
+        readonly List<R> list = new List<R>();
+        readonly long[] bytes = new long[5];
+        readonly int[] counts = new int[5];
+        public readonly long Size;
+
+        public RescueMap(long size) : this(size, false) { }
+
+        RescueMap(long size, bool empty)
+        {
+            Size = size;
+            if (size > 0 && !empty) { Ins(0, new R(0, size, RState.Untried)); bytes[0] = size; }
+        }
+
+        void Ins(int i, R r) { list.Insert(i, r); counts[(int)r.S]++; }
+        void Rem(int i, int n) { for (int k = i; k < i + n; k++) counts[(int)list[k].S]--; list.RemoveRange(i, n); }
+
+        public long Bytes(RState s) { return bytes[(int)s]; }
+        /// <summary>Number of separate ranges in this state (neighbours are merged, so: areas).</summary>
+        public int Count(RState s) { return counts[(int)s]; }
+        /// <summary>Copied, free and bad: what needs no more work.</summary>
+        public long Settled { get { return bytes[1] + bytes[2] + bytes[4]; } }
+        public int RangeCount { get { return list.Count; } }
+
+        int Find(long off)
+        {
+            int lo = 0, hi = list.Count - 1;
+            while (lo < hi)
+            {
+                int mid = (lo + hi + 1) >> 1;
+                if (list[mid].Start <= off) lo = mid; else hi = mid - 1;
+            }
+            return lo;
+        }
+
+        public void Set(long start, long len, RState s)
+        {
+            if (start < 0) { len += start; start = 0; }
+            if (start + len > Size) len = Size - start;
+            if (len <= 0) return;
+            long end = start + len;
+            int i = Find(start);
+            int j = i;
+            while (j < list.Count && list[j].Start < end)
+            {
+                R r = list[j];
+                bytes[(int)r.S] -= Math.Min(end, r.Start + r.Len) - Math.Max(start, r.Start);
+                j++;
+            }
+            R first = list[i], last = list[j - 1];
+            Rem(i, j - i);
+            int k = i;
+            if (first.Start < start) Ins(k++, new R(first.Start, start - first.Start, first.S));
+            int m = k;
+            Ins(k++, new R(start, len, s));
+            long lastEnd = last.Start + last.Len;
+            if (lastEnd > end) Ins(k, new R(end, lastEnd - end, last.S));
+            bytes[(int)s] += len;
+            if (m + 1 < list.Count && list[m + 1].S == s) { R a = list[m]; a.Len += list[m + 1].Len; Rem(m + 1, 1); list[m] = a; }
+            if (m > 0 && list[m - 1].S == s) { R a = list[m - 1]; a.Len += list[m].Len; Rem(m, 1); list[m - 1] = a; }
+        }
+
+        /// <summary>The first range in state s that ends after pos, clipped to start at pos or later.</summary>
+        public bool Next(RState s, long pos, out long a, out long b)
+        {
+            a = b = 0;
+            if (pos >= Size || list.Count == 0) return false;
+            for (int i = Find(Math.Max(0, pos)); i < list.Count; i++)
+            {
+                R r = list[i];
+                if (r.S != s) continue;
+                a = Math.Max(pos, r.Start);
+                b = r.Start + r.Len;
+                if (a < b) return true;
+            }
+            return false;
+        }
+
+        /// <summary>A copy of the ranges in state s inside [lo, hi): { start, end }.</summary>
+        public List<long[]> Ranges(RState s, long lo, long hi)
+        {
+            List<long[]> res = new List<long[]>();
+            if (list.Count == 0 || lo >= hi) return res;
+            for (int i = Find(Math.Max(0, lo)); i < list.Count && list[i].Start < hi; i++)
+            {
+                R r = list[i];
+                if (r.S != s) continue;
+                long a = Math.Max(lo, r.Start), b = Math.Min(hi, r.Start + r.Len);
+                if (a < b) res.Add(new long[] { a, b });
+            }
+            return res;
+        }
+
+        /// <summary>True when the whole span is in state s.</summary>
+        public bool AllIs(long start, long len, RState s)
+        {
+            if (list.Count == 0) return false;
+            R r = list[Find(start)];
+            return r.S == s && r.Start + r.Len >= start + len;
+        }
+
+        /// <summary>Unreadable areas: neighbouring bad and unread ranges merged, { start, length }.</summary>
+        public List<long[]> Losses()
+        {
+            List<long[]> res = new List<long[]>();
+            foreach (R r in list)
+            {
+                if (r.S != RState.Bad && r.S != RState.Unread) continue;
+                if (res.Count > 0)
+                {
+                    long[] p = res[res.Count - 1];
+                    if (p[0] + p[1] == r.Start) { p[1] += r.Len; continue; }
+                }
+                res.Add(new long[] { r.Start, r.Len });
+            }
+            return res;
+        }
+
+        public void Write(StringBuilder sb)
+        {
+            foreach (R r in list)
+                sb.Append(r.Start.ToString(CultureInfo.InvariantCulture)).Append(' ').Append(r.Len.ToString(CultureInfo.InvariantCulture))
+                  .Append(' ').Append(Names[(int)r.S]).Append('\n');
+        }
+
+        /// <summary>Reads the range lines of a map file; null unless they cover exactly [0, size) in order.</summary>
+        public static RescueMap Parse(List<string> lines, long size)
+        {
+            RescueMap m = new RescueMap(size, true);
+            long pos = 0;
+            foreach (string line in lines)
+            {
+                string[] p = line.Trim().Split(' ');
+                if (p.Length != 3) return null;
+                long s, l;
+                if (!long.TryParse(p[0], NumberStyles.None, CultureInfo.InvariantCulture, out s) ||
+                    !long.TryParse(p[1], NumberStyles.None, CultureInfo.InvariantCulture, out l)) return null;
+                int st = Array.IndexOf(Names, p[2]);
+                if (st < 0 || s != pos || l <= 0) return null;
+                if (m.list.Count > 0 && m.list[m.list.Count - 1].S == (RState)st)
+                {
+                    R a = m.list[m.list.Count - 1]; a.Len += l; m.list[m.list.Count - 1] = a;
+                }
+                else m.Ins(m.list.Count, new R(s, l, (RState)st));
+                m.bytes[st] += l;
+                pos += l;
+            }
+            return pos == size && size > 0 ? m : null;
+        }
+
+        public string Summary()
+        {
+            return "copied " + bytes[1] + ", skipped-free " + bytes[2] + ", bad " + bytes[4] + " in " + counts[4] + " areas, unread " + bytes[3] +
+                   " in " + counts[3] + " areas, untried " + bytes[0] + " bytes; " + list.Count + " ranges";
+        }
+    }
+
+    /// <summary>What a rescue copy could not read, for the end of the job.</summary>
+    internal sealed class RescueResult
+    {
+        public long BadBytes, BudgetBytes, Largest;
+        public int Areas;
+        public List<long[]> Losses = new List<long[]>();
+        public string MapPath;
+        public long Lost { get { return BadBytes + BudgetBytes; } }
+        public bool HasLoss { get { return Lost > 0; } }
+    }
+
+    internal delegate void RescueSink(long offset, byte[] buf, int bufOffset, int count);
+
+    /// <summary>
+    /// The rescue strategy for a source that may be failing (the order ddrescue uses: easy data first, hard parts later).
+    ///  Pass 1, fast copy: sequential 1 MiB reads, as fast as a normal copy while reads succeed. A media error is not retried:
+    ///    the chunk is left "unread" and the next skip size (1 MiB, doubling with every error up to 64 MiB, back to 1 MiB after
+    ///    8 MiB read without error) is skipped and left "unread" too. 8 slow but successful reads in a row are only logged.
+    ///  Pass 2, trim: each unread range is read in 64 KiB pieces forward from its start up to the first failure, then backward
+    ///    from its end up to the first failure.
+    ///  Pass 3, scrape: what is still unread, 64 KiB at a time, once. A failed piece is read sector by sector only if the failed
+    ///    read took under 3 s, otherwise it is bad at once; sector by sector: 16 failures in a row or a failure over 10 s make
+    ///    the rest of the piece bad.
+    ///  Budget: passes 2 and 3 stop once the time spent inside failed reads exceeds it (0: they do not run). What is still
+    ///    unread then becomes zeros and is reported as not read because of the time limit.
+    /// A device that stops answering ends the job at once (DeviceLostException); nothing is zero-filled because of it.
+    /// </summary>
+    internal sealed class RescueJob
+    {
+        public const int Piece = 65536;
+        public const long SkipMin = 1L << 20, SkipMax = 64L << 20, SkipReset = 8L << 20;
+        public const int SectorLevelMaxMs = 3000, SlowOkMs = 5000, SlowOkRun = 8, PersistMs = 30000;
+
+        readonly DiskSource src;
+        readonly JobContext ctx;
+        public readonly RescueMap Map;
+        readonly long size, budgetMs;
+        readonly int budgetMin, sector;
+        readonly byte[] pbuf = new byte[Piece];
+        long spentMs, skip = SkipMin, okRun, pass1Failures, skips;
+        int slowRun, sectorLogged, inPlace, lastPersist = Environment.TickCount;
+        bool slowWarned, seenMedia, budgetLogged;
+        public Action Persist;          // called about every 30 s from the job thread
+        public Action HeadUnreadable;   // the first chunk failed in pass 1
+
+        public RescueJob(DiskSource src, RescueMap map, JobContext ctx, int budgetMinutes)
+        {
+            this.src = src; this.ctx = ctx; Map = map;
+            size = map.Size;
+            budgetMin = Math.Max(0, budgetMinutes);
+            budgetMs = budgetMin * 60000L;
+            sector = Math.Max(512, src.SectorSize);
+            src.Rescue = true;
+        }
+
+        public long SpentMs { get { return spentMs; } }
+
+        /// <summary>Pass 1 read of one chunk: 0 data, 2 free space, -1 media error (the chunk is marked unread). Successes are marked by Done.</summary>
+        public int Chunk(long off, byte[] buf, int len)
+        {
+            int t0 = Environment.TickCount;
+            bool any;
+            try { any = src.ReadSpan(off, buf, 0, len); }
+            catch (MediaErrorException e) { Failed1(off, len, e); return -1; }
+            int el = Environment.TickCount - t0;
+            if (el > SlowOkMs)
+            {
+                if (++slowRun >= SlowOkRun && !slowWarned)
+                {
+                    slowWarned = true;
+                    DiagLog.Warn("pass 1: " + SlowOkRun + " reads in a row took over " + SlowOkMs + " ms each but succeeded (slow area ending at offset " + (off + len) + "); readable data is not skipped, the copy goes on");
+                }
+            }
+            else { slowRun = 0; slowWarned = false; }
+            okRun += len;
+            if (okRun >= SkipReset && skip != SkipMin)
+            {
+                skip = SkipMin;
+                DiagLog.Info("pass 1: " + (SkipReset >> 20) + " MiB read without errors up to offset " + (off + len) + "; skip size back to " + (SkipMin >> 20) + " MiB");
+            }
+            return any ? 0 : 2;
+        }
+
+        public void Done(long off, int len, int kind)
+        {
+            Map.Set(off, len, kind == 0 ? RState.Copied : RState.Free);
+        }
+
+        void Failed1(long off, int len, MediaErrorException e)
+        {
+            pass1Failures++;
+            Map.Set(off, len, RState.Unread);
+            okRun = 0; slowRun = 0;
+            if (!seenMedia)
+            {
+                seenMedia = true;
+                ctx.Log(L.F("log.rescue.first", Fmt.Size(off)));
+                if (src.DropSnapshots()) ctx.Log(L.T("log.rescue.snapdrop"));
+            }
+            if (off == 0 && HeadUnreadable != null) HeadUnreadable();
+            if (pass1Failures <= 200)
+                DiagLog.Warn("pass 1: media error reading " + len + " bytes at offset " + off + " (error " + e.Code + ", " + e.ElapsedMs + " ms): left unread for later");
+            else if (pass1Failures == 201) DiagLog.Warn("pass 1: further media errors are only counted");
+            Publish();
+        }
+
+        /// <summary>After a pass-1 failure: leaves the next skip-size bytes of the untried area at <paramref name="from"/> unread. Returns the bytes skipped.</summary>
+        public long SkipAfter(long from)
+        {
+            long a, b, n = 0;
+            if (Map.Next(RState.Untried, from, out a, out b) && a == from)
+            {
+                n = Math.Min(skip, b - from);
+                Map.Set(from, n, RState.Unread);
+                skips++;
+                if (skips <= 200) DiagLog.Warn("pass 1: skipping " + n + " bytes ahead, offsets " + from + ".." + (from + n) + " left unread for later");
+            }
+            skip = Math.Min(skip * 2, SkipMax);
+            Publish();
+            return n;
+        }
+
+        /// <summary>Pass 1 over everything not tried yet, in order. buf: at least one chunk.</summary>
+        public void Pass1(RescueSink sink, byte[] buf)
+        {
+            long todo = Map.Bytes(RState.Untried);
+            if (todo == 0) return;
+            ctx.Step = 0;
+            DateTime t0 = DateTime.UtcNow;
+            long failed0 = pass1Failures, copied0 = Map.Bytes(RState.Copied), first, dummy;
+            Map.Next(RState.Untried, 0, out first, out dummy);
+            DiagLog.Info("pass 1 (fast copy) started: " + todo + " bytes not tried yet, from offset " + first);
+            long pos = 0, a, b;
+            int n = 0;
+            while (Map.Next(RState.Untried, pos, out a, out b))
+            {
+                pos = a;
+                while (pos < b)
+                {
+                    if ((n++ & 15) == 0) { ctx.Cancel.ThrowIfCancellationRequested(); Tick(); }
+                    int len = (int)Math.Min(Engine.ChunkSize - pos % Engine.ChunkSize, b - pos);
+                    int k = Chunk(pos, buf, len);
+                    if (k < 0) { pos += len; pos += SkipAfter(pos); continue; }
+                    if (k == 0) sink(pos, buf, 0, len);
+                    Done(pos, len, k);
+                    pos += len;
+                }
+            }
+            Tick();
+            DiagLog.Info("pass 1 finished in " + Secs(t0) + ": copied " + (Map.Bytes(RState.Copied) - copied0) + " bytes, " + (pass1Failures - failed0) +
+                         " media errors; left for later: " + Map.Bytes(RState.Unread) + " bytes in " + Map.Count(RState.Unread) + " areas; map: " + Map.Summary());
+        }
+
+        static string Secs(DateTime t0) { return (DateTime.UtcNow - t0).TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s"; }
+
+        /// <summary>True once the time spent in failed reads has reached the budget.</summary>
+        bool Out()
+        {
+            if (spentMs < budgetMs) return false;
+            if (!budgetLogged)
+            {
+                budgetLogged = true;
+                DiagLog.Warn("time budget used up: " + spentMs + " ms spent in failed reads (budget " + budgetMs + " ms); " + Map.Bytes(RState.Unread) +
+                             " bytes stay unread and become zeros");
+                ctx.Log(L.F("log.rescue.budgetout", budgetMin));
+            }
+            return true;
+        }
+
+        /// <summary>One piece of passes 2 and 3: on success it goes to the sink and is marked; on failure the time is counted and the error returned.</summary>
+        MediaErrorException ReadPiece(long p, int n, RescueSink sink)
+        {
+            ctx.Cancel.ThrowIfCancellationRequested();
+            bool any;
+            try { any = src.ReadSpan(p, pbuf, 0, n); }
+            catch (MediaErrorException e) { spentMs += Math.Max(0, e.ElapsedMs); return e; }
+            if (any) sink(p, pbuf, 0, n);
+            Map.Set(p, n, any ? RState.Copied : RState.Free);
+            Tick();
+            return null;
+        }
+
+        bool Quiet { get { return inPlace > 20; } }
+
+        /// <summary>Pass 2 (trim) over the unread ranges inside [lo, hi).</summary>
+        public void Pass2(RescueSink sink, long lo, long hi)
+        {
+            List<long[]> rs = Map.Ranges(RState.Unread, lo, hi);
+            if (rs.Count == 0) return;
+            if (budgetMs == 0) { if (!budgetLogged) { budgetLogged = true; DiagLog.Info("rescue budget 0: passes 2 and 3 do not run; " + Map.Bytes(RState.Unread) + " unread bytes become zeros"); } return; }
+            if (Out()) return;
+            ctx.Step = 1;
+            DateTime t0 = DateTime.UtcNow;
+            long before = Map.Bytes(RState.Unread);
+            if (!Quiet) DiagLog.Info("pass 2 (trim) started: " + rs.Count + " unread areas, " + before + " bytes; failed-read time so far " + spentMs + " of " + budgetMs + " ms");
+            bool stopped = false;
+            foreach (long[] r in rs)
+            {
+                long p = r[0], b = r[1];
+                while (p < b && !stopped)
+                {
+                    if (Out()) { stopped = true; break; }
+                    int n = (int)Math.Min(Piece, b - p);
+                    if (ReadPiece(p, n, sink) != null) break;
+                    p += n;
+                }
+                long stop = Math.Min(b, p + Piece), q = b;      // the piece that failed going forward stays for pass 3
+                while (q > stop && !stopped)
+                {
+                    if (Out()) { stopped = true; break; }
+                    int n = (int)Math.Min(Piece, q - stop);
+                    if (ReadPiece(q - n, n, sink) != null) break;
+                    q -= n;
+                }
+                if (stopped) break;
+            }
+            Tick();
+            if (!Quiet) DiagLog.Info("pass 2 finished in " + Secs(t0) + ": " + (before - Map.Bytes(RState.Unread)) + " bytes recovered; still unread " + Map.Bytes(RState.Unread) +
+                                     " bytes in " + Map.Count(RState.Unread) + " areas; failed-read time " + spentMs + " of " + budgetMs + " ms");
+        }
+
+        /// <summary>Pass 3 (scrape) over the unread ranges inside [lo, hi).</summary>
+        public void Pass3(RescueSink sink, long lo, long hi)
+        {
+            List<long[]> rs = Map.Ranges(RState.Unread, lo, hi);
+            if (rs.Count == 0 || budgetMs == 0 || Out()) return;
+            ctx.Step = 2;
+            DateTime t0 = DateTime.UtcNow;
+            long before = Map.Bytes(RState.Unread), bad0 = Map.Bytes(RState.Bad);
+            if (!Quiet) DiagLog.Info("pass 3 (scrape) started: " + rs.Count + " unread areas, " + before + " bytes");
+            bool stopped = false;
+            foreach (long[] r in rs)
+            {
+                for (long p = r[0]; p < r[1]; )
+                {
+                    if (Out()) { stopped = true; break; }
+                    int n = (int)Math.Min(Piece, r[1] - p);
+                    MediaErrorException e = ReadPiece(p, n, sink);
+                    if (e != null)
+                    {
+                        if (e.ElapsedMs < SectorLevelMaxMs) Sectors(p, n, sink);
+                        else
+                        {
+                            Map.Set(p, n, RState.Bad);
+                            if (sectorLogged++ < 200) DiagLog.Warn("pass 3: the failed read of " + n + " bytes at offset " + p + " took " + e.ElapsedMs + " ms: marked bad without sector reads");
+                        }
+                        Tick();
+                    }
+                    p += n;
+                }
+                if (stopped) break;
+            }
+            Tick();
+            if (!Quiet) DiagLog.Info("pass 3 finished in " + Secs(t0) + ": " + (before - Map.Bytes(RState.Unread) - (Map.Bytes(RState.Bad) - bad0)) + " bytes recovered, " +
+                                     (Map.Bytes(RState.Bad) - bad0) + " bytes found bad; still unread " + Map.Bytes(RState.Unread) + " bytes; failed-read time " + spentMs + " of " + budgetMs + " ms");
+        }
+
+        /// <summary>
+        /// One failed piece, sector by sector (the rules of TolerantRead): 16 failures in a row or one over 10 s make the rest
+        /// bad. The piece goes to the sink in one write (bad sectors as zeros), so the target sees whole, aligned pieces.
+        /// </summary>
+        void Sectors(long p, int n, RescueSink sink)
+        {
+            if (sectorLogged++ < 200) DiagLog.Info("pass 3: reading " + n + " bytes at offset " + p + " sector by sector");
+            Array.Clear(pbuf, 0, n);
+            int run = 0, count = (n + sector - 1) / sector;
+            byte[] good = new byte[count];      // 1 copied, 2 free
+            string why = null;
+            bool any = false;
+            for (int i = 0; i < count; i++)
+            {
+                int s = i * sector, m = Math.Min(sector, n - s);
+                if (run >= TolerantRead.MaxFailedRun) { Map.Set(p + s, n - s, RState.Bad); why = run + " sector reads in a row failed"; break; }
+                if (Out()) break;       // the rest stays unread
+                ctx.Cancel.ThrowIfCancellationRequested();
+                try
+                {
+                    bool d = src.ReadSpan(p + s, pbuf, s, m);
+                    good[i] = (byte)(d ? 1 : 2);
+                    if (d) any = true;
+                    run = 0;
+                }
+                catch (MediaErrorException e)
+                {
+                    spentMs += Math.Max(0, e.ElapsedMs);
+                    Map.Set(p + s, m, RState.Bad);
+                    run++;
+                    if (e.ElapsedMs > TolerantRead.SlowFailMs && s + m < n)
+                    {
+                        Map.Set(p + s + m, n - s - m, RState.Bad);
+                        why = "a failed sector read took " + e.ElapsedMs + " ms";
+                        break;
+                    }
+                }
+            }
+            if (why != null && sectorLogged < 200) DiagLog.Warn("pass 3: rest of the piece at offset " + p + " marked bad without reading (" + why + ")");
+            if (any) sink(p, pbuf, 0, n);
+            for (int i = 0; i < count; )
+            {
+                if (good[i] == 0) { i++; continue; }
+                int j = i;
+                while (j < count && good[j] == good[i]) j++;
+                long a = p + (long)i * sector, e2 = Math.Min(p + n, p + (long)j * sector);
+                Map.Set(a, e2 - a, good[i] == 1 ? RState.Copied : RState.Free);
+                i = j;
+            }
+            Publish();
+        }
+
+        /// <summary>Images without a side file: passes 2 and 3 limited to one chunk that failed in pass 1; the result lands in buf (zeros where unreadable).</summary>
+        public void RescueInPlace(long off, byte[] buf, int len)
+        {
+            inPlace++;
+            if (inPlace == 21) DiagLog.Info("rescue in place: further damaged chunks are not logged pass by pass");
+            Array.Clear(buf, 0, len);
+            RescueSink into = delegate(long o, byte[] b, int bo, int n) { Buffer.BlockCopy(b, bo, buf, (int)(o - off), n); };
+            Pass2(into, off, off + len);
+            Pass3(into, off, off + len);
+            ctx.Step = 0;
+            Tick();
+        }
+
+        /// <summary>Progress, damage figures and (about every 30 s) the map file.</summary>
+        void Tick()
+        {
+            ctx.Report(Map.Settled, size);
+            Publish();
+            int now = Environment.TickCount;
+            if (Persist != null && now - lastPersist >= PersistMs)
+            {
+                lastPersist = now;
+                Persist();
+            }
+        }
+
+        public void Progress() { Tick(); }
+
+        /// <summary>The map is written at the next progress update.</summary>
+        public void SaveSoon() { lastPersist = Environment.TickCount - PersistMs; }
+
+        void Publish() { ctx.SetDamage(Map.Bytes(RState.Bad), Map.Count(RState.Bad), Map.Bytes(RState.Unread)); }
+
+        /// <summary>End of the passes: whatever is still unread counts as not read because of the time limit.</summary>
+        public void End()
+        {
+            ctx.Step = 0;
+            Publish();
+            DiagLog.Info("rescue passes done: failed-read time " + spentMs + " ms of a budget of " + budgetMs + " ms" + (Out() && Map.Bytes(RState.Unread) > 0 ? " (used up)" : "") +
+                         "; map: " + Map.Summary());
+        }
+
+        public RescueResult Result()
+        {
+            RescueResult r = new RescueResult();
+            r.BadBytes = Map.Bytes(RState.Bad);
+            r.BudgetBytes = Map.Bytes(RState.Unread) + Map.Bytes(RState.Untried);
+            r.Losses = Map.Losses();
+            r.Areas = r.Losses.Count;
+            foreach (long[] l in r.Losses) if (l[1] > r.Largest) r.Largest = l[1];
+            return r;
+        }
+    }
+
+    /// <summary>
+    /// Identity, map file and resume of one rescue copy. The map lives in the folder of the diagnostic logs as
+    /// rescue-&lt;id&gt;.map (text: a header of key=value lines, then "start length state" per range), next to rescue-&lt;id&gt;.head,
+    /// the first chunk of the source (its partition table goes to the target last, so a stopped clone never wrote it).
+    /// Both are replaced atomically (temporary file, then rename).
+    /// </summary>
+    internal sealed class RescueSession
+    {
+        public const string Magic = "DDUP-RESCUE-MAP 1";
+        public string SourceId, TargetId, SourceText, TargetText, MapPath, HeadPath;
+        public bool Grow, Smart;
+        public long Size;
+        public RescueMap Map;
+        public byte[] Head;
+        public int HeadMode;            // 0 not yet, 1 read in pass 1 and handed to the target, 2 collected piece by piece (plain sector copy)
+        public bool HeadDirty, Resumed;
+        public Func<string> TargetPrint;
+        string lastPrint = "";
+
+        public static string Sha(byte[] b, int off, int len)
+        {
+            byte[] h;
+            using (SHA256 s = new SHA256Cng()) h = s.ComputeHash(b, off, len);
+            StringBuilder sb = new StringBuilder(64);
+            foreach (byte x in h) sb.Append(x.ToString("x2", CultureInfo.InvariantCulture));
+            return sb.ToString();
+        }
+
+        static string Id(string source, string target)
+        {
+            byte[] b = Encoding.UTF8.GetBytes(source + "\n" + target);
+            return Sha(b, 0, b.Length).Substring(0, 16);
+        }
+
+        public static string DiskIdentity(DiskInfo d) { return "disk|" + d.Model + "|" + d.Serial + "|" + d.Size.ToString(CultureInfo.InvariantCulture); }
+
+        public static string DiskText(DiskInfo d)
+        {
+            return (d.Model.Length > 0 ? d.Model : "-") + ", " + (d.Serial.Length > 0 ? "serial " + d.Serial : "size " + d.Size.ToString(CultureInfo.InvariantCulture));
+        }
+
+        /// <summary>Identity and description of a clone target, from its endpoint (disk:N or a file).</summary>
+        public static string TargetIdentity(string endpoint, out string text)
+        {
+            if (Jobs.IsDisk(endpoint))
+            {
+                DiskInfo d = Jobs.FindDisk(endpoint);
+                text = (d.Model.Length > 0 ? d.Model : "-") + ", size " + d.Size.ToString(CultureInfo.InvariantCulture);
+                return DiskIdentity(d);
+            }
+            string full = Path.GetFullPath(endpoint);
+            text = "file " + DiagLog.Clean(full);
+            return "file|" + full;
+        }
+
+        /// <summary>Fingerprint of the first 4 KiB of a clone target before the job opens it (opening a disk target clears its partition table).</summary>
+        static string ReadPrint(string endpoint)
+        {
+            if (Jobs.IsDisk(endpoint))
+            {
+                DiskInfo d = Jobs.FindDisk(endpoint);
+                using (RawDevice dev = RawDevice.OpenRead(@"\\.\PhysicalDrive" + d.Number))
+                {
+                    dev.Role = "target (resume check)";
+                    int n = (int)Math.Min(4096, dev.Length);
+                    byte[] b = new byte[n];
+                    dev.ReadAt(0, b, 0, n);
+                    return Sha(b, 0, n);
+                }
+            }
+            if (!File.Exists(endpoint)) return null;
+            using (FileStream fs = new FileStream(endpoint, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                int n = (int)Math.Min(4096, fs.Length), got = 0;
+                byte[] b = new byte[n];
+                while (got < n) { int k = fs.Read(b, got, n - got); if (k <= 0) break; got += k; }
+                return Sha(b, 0, n);
+            }
+        }
+
+        static RescueSession Create(string sourceId, string sourceText, long size, string targetId, string targetText, JobSpec spec)
+        {
+            RescueSession s = new RescueSession();
+            s.SourceId = sourceId; s.SourceText = sourceText; s.TargetId = targetId; s.TargetText = targetText;
+            s.Size = size; s.Grow = spec.Grow; s.Smart = spec.Smart;
+            s.Map = new RescueMap(size);
+            s.Head = new byte[(int)Math.Min(Engine.ChunkSize, size)];
+            string dir = DiagLog.DataFolder();
+            if (dir != null)
+            {
+                string id = Id(sourceId, targetId);
+                s.MapPath = Path.Combine(dir, "rescue-" + id + ".map");
+                s.HeadPath = Path.Combine(dir, "rescue-" + id + ".head");
+            }
+            return s;
+        }
+
+        public static RescueSession ForBackup(JobSpec spec, DiskSource src)
+        {
+            string full = Path.GetFullPath(spec.Target);
+            return Create(src.Identity, src.Description, src.Length, "image|" + full, "image " + DiagLog.Clean(full), spec);
+        }
+
+        /// <summary>
+        /// Clone: looks for an unfinished copy of the same source to the same target, before the target is opened.
+        /// Continues it when asked (spec.Resume) and still possible, otherwise starts a new map and says why.
+        /// </summary>
+        public static RescueSession BeginClone(JobSpec spec, DiskSource src, JobContext ctx)
+        {
+            string tText;
+            string tId = TargetIdentity(spec.Target, out tText);
+            ResumeCheck rc = null;
+            try { rc = Find(src.Identity, src.Length, tId, spec.Target, spec); }
+            catch (Exception ex) { DiagLog.Warn("rescue map: resume check failed: " + ex.Message); }
+            if (rc != null && rc.Ok && spec.Resume)
+            {
+                RescueSession r = rc.Session;
+                r.SourceText = src.Description; r.TargetText = tText;
+                r.Resumed = true;
+                ctx.Log(L.F("log.rescue.resume", Fmt.Size(rc.Done), Fmt.Size(rc.Left)));
+                DiagLog.Info("resume: continuing the copy in " + DiagLog.Clean(r.MapPath) + ": " + rc.Done + " bytes already settled are neither read nor written again; map: " + r.Map.Summary());
+                return r;
+            }
+            if (rc != null && !rc.Ok) { ctx.Log(L.F("log.rescue.changed", rc.Reason)); DiagLog.Info("resume: not possible: " + rc.Reason + "; starting over"); }
+            else if (rc != null) { ctx.Log(L.T("log.rescue.startover")); DiagLog.Info("resume: an unfinished copy exists, but resume was not asked for; starting over"); }
+            else if (spec.Resume) { ctx.Log(L.T("log.rescue.noresume")); DiagLog.Info("resume: asked for, but no unfinished copy of this source to this target was found"); }
+            RescueSession s = Create(src.Identity, src.Description, src.Length, tId, tText, spec);
+            if (s.HeadPath != null) { try { File.Delete(s.HeadPath); } catch (Exception) { } }
+            if (s.MapPath == null) DiagLog.Warn("rescue map: no writable folder; progress is not saved");
+            return s;
+        }
+
+        /// <summary>For the window: is there an unfinished copy of this clone that can be continued? Null when there is none.</summary>
+        public static ResumeCheck ProbeClone(JobSpec spec)
+        {
+            if (spec.Mode != JobMode.Clone || !Jobs.IsDisk(spec.Source)) return null;
+            DiskInfo d = Jobs.FindDisk(spec.Source);
+            string tText;
+            string tId = TargetIdentity(spec.Target, out tText);
+            return Find(DiskIdentity(d), -1, tId, spec.Target, spec);
+        }
+
+        static ResumeCheck Find(string sourceId, long size, string targetId, string targetEndpoint, JobSpec spec)
+        {
+            string dir = DiagLog.DataFolder();
+            if (dir == null) return null;
+            string id = Id(sourceId, targetId);
+            string path = Path.Combine(dir, "rescue-" + id + ".map");
+            if (!File.Exists(path)) return null;
+            Dictionary<string, string> h = new Dictionary<string, string>();
+            List<string> ranges = new List<string>();
+            string[] lines = File.ReadAllLines(path, Encoding.UTF8);
+            if (lines.Length == 0 || lines[0] != Magic) return null;
+            bool body = false;
+            for (int i = 1; i < lines.Length; i++)
+            {
+                string l = lines[i];
+                if (l.Length == 0) continue;
+                if (body) { ranges.Add(l); continue; }
+                if (l == "ranges:") { body = true; continue; }
+                int eq = l.IndexOf('=');
+                if (eq > 0) h[l.Substring(0, eq)] = l.Substring(eq + 1);
+            }
+            string v;
+            long mapSize;
+            if (!h.TryGetValue("status", out v) || v == "finished") return null;
+            if (!h.TryGetValue("source-id", out v) || v != sourceId || !h.TryGetValue("target-id", out v) || v != targetId) return null;
+            if (!h.TryGetValue("source-size", out v) || !long.TryParse(v, NumberStyles.None, CultureInfo.InvariantCulture, out mapSize)) return null;
+            if (size >= 0 && mapSize != size) return null;
+            RescueMap map = RescueMap.Parse(ranges, mapSize);
+            if (map == null) { DiagLog.Warn("rescue map " + DiagLog.Clean(path) + " is damaged; ignored"); return null; }
+
+            ResumeCheck rc = new ResumeCheck();
+            rc.Done = map.Settled;
+            rc.Left = mapSize - map.Settled;
+            RescueSession s = new RescueSession();
+            s.SourceId = sourceId; s.TargetId = targetId; s.Size = mapSize; s.Map = map;
+            s.Grow = Get(h, "grow") == "yes"; s.Smart = Get(h, "smart") == "yes";
+            s.MapPath = path; s.HeadPath = Path.Combine(dir, "rescue-" + id + ".head");
+            s.Head = new byte[(int)Math.Min(Engine.ChunkSize, mapSize)];
+            s.lastPrint = Get(h, "target-head");
+            string hm = Get(h, "head");
+            s.HeadMode = hm == "read" ? 1 : hm == "pieces" ? 2 : 0;
+            rc.Session = s;
+
+            if (s.Grow != spec.Grow || s.Smart != spec.Smart) { rc.Reason = L.T("log.rescue.why.options"); return rc; }
+            if (s.HeadMode != 0)
+            {
+                byte[] head = File.Exists(s.HeadPath) ? File.ReadAllBytes(s.HeadPath) : null;
+                if (head == null || head.Length != s.Head.Length || Sha(head, 0, head.Length) != Get(h, "head-sha")) { rc.Reason = L.T("log.rescue.why.head"); return rc; }
+                s.Head = head;
+            }
+            string now = null;
+            try { now = ReadPrint(targetEndpoint); }
+            catch (Exception ex) { DiagLog.Warn("resume check: the target could not be read: " + ex.Message); }
+            if (now == null || s.lastPrint.Length == 0 || now != s.lastPrint) { rc.Reason = L.T("log.rescue.why.target"); return rc; }
+            rc.Ok = true;
+            return rc;
+        }
+
+        static string Get(Dictionary<string, string> h, string k)
+        {
+            string v;
+            return h.TryGetValue(k, out v) ? v : "";
+        }
+
+        /// <summary>Writes the map (and the first chunk, when it changed). Never throws.</summary>
+        public void Save(string status)
+        {
+            if (MapPath == null) return;
+            try
+            {
+                if (TargetPrint != null)
+                {
+                    try { string p = TargetPrint(); if (p != null) lastPrint = p; }
+                    catch (Exception ex) { DiagLog.Warn("rescue map: the target could not be read for its fingerprint (" + ex.Message + "); the last one is kept"); }
+                }
+                if (HeadDirty && HeadMode != 0 && HeadPath != null) { WriteAtomic(HeadPath, Head); HeadDirty = false; }
+                StringBuilder sb = new StringBuilder();
+                sb.Append(Magic).Append('\n');
+                sb.Append("version=").Append(Program.Version).Append('\n');
+                sb.Append("time=").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)).Append('\n');
+                sb.Append("status=").Append(status).Append('\n');
+                sb.Append("source=").Append(OneLine(SourceText)).Append('\n');
+                sb.Append("source-id=").Append(OneLine(SourceId)).Append('\n');
+                sb.Append("source-size=").Append(Size.ToString(CultureInfo.InvariantCulture)).Append('\n');
+                sb.Append("target=").Append(OneLine(TargetText)).Append('\n');
+                sb.Append("target-id=").Append(OneLine(TargetId)).Append('\n');
+                sb.Append("grow=").Append(Grow ? "yes" : "no").Append('\n');
+                sb.Append("smart=").Append(Smart ? "yes" : "no").Append('\n');
+                sb.Append("head=").Append(HeadMode == 1 ? "read" : HeadMode == 2 ? "pieces" : "none").Append('\n');
+                sb.Append("head-sha=").Append(HeadMode != 0 ? Sha(Head, 0, Head.Length) : "").Append('\n');
+                sb.Append("target-head=").Append(lastPrint).Append('\n');
+                sb.Append("summary=").Append(Map.Summary()).Append('\n');
+                sb.Append("ranges:\n");
+                Map.Write(sb);
+                WriteAtomic(MapPath, Encoding.UTF8.GetBytes(sb.ToString()));
+                DiagLog.Info("rescue map saved (" + status + "): " + DiagLog.Clean(MapPath) + "; " + Map.Summary());
+            }
+            catch (Exception ex) { DiagLog.Warn("rescue map could not be saved: " + ex.Message); }
+        }
+
+        static string OneLine(string s) { return (s ?? "").Replace('\r', ' ').Replace('\n', ' '); }
+
+        static void WriteAtomic(string path, byte[] data)
+        {
+            string tmp = path + ".tmp";
+            using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(data, 0, data.Length);
+                fs.Flush(true);
+            }
+            if (File.Exists(path))
+            {
+                try { File.Replace(tmp, path, null); return; }
+                catch (Exception) { File.Delete(path); }
+            }
+            File.Move(tmp, path);
+        }
+
+        public void Delete()
+        {
+            try { if (MapPath != null && File.Exists(MapPath)) File.Delete(MapPath); } catch (Exception) { }
+            try { if (HeadPath != null && File.Exists(HeadPath)) File.Delete(HeadPath); } catch (Exception) { }
+        }
+    }
+
+    internal sealed class ResumeCheck
+    {
+        public bool Ok;
+        public string Reason;
+        public long Done, Left;
+        public RescueSession Session;
+    }
+
+    /// <summary>The rescue copy of a disk to a disk, and the parts shared with the image backup (see Engine.Backup).</summary>
+    internal static class RescueRun
+    {
+        public static void Clone(DiskSource src, DiskTarget dst, RescueSession rs, JobSpec spec, JobContext ctx)
+        {
+            long size = src.Length;
+            int firstLen = (int)Math.Min(Engine.ChunkSize, size);
+            byte[] buf = new byte[Engine.ChunkSize];
+            RescueJob rj = new RescueJob(src, rs.Map, ctx, spec.RescueBudget);
+            rs.TargetPrint = dst.Fingerprint;
+            rj.Persist = delegate { rs.Save("running"); };
+            rj.HeadUnreadable = delegate
+            {
+                rs.HeadMode = 2;
+                dst.PlainCopy();
+                ctx.Log(L.T("log.rescue.notable"));
+            };
+            try
+            {
+                if (rs.Resumed)
+                {
+                    // The first chunk was read by the earlier run and kept in the .head file; the source is not read there again.
+                    if (rs.HeadMode == 1) dst.Write(0, rs.Head, firstLen);
+                    else if (rs.HeadMode == 2) { dst.PlainCopy(); ctx.Log(L.T("log.rescue.notable")); }
+                    if (spec.VerifyWrite) ctx.Log(L.T("log.rescue.verifyresume"));
+                }
+                RescueSink sink = delegate(long off, byte[] b, int bo, int n)
+                {
+                    if (off < firstLen)
+                    {
+                        if (rs.HeadMode == 0 && off == 0 && bo == 0 && n == firstLen)
+                        {
+                            // Pass 1 read the first chunk: it goes the usual way (partition table last, partition plan).
+                            Buffer.BlockCopy(b, 0, rs.Head, 0, n);
+                            rs.HeadMode = 1; rs.HeadDirty = true;
+                            dst.Write(0, b, n);
+                            rj.SaveSoon();
+                            return;
+                        }
+                        int h = (int)Math.Min(n, firstLen - off);
+                        Buffer.BlockCopy(b, bo, rs.Head, (int)off, h);
+                        rs.HeadDirty = true;
+                        off += h; bo += h; n -= h;
+                        if (n == 0) return;
+                    }
+                    dst.WriteRange(off, b, bo, n);
+                };
+                ctx.Report(rs.Map.Settled, size);
+                rj.Pass1(sink, buf);
+                rj.Pass2(sink, 0, size);
+                rj.Pass3(sink, 0, size);
+                rj.End();
+
+                // What could not be read becomes zeros on the target, so nothing of its previous contents shows through.
+                long zeros = 0;
+                foreach (long[] l in rs.Map.Losses())
+                {
+                    long a = Math.Max(l[0], firstLen), e = l[0] + l[1];
+                    if (a >= e) continue;
+                    ctx.Cancel.ThrowIfCancellationRequested();
+                    dst.WriteZeros(a, e - a);
+                    zeros += e - a;
+                }
+                if (zeros > 0) DiagLog.Info("target: " + zeros + " bytes of unreadable areas written as zeros");
+                if (rs.HeadMode == 2) dst.Write(0, rs.Head, firstLen);
+                rs.Save("running");
+                dst.Finish(ctx);
+                if (ctx.Phase == 0) ctx.Report(size, size);
+                ctx.Log(L.F("log.clonesummary", Fmt.Size(rs.Map.Bytes(RState.Copied)), Fmt.Size(rs.Map.Bytes(RState.Free))));
+                Finish(rj, rs, src, ctx);
+            }
+            catch (Exception ex)
+            {
+                rs.Save("stopped");
+                DeviceLostException lost = ex as DeviceLostException;
+                if (lost != null && rs.MapPath != null) ctx.Log(L.T(lost.Role == "target" ? "log.rescue.saved.target" : "log.rescue.saved"));
+                throw;
+            }
+        }
+
+        /// <summary>End of a rescue job: result for the window and the command line, report lines, the map kept or deleted.</summary>
+        public static void Finish(RescueJob rj, RescueSession rs, DiskSource src, JobContext ctx)
+        {
+            RescueResult r = rj.Result();
+            DiagLog.Info("rescue result: unreadable " + r.Lost + " bytes (bad " + r.BadBytes + ", not read because of the time limit " + r.BudgetBytes + ") in " +
+                         r.Areas + " areas, largest " + r.Largest + " bytes; failed-read time " + rj.SpentMs + " ms");
+            if (r.HasLoss)
+            {
+                rs.Save("finished");
+                if (rs.MapPath != null && File.Exists(rs.MapPath)) r.MapPath = rs.MapPath;
+                try { if (rs.HeadPath != null) File.Delete(rs.HeadPath); } catch (Exception) { }
+                foreach (string line in ReportLines(r, src.Where)) ctx.Log(line);
+                int n = 0;
+                foreach (long[] l in r.Losses) { if (n++ >= 200) break; DiagLog.Warn("unreadable area: offset " + l[0] + ", " + l[1] + " bytes"); }
+            }
+            else rs.Delete();
+            ctx.Rescue = r;
+        }
+
+        public static string SummaryLine(RescueResult r)
+        {
+            return L.F("log.rescue.summary", Fmt.Size(r.Lost), r.Lost, r.Areas, Fmt.Size(r.Largest));
+        }
+
+        /// <summary>The lines shown at the end of a job with unreadable areas (up to 20 areas listed).</summary>
+        public static List<string> ReportLines(RescueResult r, Func<long, string> where)
+        {
+            List<string> lines = new List<string>();
+            lines.Add(SummaryLine(r));
+            if (r.BudgetBytes > 0) lines.Add(L.F("log.rescue.budget", Fmt.Size(r.BudgetBytes), r.BudgetBytes));
+            lines.Add(L.T("log.rescue.list"));
+            for (int i = 0; i < r.Losses.Count && i < 20; i++)
+            {
+                long[] l = r.Losses[i];
+                string w = where != null ? where(l[0]) : "";
+                lines.Add(w.Length > 0 ? L.F("log.rescue.itemvol", l[0], Fmt.Size(l[1]), l[1], w) : L.F("log.rescue.item", l[0], Fmt.Size(l[1]), l[1]));
+            }
+            if (r.Losses.Count > 20) lines.Add(L.F("log.rescue.more", r.Losses.Count - 20));
+            if (r.MapPath != null) lines.Add(L.F("log.rescue.map", r.MapPath));
+            return lines;
+        }
+
+        /// <summary>
+        /// Image backup after its first media error: a sparse side file for the rest of the disk, when the image's volume has
+        /// room for the used part of it and supports sparse files. Null otherwise (the caller rescues each damaged chunk in place).
+        /// </summary>
+        public static RawDevice OpenSide(string path, DiskSource src, long from, long size, JobContext ctx)
+        {
+            long need = (size - from) - src.FreeBytes(from, size) + (256L << 20);
+            long free = -1;
+            try
+            {
+                string dir = Path.GetDirectoryName(Path.GetFullPath(path));
+                long total, totalFree;
+                if (!Native.GetDiskFreeSpaceExW(dir.EndsWith("\\") ? dir : dir + "\\", out free, out total, out totalFree)) free = -1;
+            }
+            catch (Exception) { free = -1; }
+#if VERIFYTEST
+            if (Environment.GetEnvironmentVariable("DDUP_TEST_NOSPACE") != null) free = 0;     // test builds only: no room for the side file
+#endif
+            DiagLog.Info("rescue side file: needs about " + need + " bytes, free on the image's volume " + free);
+            if (free < need)
+            {
+                ctx.Log(L.F("log.rescue.nospace", Fmt.Size(need), free < 0 ? "?" : Fmt.Size(free)));
+                return null;
+            }
+            RawDevice d = null;
+            try { d = RawDevice.OpenSparse(path, size); }
+            catch (Exception ex) { DiagLog.Warn("rescue side file could not be created: " + ex.Message); d = null; }
+            if (d == null)
+            {
+                ctx.Log(L.F("log.rescue.nospace", Fmt.Size(need), free < 0 ? "?" : Fmt.Size(free)));
+                return null;
+            }
+            ctx.Log(L.F("log.rescue.side", Fmt.Size(need)));
+            return d;
+        }
+    }
+
+#if VERIFYTEST
+    /// <summary>
+    /// Test builds only: simulated faults on a file source (build\test-engine.ps1).
+    ///   DDUP_TEST_BAD=none | offset:length[:ms][,...]   reads overlapping a range fail with ERROR_CRC; ms is the reported
+    ///                                                   duration of the failed read (simulated, nothing sleeps)
+    ///   DDUP_TEST_LOST=offset                           from the first read reaching this offset every read fails with
+    ///                                                   ERROR_DEVICE_NOT_CONNECTED and the device no longer answers
+    /// </summary>
+    internal sealed class TestFaults
+    {
+        readonly List<long[]> bad = new List<long[]>();     // { offset, length, ms }
+        long lostAt = -1;
+        public bool Lost;
+        public long Lowest = long.MaxValue, ReadBytes;
+        public int Reads;
+
+        public static TestFaults FromEnvironment()
+        {
+            string b = Environment.GetEnvironmentVariable("DDUP_TEST_BAD"), l = Environment.GetEnvironmentVariable("DDUP_TEST_LOST");
+            if (string.IsNullOrEmpty(b) && string.IsNullOrEmpty(l)) return null;
+            TestFaults f = new TestFaults();
+            if (!string.IsNullOrEmpty(b) && b != "none")
+                foreach (string part in b.Split(','))
+                {
+                    string[] p = part.Split(':');
+                    long[] r = new long[3];
+                    for (int i = 0; i < p.Length && i < 3; i++) r[i] = long.Parse(p[i], CultureInfo.InvariantCulture);
+                    f.bad.Add(r);
+                }
+            if (!string.IsNullOrEmpty(l)) f.lostAt = long.Parse(l, CultureInfo.InvariantCulture);
+            return f;
+        }
+
+        public bool Fail(long off, int n, out int code, out int ms)
+        {
+            Reads++; ReadBytes += n;
+            if (off < Lowest) Lowest = off;
+            code = 0; ms = 0;
+            if (Lost || (lostAt >= 0 && off + n > lostAt)) { Lost = true; code = 1167; return true; }
+            foreach (long[] r in bad)
+                if (off < r[0] + r[1] && off + n > r[0]) { code = 23; ms = (int)r[2]; return true; }
+            return false;
+        }
+
+        public override string ToString()
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (long[] r in bad) sb.Append("bad ").Append(r[0]).Append('+').Append(r[1]).Append(" (").Append(r[2]).Append(" ms) ");
+            if (lostAt >= 0) sb.Append("lost at ").Append(lostAt);
+            return sb.Length > 0 ? sb.ToString().Trim() : "none";
+        }
+    }
+#endif
+}

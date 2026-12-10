@@ -26,7 +26,11 @@ namespace DiskDuplicator
         readonly RadioButton navBackup, navRestore, navClone, navVerify;
         readonly Button btnLang, btnRefresh, btnBrowseSrc, btnBrowseDst, btnStart, btnCancel, btnConfirmCancel, btnConfirmOk;
         readonly TextBlock lblNav, txtVersion, txtTitle, txtSubtitle, lblSrcDisk, lblSrcFile, lblDstFile, lblDstDisk, lblPassword, lblPassword2,
-            lblOptions, txtPwdHint, txtError, txtImageInfo, txtNoSrc, txtNoDst, txtRunTitle, txtRunStatus, txtPercent, txtStats, txtConfirmTitle, txtConfirmBody;
+            lblOptions, txtPwdHint, txtError, txtImageInfo, txtNoSrc, txtNoDst, txtRunTitle, txtRunStatus, txtPercent, txtStats, txtConfirmTitle, txtConfirmBody,
+            txtDamage, txtResumeTitle, txtResumeBody;
+        readonly FrameworkElement resumeOverlay;
+        readonly Button btnResumeRestart, btnResumeContinue;
+        JobSpec resumeSpec;
         readonly FrameworkElement donateBar, donateOverlay;
         readonly TextBlock txtDonateFree, txtDonateLink, txtDonateTitle, txtDonateBody, txtDonateHint;
         readonly Button btnDonateClose;
@@ -163,6 +167,9 @@ namespace DiskDuplicator
             txtRunTitle = Get<TextBlock>("TxtRunTitle"); txtRunStatus = Get<TextBlock>("TxtRunStatus");
             txtPercent = Get<TextBlock>("TxtPercent"); txtStats = Get<TextBlock>("TxtStats");
             txtConfirmTitle = Get<TextBlock>("TxtConfirmTitle"); txtConfirmBody = Get<TextBlock>("TxtConfirmBody");
+            txtDamage = Get<TextBlock>("TxtDamage"); resumeOverlay = Get<FrameworkElement>("ResumeOverlay");
+            txtResumeTitle = Get<TextBlock>("TxtResumeTitle"); txtResumeBody = Get<TextBlock>("TxtResumeBody");
+            btnResumeRestart = Get<Button>("BtnResumeRestart"); btnResumeContinue = Get<Button>("BtnResumeContinue");
             secSrcDisk = Get<FrameworkElement>("SecSrcDisk"); secSrcFile = Get<FrameworkElement>("SecSrcFile");
             secDstFile = Get<FrameworkElement>("SecDstFile"); secDstDisk = Get<FrameworkElement>("SecDstDisk");
             secPassword = Get<FrameworkElement>("SecPassword"); secOptions = Get<FrameworkElement>("SecOptions");
@@ -259,7 +266,9 @@ namespace DiskDuplicator
             btnStart.Click += delegate { OnStart(); };
             btnCancel.Click += delegate { OnCancelOrBack(); };
             btnConfirmCancel.Click += delegate { overlay.Visibility = Visibility.Collapsed; pending = null; };
-            btnConfirmOk.Click += delegate { overlay.Visibility = Visibility.Collapsed; JobSpec s = pending; pending = null; if (s != null) StartJob(s); };
+            btnConfirmOk.Click += delegate { overlay.Visibility = Visibility.Collapsed; JobSpec s = pending; pending = null; if (s != null) AskResume(s); };
+            btnResumeContinue.Click += delegate { resumeOverlay.Visibility = Visibility.Collapsed; JobSpec s = resumeSpec; resumeSpec = null; if (s != null) { s.Resume = true; StartJob(s); } };
+            btnResumeRestart.Click += delegate { resumeOverlay.Visibility = Visibility.Collapsed; JobSpec s = resumeSpec; resumeSpec = null; if (s != null) { s.Resume = false; StartJob(s); } };
             chkConfirm.Checked += delegate { btnConfirmOk.IsEnabled = true; };
             chkConfirm.Unchecked += delegate { btnConfirmOk.IsEnabled = false; };
             chkVss.Checked += delegate { chkSmart.IsEnabled = true; };
@@ -411,6 +420,7 @@ namespace DiskDuplicator
             btnRefresh.Content = L.T("btn.refresh");
             txtNoSrc.Text = L.T("nodisks"); txtNoDst.Text = L.T("nodisks");
             btnConfirmCancel.Content = L.T("btn.cancel"); btnConfirmOk.Content = L.T("confirm.ok");
+            btnResumeRestart.Content = L.T("resume.restart"); btnResumeContinue.Content = L.T("resume.continue");
             chkConfirm.Content = L.T("confirm.check");
             ShowUpdate();
         }
@@ -493,7 +503,7 @@ namespace DiskDuplicator
         void OnFileDropped(string path)
         {
             // Not while a job runs, a result is on screen, or the erase confirmation is open.
-            if (running || updating || overlay.Visibility == Visibility.Visible || runPanel.Visibility == Visibility.Visible) return;
+            if (running || updating || overlay.Visibility == Visibility.Visible || resumeOverlay.Visibility == Visibility.Visible || runPanel.Visibility == Visibility.Visible) return;
             try { if (path == null || !path.EndsWith(".ddup", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return; }
             catch (Exception) { return; }
             OpenImage(path, true);
@@ -850,6 +860,19 @@ namespace DiskDuplicator
             StartJob(s);
         }
 
+        /// <summary>Clone: an unfinished copy of the same disks is offered for continuing (once, here); otherwise the job starts.</summary>
+        void AskResume(JobSpec s)
+        {
+            ResumeCheck rc = null;
+            try { rc = RescueSession.ProbeClone(s); }
+            catch (Exception) { rc = null; }
+            if (rc == null || !rc.Ok) { StartJob(s); return; }        // the job itself logs why an unfinished copy cannot be continued
+            resumeSpec = s;
+            txtResumeTitle.Text = L.T("resume.title");
+            txtResumeBody.Text = L.F("resume.body", Fmt.Size(rc.Done), Fmt.Size(rc.Left));
+            resumeOverlay.Visibility = Visibility.Visible;
+        }
+
         void SetNavEnabled(bool on)
         {
             navBackup.IsEnabled = on; navRestore.IsEnabled = on; navClone.IsEnabled = on; navVerify.IsEnabled = on; navHealth.IsEnabled = on;
@@ -872,6 +895,7 @@ namespace DiskDuplicator
             progress.Value = 0;
             txtPercent.Text = "0%";
             txtStats.Text = "";
+            txtDamage.Text = ""; txtDamage.Visibility = Visibility.Collapsed;
             txtLog.Clear();
             ShowDetails(false);
             btnLogFolder.Visibility = Visibility.Collapsed;
@@ -1072,7 +1096,13 @@ namespace DiskDuplicator
                 {
                     try { FileInfo fi = new FileInfo(growingFile); if (fi.Exists) txtDstSub.Text = Fmt.Size(fi.Length); } catch (Exception) { }
                 }
-                if (phase == 0 && !task.IsCompleted && done > 0 && txtRunStatus.Text == L.T("run.preparing")) txtRunStatus.Text = L.T("run.working");
+                if (phase == 0 && !task.IsCompleted && done > 0 && cts != null && !cts.IsCancellationRequested) txtRunStatus.Text = StepText();
+                long dmg = ctx.DamageBytes, later = ctx.LaterBytes;
+                if ((dmg > 0 || later > 0) && !task.IsCompleted)
+                {
+                    txtDamage.Text = L.F("run.damage", Fmt.Size(dmg), ctx.DamageAreas, Fmt.Size(later));
+                    txtDamage.Visibility = Visibility.Visible;
+                }
 
                 samples.Enqueue(new KeyValuePair<DateTime, long>(now, done));
                 while (samples.Count > 2 && (now - samples.Peek().Key).TotalSeconds > 8) samples.Dequeue();
@@ -1087,6 +1117,20 @@ namespace DiskDuplicator
             if (task.IsCompleted) Finish();
         }
 
+        /// <summary>Status line while copying: the step of the rescue strategy (plain "In progress" when nothing is damaged).</summary>
+        string StepText()
+        {
+            switch (ctx.Step)
+            {
+                case 1: return L.T("run.step.trim");
+                case 2: return L.T("run.step.scrape");
+                case 3:
+                    long t = ctx.StepTotal;
+                    return L.F("run.step.image", t > 0 ? (100.0 * ctx.StepDone / t).ToString("0") : "0");
+                default: return L.T("run.working");
+            }
+        }
+
         void Finish()
         {
             timer.Stop();
@@ -1094,7 +1138,9 @@ namespace DiskDuplicator
             if (awake != null) { awake.Dispose(); awake = null; }
             Exception err = task.Exception != null ? task.Exception.GetBaseException() : null;
             bool cancelled = task.IsCanceled || err is OperationCanceledException;
-            DiagLog.EndJob(cancelled ? null : err, cancelled);
+            RescueResult rescue = !cancelled && err == null ? ctx.Rescue : null;
+            bool damaged = rescue != null && rescue.HasLoss;
+            DiagLog.EndJob(cancelled ? null : err, cancelled, damaged);
             if (cancelled)
             {
                 SetTaskbar(System.Windows.Shell.TaskbarItemProgressState.None, 0);
@@ -1120,18 +1166,25 @@ namespace DiskDuplicator
             }
             else
             {
-                SetTaskbar(System.Windows.Shell.TaskbarItemProgressState.Normal, 1);       // stays full until the user presses Back
-                txtRunStatus.Text = L.T("run.done") + "  ·  " + Fmt.Time(DateTime.UtcNow - started);
-                txtRunStatus.Foreground = (Brush)Window.FindResource("Good");
-                progress.Foreground = (Brush)Window.FindResource("Good");
+                // stays full until the user presses Back; yellow when unreadable areas are zeros in the copy
+                SetTaskbar(damaged ? System.Windows.Shell.TaskbarItemProgressState.Paused : System.Windows.Shell.TaskbarItemProgressState.Normal, 1);
+                txtRunStatus.Text = L.T(damaged ? "run.donedamaged" : "run.done") + "  ·  " + Fmt.Time(DateTime.UtcNow - started);
+                txtRunStatus.Foreground = (Brush)Window.FindResource(damaged ? "Warn" : "Good");
+                progress.Foreground = (Brush)Window.FindResource(damaged ? "Warn" : "Good");
                 progress.Value = 1000;
                 txtPercent.Text = "100%";
+                if (damaged)
+                {
+                    txtDamage.Text = RescueRun.SummaryLine(rescue);
+                    txtDamage.Visibility = Visibility.Visible;
+                    ShowDetails(true);
+                }
             }
             runToggles.Visibility = Visibility.Collapsed;       // the choice is final once the job has ended
             flowActive = false;
             BuildFlow();
             bool good = !cancelled && err == null;
-            Brush end = (Brush)Window.FindResource(good ? "Good" : err != null ? "Danger" : "Muted");
+            Brush end = (Brush)Window.FindResource(damaged ? "Warn" : good ? "Good" : err != null ? "Danger" : "Muted");
             if (good) UpdateMap(1, false);
             else if (mapFilled >= 0 && mapFilled < MapCells) { Border cur = (Border)map.Children[mapFilled]; cur.BeginAnimation(UIElement.OpacityProperty, null); cur.Background = end; }
             if (good) foreach (Border cell in map.Children) cell.Background = end;
@@ -1269,7 +1322,63 @@ namespace DiskDuplicator
             {
                 if (listSrc.Items.Count > 0) listSrc.SelectedIndex = 0;
                 if (listDst.Items.Count > 1) listDst.SelectedIndex = 1;
-                if (demoRun && Program.DemoRun.Length > 0)
+                if (Program.DemoRun == "resume")
+                {
+                    resumeSpec = null;
+                    txtResumeTitle.Text = L.T("resume.title");
+                    txtResumeBody.Text = L.F("resume.body", Fmt.Size(372L << 30), Fmt.Size(559L << 30));
+                    resumeOverlay.Visibility = Visibility.Visible;
+                }
+                else if (demoRun && Program.DemoRun.StartsWith("rescue"))
+                {
+                    // A clone of a damaged disk: still revisiting skipped areas, or completed with unreadable areas.
+                    bool doneDemo = Program.DemoRun == "rescuedone";
+                    setupPanel.Visibility = Visibility.Collapsed;
+                    runPanel.Visibility = Visibility.Visible;
+                    txtRunTitle.Text = L.T("run.clone");
+                    JobSpec demo = new JobSpec(); demo.Mode = JobMode.Clone; demo.Source = "disk:1"; demo.Target = "disk:2";
+                    PrepareVisual(demo);
+                    RescueResult rr = new RescueResult();
+                    rr.BadBytes = 1284096; rr.BudgetBytes = 0;
+                    rr.Losses.Add(new long[] { 48318382080L, 4096 });
+                    rr.Losses.Add(new long[] { 48318517248L, 1212416 });
+                    rr.Losses.Add(new long[] { 211527876608L, 67584 });
+                    rr.Areas = 3; rr.Largest = 1212416;
+                    if (!doneDemo)
+                    {
+                        txtRunStatus.Text = L.T("run.step.trim");
+                        progress.Value = 994; txtPercent.Text = "99.4%";
+                        txtStats.Text = L.F("run.elapsed", Fmt.Size(926L << 30), Fmt.Size(931L << 30), "2:41:07");
+                        txtDamage.Text = L.F("run.damage", Fmt.Size(rr.BadBytes), rr.Areas, Fmt.Size(64L << 20));
+                        txtDamage.Visibility = Visibility.Visible;
+                        ShowDetails(false);
+                        ShowToggles(JobMode.Clone);
+                        btnCancel.Content = L.T("btn.stop");
+                        txtLog.Text = L.F("log.rescue.first", Fmt.Size(48318382080L)) + "\r\n";
+                        Window.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate { flowActive = true; BuildFlow(); UpdateMap(0.994, true); }));
+                    }
+                    else
+                    {
+                        Brush warn = Res("Warn");
+                        txtRunStatus.Text = L.T("run.donedamaged") + "  ·  2:58:44";
+                        txtRunStatus.Foreground = warn;
+                        progress.Foreground = warn; progress.Value = 1000; txtPercent.Text = "100%";
+                        txtStats.Text = L.F("run.elapsed", Fmt.Size(931L << 30), Fmt.Size(931L << 30), "2:58:44");
+                        txtDamage.Text = RescueRun.SummaryLine(rr);
+                        txtDamage.Visibility = Visibility.Visible;
+                        runToggles.Visibility = Visibility.Collapsed;
+                        btnCancel.Content = L.T("btn.back");
+                        StringBuilder sb = new StringBuilder();
+                        sb.Append(L.F("log.clonesummary", Fmt.Size(402L << 30), Fmt.Size(529L << 30))).Append("\r\n");
+                        rr.MapPath = @"D:\Tools\DiskDuplicator-logs\rescue-3f9a1c07d2e4b856.map";
+                        foreach (string line in RescueRun.ReportLines(rr, delegate(long off) { return off < 200L << 30 ? "D: NTFS" : "E: NTFS"; })) sb.Append(line).Append("\r\n");
+                        txtLog.Text = sb.ToString();
+                        ShowDetails(true);
+                        tileDstBox.BorderBrush = warn; iconDst.Stroke = warn;
+                        Window.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate { UpdateMap(1, false); foreach (Border cell in map.Children) cell.Background = warn; }));
+                    }
+                }
+                else if (demoRun && Program.DemoRun.Length > 0)
                 {
                     // Result of an image check: "verifyok" or "verifyfail".
                     setupPanel.Visibility = Visibility.Collapsed;

@@ -28,8 +28,13 @@ namespace DiskDuplicator
         public const uint IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS = 0x00560000;
         public const uint IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400;
         public const uint IOCTL_STORAGE_CHECK_VERIFY = 0x002D4800;
+        public const uint FSCTL_SET_SPARSE = 0x000900C4;
+        public const uint FSCTL_SET_ZERO_DATA = 0x000980C8;
 
         public const int ERROR_MORE_DATA = 234;
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern bool GetDiskFreeSpaceExW(string dir, out long freeToCaller, out long total, out long totalFree);
 
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         public static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sa, uint disposition, uint flags, IntPtr template);
@@ -236,6 +241,18 @@ namespace DiskDuplicator
         }
     }
 
+    /// <summary>A media error on a source that still answers, raised instead of zero-filling (rescue copy, see RescueJob).</summary>
+    internal sealed class MediaErrorException : IOException
+    {
+        public readonly long Offset;
+        public readonly int Count, ElapsedMs, Code;
+
+        public MediaErrorException(RawIoException e) : base(e.Message, e)
+        {
+            Offset = e.Offset; Count = e.Count; ElapsedMs = e.ElapsedMs; Code = e.NativeErrorCode;
+        }
+    }
+
     internal delegate void RawRead(long offset, byte[] buf, int bufOffset, int count);
     internal delegate bool RawProbe(out int code);
 
@@ -378,6 +395,9 @@ namespace DiskDuplicator
         public bool WatchLoss;              // physical disk of a job: a vanished device is reported as DeviceLostException
         public readonly BadStats Bad = new BadStats();
         public long BadBytes { get { return Bad.Bytes; } }
+#if VERIFYTEST
+        public TestFaults Faults;           // test builds only: simulated bad areas and a vanishing device (build\test-engine.ps1)
+#endif
 
         const int SlowMs = 2000;
         int errorsLogged, errorsTotal;
@@ -460,6 +480,10 @@ namespace DiskDuplicator
                     ov.OffsetLow = (int)(o & 0xFFFFFFFF);
                     ov.OffsetHigh = (int)(o >> 32);
                     int got;
+#if VERIFYTEST
+                    int fc, fms;
+                    if (Faults != null && Faults.Fail(o, count - done, out fc, out fms)) throw Failed("read", o, count - done, fc, fms, IoErrors.SystemMessage(fc));
+#endif
                     int t0 = Environment.TickCount;
                     bool ok = Native.ReadFile(Handle, p + bufOffset + done, count - done, out got, &ov);
                     int el = Environment.TickCount - t0;
@@ -500,6 +524,9 @@ namespace DiskDuplicator
             try
             {
                 if (Handle == null || Handle.IsInvalid || Handle.IsClosed) { code = 6; return false; }
+#if VERIFYTEST
+                if (Faults != null && Faults.Lost) { code = 1167; return false; }
+#endif
                 if (!IsDevice) return true;
                 if (Native.Ioctl(Handle, Native.IOCTL_STORAGE_CHECK_VERIFY)) return true;
                 code = Marshal.GetLastWin32Error();
@@ -538,6 +565,59 @@ namespace DiskDuplicator
                 if (WatchLoss) CheckLost(e);
                 throw;
             }
+        }
+
+        /// <summary>
+        /// Reads like ReadAt; a media error on a device that still answers becomes a MediaErrorException (nothing is retried
+        /// or zero-filled here: the rescue copy decides when to come back). A vanished device or an unknown error throws as in TolerantRead.Judge.
+        /// </summary>
+        public void ReadAtStrict(long offset, byte[] buf, int bufOffset, int count)
+        {
+            try { ReadRaw(offset, buf, bufOffset, count); }
+            catch (RawIoException e)
+            {
+                if (rawRead == null) { rawRead = ReadRaw; probe = Answers; }
+                TolerantRead.Judge(e, probe, Role);
+                throw new MediaErrorException(e);
+            }
+        }
+
+        /// <summary>Creates (or replaces) a sparse file of the given length; null when the file system has no sparse files.</summary>
+        public static RawDevice OpenSparse(string path, long length)
+        {
+            RawDevice d = new RawDevice();
+            d.Path = path;
+            d.Role = "rescue side file";
+            d.Handle = Native.CreateFileW(path, Native.GENERIC_READ | Native.GENERIC_WRITE, 0, IntPtr.Zero, 2 /* CREATE_ALWAYS */, 0, IntPtr.Zero);
+            if (d.Handle.IsInvalid) throw OpenError(path);
+            long pos;
+            if (!Native.Ioctl(d.Handle, Native.FSCTL_SET_SPARSE))
+            {
+                d.Handle.Dispose(); d.Handle = null;
+                try { File.Delete(path); } catch (Exception) { }
+                return null;
+            }
+            if (!Native.SetFilePointerEx(d.Handle, length, out pos, 0) || !Native.SetEndOfFile(d.Handle))
+            {
+                int err = Marshal.GetLastWin32Error();
+                d.Dispose();
+                throw new IOException(L.F("err.open", path, new Win32Exception(err).Message));
+            }
+            d.Length = length;
+            return d;
+        }
+
+        /// <summary>Sparse files: gives the space of a range back to the file system (it reads as zeros). Never throws.</summary>
+        public void ZeroData(long offset, long length)
+        {
+            try
+            {
+                long* z = stackalloc long[2];
+                z[0] = offset; z[1] = offset + length;
+                int ret;
+                Native.DeviceIoControl(Handle, Native.FSCTL_SET_ZERO_DATA, (byte*)z, 16, null, 0, out ret, IntPtr.Zero);
+            }
+            catch (Exception) { }
         }
 
         /// <summary>Reads like ReadAt, but on a disk unreadable sectors are replaced with zeros and counted (see TolerantRead).</summary>
@@ -604,6 +684,9 @@ namespace DiskDuplicator
         public void Dispose()
         {
             if (Handle == null) return;
+#if VERIFYTEST
+            if (Faults != null) DiagLog.Info("test hook: " + Role + " reads: " + Faults.Reads + " calls, " + Faults.ReadBytes + " bytes, lowest offset read " + (Faults.Reads > 0 ? Faults.Lowest : -1));
+#endif
             if (Bad.Bytes > 0) Bad.Summary(Role, SectorSize);
             if (errorsTotal > errorsLogged) DiagLog.Warn(Role + ": " + errorsTotal + " I/O errors in total, " + errorsLogged + " logged one by one");
             Handle.Dispose(); Handle = null;

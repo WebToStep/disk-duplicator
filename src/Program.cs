@@ -11,10 +11,10 @@ namespace DiskDuplicator
 #if OLDVERSION
         public const string Version = "1.9.0";      // test builds only: lets the updater be tried against a real release
 #else
-        public const string Version = "2.3.1";
+        public const string Version = "2.4.0";
 #endif
         public static bool Demo, DemoUpdate, DemoOptions, DemoDonate;
-        public static string DemoRun = "";      // screenshot of the run screen: "", "verifyok" or "verifyfail"
+        public static string DemoRun = "";      // screenshot variant: "", "verifyok", "verifyfail", "rescue", "rescuedone" (run screen) or "resume" (the resume question)
 
         public static bool IsAdmin()
         {
@@ -69,7 +69,7 @@ namespace DiskDuplicator
             DemoUpdate = Demo && args.Length > 4 && args[4] == "update";
             DemoOptions = Demo && args.Length > 4 && args[4] == "options";
             DemoDonate = Demo && args.Length > 4 && args[4] == "donate";
-            if (Demo && args.Length > 4 && args[4].StartsWith("verify")) DemoRun = args[4];
+            if (Demo && args.Length > 4 && (args[4].StartsWith("verify") || args[4].StartsWith("rescue") || args[4] == "resume")) DemoRun = args[4];
             Updater.CleanupOld();
             MainUi ui = new MainUi();
             if (openImage != null) ui.OpenImage(openImage, false);
@@ -93,9 +93,11 @@ namespace DiskDuplicator
     ///   update [check]
     ///   backup  &lt;disk:N|file&gt; &lt;image.ddup&gt; [--password P] [--no-compress] [--no-vss] [--no-smart]
     ///   restore &lt;image.ddup&gt; &lt;disk:N|file&gt; [--password P] [--verify-write] --yes
-    ///   clone   &lt;disk:N|file&gt; &lt;disk:N|file&gt; [--no-vss] [--no-smart] [--verify-write] --yes
+    ///   clone   &lt;disk:N|file&gt; &lt;disk:N|file&gt; [--no-vss] [--no-smart] [--verify-write] [--resume] --yes
     ///   verify  &lt;image.ddup&gt; [--password P]
-    /// Common: --log &lt;file&gt;, --lang en|ru. Exit code 0 on success.
+    /// Backup and clone of a disk: [--rescue-budget MINUTES] (default 30; 0 = no second look at damaged areas).
+    /// Common: --log &lt;file&gt;, --lang en|ru. Exit code 0 on success, 1 on failure, 2 when the job finished but
+    /// unreadable areas of the source are zeros in the copy (2 is also returned for a command line that was not accepted).
     /// </summary>
     internal static class Cli
     {
@@ -253,7 +255,8 @@ namespace DiskDuplicator
         {
             List<string> pos = new List<string>();
             string password = null, logPath = null;
-            bool yes = false, compress = true, vss = true, smart = true, growDisk = true, shutdown = false, verifyWrite = false;
+            bool yes = false, compress = true, vss = true, smart = true, growDisk = true, shutdown = false, verifyWrite = false, resume = false;
+            int budget = 30;
             for (int i = 0; i < args.Length; i++)
             {
                 string a = args[i];
@@ -267,6 +270,8 @@ namespace DiskDuplicator
                 else if (a == "--no-grow") growDisk = false;
                 else if (a == "--shutdown") shutdown = true;
                 else if (a == "--verify-write") verifyWrite = true;
+                else if (a == "--resume") resume = true;
+                else if (a == "--rescue-budget" && i + 1 < args.Length && int.TryParse(args[i + 1], out budget) && budget >= 0) i++;
                 else pos.Add(a);
             }
 
@@ -322,6 +327,7 @@ namespace DiskDuplicator
 
                 JobSpec spec = new JobSpec();
                 spec.Password = password; spec.Compress = compress; spec.Vss = vss; spec.Smart = smart; spec.Grow = growDisk; spec.VerifyWrite = verifyWrite;
+                spec.Resume = resume; spec.RescueBudget = budget;
                 if (cmd == "backup" && pos.Count == 3) { spec.Mode = JobMode.Backup; spec.Source = pos[1]; spec.Target = pos[2]; }
                 else if (cmd == "restore" && pos.Count == 3) { spec.Mode = JobMode.Restore; spec.Source = pos[1]; spec.Target = pos[2]; }
                 else if (cmd == "clone" && pos.Count == 3) { spec.Mode = JobMode.Clone; spec.Source = pos[1]; spec.Target = pos[2]; }
@@ -329,7 +335,8 @@ namespace DiskDuplicator
                 else
                 {
                     log("Usage: list | health | update [check] | backup <disk:N|file> <image.ddup> | restore <image.ddup> <disk:N|file> --yes | clone <src> <dst> --yes | verify <image.ddup>");
-                    log("Options: --password P  --no-compress  --no-vss  --no-smart  --no-grow  --verify-write  --shutdown  --log file  --lang en|ru");
+                    log("Options: --password P  --no-compress  --no-vss  --no-smart  --no-grow  --verify-write  --resume  --rescue-budget MINUTES  --shutdown  --log file  --lang en|ru");
+                    log("Exit code: 0 success, 1 failure, 2 completed with unreadable areas of the source (or a command line that was not accepted)");
                     return 2;
                 }
                 if ((spec.Mode == JobMode.Restore || spec.Mode == JobMode.Clone) && Jobs.IsDisk(spec.Target) && !yes)
@@ -352,7 +359,9 @@ namespace DiskDuplicator
                     off.UseShellExecute = false; off.CreateNoWindow = true;
                     System.Diagnostics.Process.Start(off);
                 }
-                DiagLog.EndJob(null, false);
+                bool damaged = ctx.Rescue != null && ctx.Rescue.HasLoss;
+                DiagLog.EndJob(null, false, damaged);
+                if (damaged) { log(L.T("run.donedamaged") + "  " + Fmt.Time(DateTime.UtcNow - t0)); return 2; }
                 log("OK  " + Fmt.Time(DateTime.UtcNow - t0));
                 return 0;
             }

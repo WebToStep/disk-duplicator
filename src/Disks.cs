@@ -293,11 +293,16 @@ namespace DiskDuplicator
 
         RawDevice disk;
         readonly List<Region> regions = new List<Region>();
+        readonly List<VolumeInfo> vols = new List<VolumeInfo>();
         public long Length;
         public int SectorSize = 512;
         public int DiskNumber = -1;
         public string Metadata = "";
         public string Style = "";       // partition style of a source disk: GPT, MBR or RAW
+        public string Identity = "";    // stable identity for the rescue map (RescueSession)
+        public string Description = ""; // model and serial (or size), for the rescue map header
+        public bool RescueCapable;      // a physical disk (or, in test builds, a file with simulated faults): copied with the rescue strategy
+        public bool Rescue;             // set by RescueJob: media errors are raised as MediaErrorException instead of being zero-filled
 
         public long BadBytes
         {
@@ -316,10 +321,22 @@ namespace DiskDuplicator
             if (s.Length <= 0) { s.Dispose(); throw new IOException(L.T("err.empty")); }
             s.Metadata = "created=" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "\nhost=" + Environment.MachineName +
                          "\nmodel=" + Path.GetFileName(path) + "\nsize=" + s.Length + "\n";
+            string full = Path.GetFullPath(path);
+            s.Identity = "file|" + full + "|" + s.Length;
+            s.Description = "file " + DiagLog.Clean(full) + ", size " + s.Length;
+#if VERIFYTEST
+            // Test builds only: a file source with simulated faults goes through the same rescue code as a disk.
+            s.disk.Faults = TestFaults.FromEnvironment();
+            if (s.disk.Faults != null) { s.RescueCapable = true; DiagLog.Info("test hook: simulated faults on the source file: " + s.disk.Faults); }
+#endif
             return s;
         }
 
-        public static DiskSource OpenDisk(DiskInfo d, bool useVss, bool smart, Action<string> log)
+        /// <summary>
+        /// Opens a disk as a source. useVss: NTFS volumes are read from snapshots (smart: their free clusters are skipped).
+        /// liveBitmap (no snapshots because the disk's health is bad): free clusters are taken from the mounted volume itself.
+        /// </summary>
+        public static DiskSource OpenDisk(DiskInfo d, bool useVss, bool smart, Action<string> log, bool liveBitmap)
         {
             DiskSource s = new DiskSource();
             try
@@ -330,6 +347,10 @@ namespace DiskDuplicator
                 s.disk.WatchLoss = true;
                 s.Length = s.disk.Length;
                 s.SectorSize = s.disk.SectorSize;
+                s.RescueCapable = true;
+                s.Identity = RescueSession.DiskIdentity(d);
+                s.Description = RescueSession.DiskText(d);
+                s.vols.AddRange(d.Volumes);
 
                 StringBuilder meta = new StringBuilder();
                 meta.Append("created=").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")).Append('\n');
@@ -356,17 +377,7 @@ namespace DiskDuplicator
                             Native.Ioctl(r.Dev.Handle, Native.FSCTL_ALLOW_EXTENDED_DASD_IO);
                             r.Start = v.Offset;
                             r.Length = Math.Min(v.Length, r.Dev.Length);
-                            if (smart)
-                            {
-                                r.Bitmap = GetBitmap(r.Dev, out r.ClusterSize, out r.ClusterCount);
-                                if (r.Bitmap != null)
-                                {
-                                    long used = 0;
-                                    for (long c = 0; c < r.ClusterCount; c++)
-                                        if ((r.Bitmap[c >> 3] & (1 << (int)(c & 7))) != 0) used++;
-                                    log(L.F("log.used", VolLabel(v), Fmt.Size(used * r.ClusterSize), Fmt.Size(r.Length)));
-                                }
-                            }
+                            if (smart) LoadBitmap(r, r.Dev, v, log);
                             s.regions.Add(r);
                             snap = true;
                         }
@@ -377,6 +388,21 @@ namespace DiskDuplicator
                             log(L.F("log.vssfail", VolLabel(v), ex.Message));
                         }
                     }
+                    else if (liveBitmap && v.SingleExtent && v.FileSystem == "NTFS" && v.Offset + v.Length <= s.Length)
+                    {
+                        // No snapshot (bad health): the disk is read directly, the allocation map comes from the mounted volume.
+                        try
+                        {
+                            using (RawDevice vd = RawDevice.OpenRead(v.Name.TrimEnd('\\')))
+                            {
+                                Region r = new Region();
+                                r.Start = v.Offset;
+                                r.Length = v.Length;
+                                if (LoadBitmap(r, vd, v, log)) s.regions.Add(r);
+                            }
+                        }
+                        catch (Exception ex) { DiagLog.Warn("source volume " + VolLabel(v) + ": free-space map not available (" + ex.Message + "); the whole volume is copied"); }
+                    }
                     meta.Append("volume=").Append(v.Letters).Append('|').Append(v.FileSystem).Append('|').Append(v.Label.Replace('|', ' ').Replace('\n', ' '))
                         .Append('|').Append(v.Offset).Append('|').Append(v.Length).Append('|').Append(snap ? "vss" : "raw").Append('\n');
                 }
@@ -385,6 +411,70 @@ namespace DiskDuplicator
                 return s;
             }
             catch { s.Dispose(); throw; }
+        }
+
+        /// <summary>Reads the volume's allocation bitmap into the region. Without it (any error, a damaged $Bitmap included) the volume counts as all in use.</summary>
+        static bool LoadBitmap(Region r, RawDevice dev, VolumeInfo v, Action<string> log)
+        {
+            r.Bitmap = null;
+            try { r.Bitmap = GetBitmap(dev, out r.ClusterSize, out r.ClusterCount); }
+            catch (Exception) { r.Bitmap = null; }
+            if (r.Bitmap == null)
+            {
+                DiagLog.Warn("source volume " + VolLabel(v) + ": the allocation bitmap could not be read; the whole volume is treated as in use and copied");
+                return false;
+            }
+            long used = 0;
+            for (long c = 0; c < r.ClusterCount; c++)
+                if ((r.Bitmap[c >> 3] & (1 << (int)(c & 7))) != 0) used++;
+            log(L.F("log.used", VolLabel(v), Fmt.Size(used * r.ClusterSize), Fmt.Size(r.Length)));
+            return true;
+        }
+
+        /// <summary>Volume holding a disk offset, for the list of unreadable areas: letter (or label) and file system; "" outside volumes.</summary>
+        public string Where(long offset)
+        {
+            foreach (VolumeInfo v in vols)
+                if (offset >= v.Offset && offset < v.Offset + v.Length) return VolLabel(v) + (v.FileSystem.Length > 0 ? " " + v.FileSystem : "");
+            return "";
+        }
+
+        /// <summary>Free bytes (per the allocation bitmaps) in [from, to).</summary>
+        public long FreeBytes(long from, long to)
+        {
+            long free = 0;
+            foreach (Region r in regions)
+            {
+                if (r.Bitmap == null) continue;
+                long pos = Math.Max(from, r.Start), b = Math.Min(to, r.Start + r.Length);
+                while (pos < b)
+                {
+                    bool used;
+                    long run = Run(r, pos - r.Start, b - pos, out used);
+                    if (!used) free += run;
+                    pos += run;
+                }
+            }
+            return free;
+        }
+
+        /// <summary>
+        /// After the first media error: snapshots are deleted (copy-on-write would keep writing to the failing disk) and the
+        /// disk is read directly; the allocation bitmaps taken from them are kept. Returns whether any snapshot was in use.
+        /// </summary>
+        public bool DropSnapshots()
+        {
+            bool any = false;
+            foreach (Region r in regions)
+            {
+                if (r.Dev == null && r.Shadow == null) continue;
+                any = true;
+                try { if (r.Dev != null) r.Dev.Dispose(); } catch (Exception) { }
+                try { if (r.Shadow != null) r.Shadow.Dispose(); } catch (Exception) { }
+                r.Dev = null; r.Shadow = null;
+            }
+            if (any) DiagLog.Warn("source: media error on the disk: snapshots deleted (they write to the disk being copied); from now on the disk is read directly, free-space maps taken from the snapshots are kept");
+            return any;
         }
 
         static string VolLabel(VolumeInfo v)
@@ -440,6 +530,12 @@ namespace DiskDuplicator
         /// <summary>Fills buf with len bytes from the given disk offset. Returns false (and reads nothing) when the whole range is free space.</summary>
         public bool ReadChunk(long offset, byte[] buf, int len)
         {
+            return ReadSpan(offset, buf, 0, len);
+        }
+
+        /// <summary>ReadChunk into buf at bufOffset. In rescue mode a media error throws MediaErrorException (buf is then undefined).</summary>
+        public bool ReadSpan(long offset, byte[] buf, int bufOffset, int len)
+        {
             long pos = offset, end = offset + len;
             bool any = false;
             // First pass decides whether anything has to be read at all.
@@ -453,10 +549,10 @@ namespace DiskDuplicator
                     if (pos >= x.Start && pos < x.Start + x.Length) { r = x; break; }
                     if (x.Start > pos && x.Start < next) next = x.Start;
                 }
-                int bo = (int)(pos - offset);
+                int bo = bufOffset + (int)(pos - offset);
                 if (r == null)
                 {
-                    disk.ReadAtTolerant(pos, buf, bo, (int)(next - pos));
+                    DiskRead(pos, buf, bo, (int)(next - pos));
                     pos = next; any = true;
                     continue;
                 }
@@ -471,7 +567,7 @@ namespace DiskDuplicator
                 {
                     bool used;
                     long run = Run(r, pos - r.Start, stop - pos, out used);
-                    bo = (int)(pos - offset);
+                    bo = bufOffset + (int)(pos - offset);
                     if (used) { ReadRegion(r, pos - r.Start, buf, bo, (int)run); any = true; }
                     else Array.Clear(buf, bo, (int)run);
                     pos += run;
@@ -480,12 +576,26 @@ namespace DiskDuplicator
             return any;
         }
 
+        void DiskRead(long pos, byte[] buf, int bo, int n)
+        {
+            if (Rescue) disk.ReadAtStrict(pos, buf, bo, n);
+            else disk.ReadAtTolerant(pos, buf, bo, n);
+        }
+
         /// <summary>Reads from the snapshot; whatever the snapshot refuses to return is taken from the disk itself.</summary>
         void ReadRegion(Region r, long volOff, byte[] buf, int bo, int count)
         {
+            if (r.Dev == null) { DiskRead(r.Start + volOff, buf, bo, count); return; }      // no snapshot (any more)
             try { r.Dev.ReadAt(volOff, buf, bo, count); return; }
             catch (Win32Exception) { }
             catch (EndOfStreamException) { }
+            if (Rescue)
+            {
+                // The disk itself decides: a media error there is left for later by the rescue copy (which then drops the snapshots).
+                DiagLog.Warn(r.Dev.Role + ": read of " + count + " bytes at volume offset " + volOff + " failed; reading the disk itself");
+                DiskRead(r.Start + volOff, buf, bo, count);
+                return;
+            }
             DiagLog.Warn(r.Dev.Role + ": read of " + count + " bytes at volume offset " + volOff + " failed; retrying in 64 KiB pieces, failed pieces are read from the disk itself");
             const int Piece = 65536;
             for (int o = 0; o < count; o += Piece)
@@ -728,7 +838,7 @@ namespace DiskDuplicator
 
         RawDevice dev;
         readonly List<SafeFileHandle> locks = new List<SafeFileHandle>();
-        bool deferFirst, grow;
+        bool deferFirst, grow, plain;
         byte[] first;
         int firstLen;
         int headLen;                // bytes of the first chunk that Complete writes (all of it unless verifying)
@@ -805,7 +915,7 @@ namespace DiskDuplicator
                 Buffer.BlockCopy(buf, 0, first, 0, len);
                 firstLen = len;
                 headLen = len;
-                if (Length > sourceSize)
+                if (Length > sourceSize && !plain)
                 {
                     plan = PartitionPlan.Build(first, len, dev.SectorSize, sourceSize, Length, grow);
                     if (plan != null && plan.FinalFirst == null) { if (grow) log(L.T("log.grow.none")); plan = null; }
@@ -816,6 +926,32 @@ namespace DiskDuplicator
                 return;
             }
             Put(offset, buf, 0, len, false);
+        }
+
+        /// <summary>
+        /// Rescue copy, the start of the source could not be read in the first pass: the disk is written sector for sector,
+        /// without a partition plan (no growing, the backup GPT stays where the source had it). Must be called before any
+        /// write except the first chunk, which is then handed over last, as usual.
+        /// </summary>
+        public void PlainCopy()
+        {
+            if (!plain) DiagLog.Warn("target: plain sector copy (the source's partition table area was unreadable in the first pass): no partition plan, no growing");
+            plain = true;
+        }
+
+        /// <summary>Rescue copy: a piece of the source at any offset after the first chunk (shifted or dropped as the plan says).</summary>
+        public void WriteRange(long offset, byte[] buf, int bufOff, int len)
+        {
+            Put(offset, buf, bufOff, len, false);
+        }
+
+        /// <summary>SHA-256 of the first 4 KiB of the target as it is now (resume check). Throws on a read error.</summary>
+        public string Fingerprint()
+        {
+            int n = (int)Math.Min(4096, dev.Length);
+            byte[] b = new byte[n];
+            dev.ReadAt(0, b, 0, n);
+            return RescueSession.Sha(b, 0, n);
         }
 
         /// <summary>

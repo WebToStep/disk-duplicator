@@ -550,7 +550,11 @@
           <ProgressBar x:Name="Progress" Minimum="0" Maximum="1000" Foreground="{StaticResource Accent}" VerticalAlignment="Center"/>
           <TextBlock x:Name="TxtPercent" Grid.Column="1" FontFamily="{StaticResource Mono}" FontSize="13" Margin="14,0,0,0" MinWidth="52" TextAlignment="Right"/>
         </Grid>
-        <TextBlock x:Name="TxtStats" Grid.Row="3" Foreground="{StaticResource Muted}" FontFamily="{StaticResource Mono}" FontSize="12" Margin="0,12,0,20"/>
+        <StackPanel Grid.Row="3" Margin="0,12,0,20">
+          <TextBlock x:Name="TxtStats" Foreground="{StaticResource Muted}" FontFamily="{StaticResource Mono}" FontSize="12"/>
+          <!-- Only when the source has damaged areas -->
+          <TextBlock x:Name="TxtDamage" Foreground="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
+        </StackPanel>
         <Grid Grid.Row="4">
           <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -657,6 +661,20 @@
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
             <Button x:Name="BtnConfirmCancel" Style="{StaticResource Ghost}"/>
             <Button x:Name="BtnConfirmOk" Style="{StaticResource Primary}" Background="{StaticResource Danger}" Margin="10,0,0,0" IsEnabled="False"/>
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- An unfinished copy of the same disks was found -->
+    <Grid x:Name="ResumeOverlay" Grid.ColumnSpan="2" Background="#D9141413" Visibility="Collapsed">
+      <Border Background="{StaticResource Card}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="14" Padding="28" Width="480" VerticalAlignment="Center" HorizontalAlignment="Center">
+        <StackPanel>
+          <TextBlock x:Name="TxtResumeTitle" FontSize="19" FontWeight="SemiBold" TextWrapping="Wrap"/>
+          <TextBlock x:Name="TxtResumeBody" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,12,0,22" LineHeight="20"/>
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button x:Name="BtnResumeRestart" Style="{StaticResource Ghost}"/>
+            <Button x:Name="BtnResumeContinue" Style="{StaticResource Primary}" Margin="10,0,0,0"/>
           </StackPanel>
         </StackPanel>
       </Border>

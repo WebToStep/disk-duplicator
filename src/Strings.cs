@@ -255,6 +255,57 @@ namespace DiskDuplicator
             A("err.writeat", "Writing to the target failed at byte offset {0} (Windows error {1}: {2}).", "Не удалось записать на цель по смещению {0} байт (ошибка Windows {1}: {2}).");
             A("log.diagfile", "Diagnostic log: {0}", "Журнал диагностики: {0}");
             A("btn.logfolder", "Open log folder", "Открыть папку журнала");
+
+            // Damaged disks (rescue copy)
+            A("run.step.trim", "Returning to skipped areas…", "Возврат к пропущенным участкам…");
+            A("run.step.scrape", "Reading damaged areas sector by sector…", "Чтение повреждённых участков по секторам…");
+            A("run.step.image", "Writing the rest of the image… {0}%", "Запись оставшейся части образа… {0}%");
+            A("run.damage", "Unreadable so far: {0} in {1} areas  ·  skipped for later: {2}", "Не прочитано пока: {0} на {1} участках  ·  отложено на потом: {2}");
+            A("run.donedamaged", "Completed with unreadable areas", "Завершено с нечитаемыми участками");
+            A("resume.title", "Continue the unfinished copy?", "Продолжить незавершённое копирование?");
+            A("resume.body", "An unfinished copy of this disk to this target was found: {0} copied, {1} left. Continue it?",
+                             "Найдено незавершённое копирование этого диска на этот же целевой диск: скопировано {0}, осталось {1}. Продолжить его?");
+            A("resume.continue", "Continue", "Продолжить");
+            A("resume.restart", "Start over", "Начать заново");
+            A("log.rescue.first", "Read error on the source at {0}. The damaged area is left for later and the copy goes on; it is read again at the end, carefully.",
+                                  "Ошибка чтения источника на отметке {0}. Повреждённый участок отложен, копирование продолжается; в конце он будет перечитан бережно.");
+            A("log.rescue.snapdrop", "Snapshots are removed: they would keep writing to the failing disk. The disk is read directly from now on.",
+                                     "Снимки удалены: они продолжали бы писать на сбоящий диск. Дальше диск читается напрямую.");
+            A("log.rescue.nosnap", "The health of this disk is bad: no snapshots are created (they would write to it). The disk is read directly.",
+                                   "Состояние этого диска плохое: снимки не создаются (они пишут на диск). Диск читается напрямую.");
+            A("log.rescue.notable", "The start of the source (the partition table) could not be read in the first pass: the disk is copied sector for sector, partitions are not enlarged.",
+                                    "Начало источника (таблицу разделов) не удалось прочитать в первом проходе: диск копируется посекторно, разделы не расширяются.");
+            A("log.rescue.resume", "Continuing an unfinished copy: {0} done, {1} left. What was copied before is not read again.",
+                                   "Продолжается незавершённое копирование: готово {0}, осталось {1}. Уже скопированное повторно не читается.");
+            A("log.rescue.startover", "An unfinished copy of this disk to this target was found, but this job starts from the beginning (to continue it: Continue in the window, --resume on the command line).",
+                                      "Найдено незавершённое копирование этого диска на эту цель, но задание начинается с начала (продолжить: кнопка «Продолжить» в окне или --resume в командной строке).");
+            A("log.rescue.noresume", "No unfinished copy of this disk to this target was found; the copy starts from the beginning.",
+                                     "Незавершённое копирование этого диска на эту цель не найдено; копирование начинается с начала.");
+            A("log.rescue.changed", "An unfinished copy of this disk was found, but it cannot be continued: {0}. The copy starts from the beginning.",
+                                    "Найдено незавершённое копирование этого диска, но продолжить его нельзя: {0}. Копирование начинается с начала.");
+            A("log.rescue.why.options", "the options that change the layout (enlarging partitions, skipping free space) differ", "отличаются параметры, влияющие на разметку (расширение разделов, пропуск свободного места)");
+            A("log.rescue.why.head", "the saved start of the disk is missing or damaged", "сохранённое начало диска отсутствует или повреждено");
+            A("log.rescue.why.target", "the target disk was changed since then", "целевой диск с тех пор изменился");
+            A("log.rescue.saved", "Progress is saved. Reconnect the source disk (or restart the computer), then start the same clone again and choose Continue (command line: --resume).",
+                                  "Ход работы сохранён. Переподключите исходный диск (или перезагрузите компьютер), затем запустите то же клонирование и выберите «Продолжить» (в командной строке: --resume).");
+            A("log.rescue.saved.target", "Progress is saved. Reconnect the target disk (or restart the computer), then start the same clone again and choose Continue (command line: --resume).",
+                                         "Ход работы сохранён. Переподключите целевой диск (или перезагрузите компьютер), затем запустите то же клонирование и выберите «Продолжить» (в командной строке: --resume).");
+            A("log.rescue.verifyresume", "This copy is a continuation: only what this run writes is read back; the part written before is not verified.",
+                                         "Это продолжение копирования: перечитывается только записанное в этот раз; записанное ранее не проверяется.");
+            A("log.rescue.budgetout", "The time limit for damaged areas ({0} min) is used up: what is still unread stays unread.",
+                                      "Лимит времени на повреждённые участки ({0} мин) исчерпан: непрочитанное остаётся непрочитанным.");
+            A("log.rescue.summary", "Unreadable: {0} ({1} bytes) in {2} areas, the largest {3}. These areas are zeros in the copy.",
+                                    "Не прочитано: {0} ({1} байт) на {2} участках, самый большой — {3}. В копии на их месте нули.");
+            A("log.rescue.budget", "Of these, not read because of the time limit: {0} ({1} bytes).", "Из них не прочитано из-за лимита времени: {0} ({1} байт).");
+            A("log.rescue.list", "Unreadable areas:", "Нечитаемые участки:");
+            A("log.rescue.item", "  offset {0}, {1} ({2} bytes)", "  смещение {0}, {1} ({2} байт)");
+            A("log.rescue.itemvol", "  offset {0}, {1} ({2} bytes), volume {3}", "  смещение {0}, {1} ({2} байт), том {3}");
+            A("log.rescue.more", "  … and {0} more (all are in the map file)", "  … и ещё {0} (все — в файле карты)");
+            A("log.rescue.map", "Map of the damaged areas: {0}", "Карта повреждённых участков: {0}");
+            A("log.rescue.side", "Read errors: the rest of the disk is collected in a side file next to the image (up to {0}) and written into the image at the end.",
+                                 "Ошибки чтения: остаток диска собирается во временном файле рядом с образом (до {0}) и в конце записывается в образ.");
+            A("log.rescue.nospace", "No room for a side file next to the image (needs {0}, free {1}, or the file system has no sparse files): each damaged area is read carefully in place, in order.",
+                                    "Нет места для временного файла рядом с образом (нужно {0}, свободно {1}, или файловая система не поддерживает разреженные файлы): каждый повреждённый участок бережно читается на месте, по порядку.");
         }
 
         public static string T(string key)
