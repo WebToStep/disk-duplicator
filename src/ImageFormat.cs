@@ -211,6 +211,22 @@ namespace DiskDuplicator
             Write(codec.Seal(Rec.Meta, 0, meta, 0, meta.Length));
         }
 
+        /// <summary>
+        /// How many bytes one chunk takes in the image (its record included), without sealing it. Uses the very same deflate
+        /// settings and the same "keep it raw unless it saves 1/16" rule as EncodeData; keep the two in step. For size estimates.
+        /// </summary>
+        public static int StoredSize(byte[] plain, int len, bool compress)
+        {
+            const int Overhead = 64;
+            if (compress)
+            {
+                MemoryStream ms = new MemoryStream(len / 2 + 256);
+                using (DeflateStream d = new DeflateStream(ms, CompressionLevel.Fastest, true)) d.Write(plain, 0, len);
+                if (ms.Length < len - (len >> 4)) return (int)ms.Length + Overhead;
+            }
+            return len + Overhead;
+        }
+
         /// <summary>Compresses and seals one chunk. Thread-safe.</summary>
         public byte[] EncodeData(long index, byte[] plain, int len)
         {

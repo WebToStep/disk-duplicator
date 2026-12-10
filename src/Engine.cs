@@ -73,11 +73,32 @@ namespace DiskDuplicator
             return DiskTarget.OpenDisk(d, required, spec.Grow, ctx.Log);
         }
 
+        /// <summary>Logs how big the image can get and how much room the target has; a warning when it may not fit.</summary>
+        static void LogSpace(JobSpec spec, JobContext ctx)
+        {
+            long free;
+            string drive;
+            Space.SizeEstimate e = Space.Estimate(spec.Source, spec.Vss, spec.Vss && spec.Smart, 4000);
+            if (e == null) return;
+            long need = e.Expected(spec.Compress);
+            if (spec.Compress && e.Compressed >= 0) ctx.Log(L.F("log.estimate", Fmt.Size(e.Used), Fmt.Size(need)));
+            else ctx.Log(L.F("log.estimate.raw", Fmt.Size(need)));
+            if (!Space.FreeFor(spec.Target, out free, out drive)) return;
+            ctx.Log(L.F("log.free", drive, Fmt.Size(free)));
+            if (free < need) ctx.Log(L.F("log.freewarn", drive, Fmt.Size(free), Fmt.Size(need)));
+            if (IsDisk(spec.Source))
+            {
+                DiskInfo d = FindDisk(spec.Source);
+                if (Space.IsOnDisk(d, spec.Target)) ctx.Log(L.F("log.onsource", drive));
+            }
+        }
+
         public static void Run(JobSpec spec, JobContext ctx)
         {
             switch (spec.Mode)
             {
                 case JobMode.Backup:
+                    LogSpace(spec, ctx);
                     using (DiskSource src = OpenSource(spec, ctx))
                         Engine.Backup(src, spec.Target, spec.Password, spec.Compress, ctx);
                     break;
@@ -134,7 +155,7 @@ namespace DiskDuplicator
             catch (AggregateException ae) { throw ae.Flatten().InnerExceptions[0]; }
         }
 
-        static bool IsZero(byte[] buf, int len)
+        internal static bool IsZero(byte[] buf, int len)
         {
             fixed (byte* p = buf)
             {
@@ -157,53 +178,75 @@ namespace DiskDuplicator
             ctx.Log(string.IsNullOrEmpty(password) ? L.T("log.noenc") : L.T("log.enc"));
             try
             {
-                using (FileStream fs = new FileStream(imagePath, FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 20))
-                using (ImageWriter w = new ImageWriter(fs, size, src.SectorSize, ChunkSize, compress, password, src.Metadata))
+                // A failed write is turned into a clear message here; closing the file may fail again for the same reason and must not hide it.
+                IOException failure = null;
+                try
                 {
-                    Slot[] slots = MakeSlots();
-                    long idx = 0, runStart = 0, runCount = 0, freeChunks = 0, zeroChunks = 0;
-                    byte runType = 0;
-                    while (idx < total)
+                using (FileStream fs = new FileStream(imagePath, FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 20))
+                {
+                    try
                     {
-                        ctx.Cancel.ThrowIfCancellationRequested();
-                        int n = 0;
-                        while (n < slots.Length && idx < total)
+                        using (ImageWriter w = new ImageWriter(fs, size, src.SectorSize, ChunkSize, compress, password, src.Metadata))
                         {
-                            Slot s = slots[n];
-                            long off = idx * ChunkSize;
-                            s.Index = idx;
-                            s.Len = (int)Math.Min(ChunkSize, size - off);
-                            s.Kind = src.ReadChunk(off, s.Buf, s.Len) ? 0 : 2;
-                            n++; idx++;
-                        }
-                        Each(n, delegate(int i)
-                        {
-                            Slot s = slots[i];
-                            if (s.Kind != 0) return;
-                            if (IsZero(s.Buf, s.Len)) s.Kind = 1;
-                            else s.Rec = w.EncodeData(s.Index, s.Buf, s.Len);
-                        });
-                        for (int i = 0; i < n; i++)
-                        {
-                            Slot s = slots[i];
-                            byte t = s.Kind == 1 ? Rec.Zero : s.Kind == 2 ? Rec.Free : (byte)0;
-                            if (t != 0 && runCount > 0 && runType == t) { runCount++; }
-                            else
+                            Slot[] slots = MakeSlots();
+                            long idx = 0, runStart = 0, runCount = 0, freeChunks = 0, zeroChunks = 0;
+                            byte runType = 0;
+                            while (idx < total)
                             {
-                                if (runCount > 0) { w.Write(w.EncodeRun(runType, runStart, runCount)); runCount = 0; }
-                                if (t != 0) { runType = t; runStart = s.Index; runCount = 1; }
-                                else { w.Write(s.Rec); s.Rec = null; }
+                                ctx.Cancel.ThrowIfCancellationRequested();
+                                int n = 0;
+                                while (n < slots.Length && idx < total)
+                                {
+                                    Slot s = slots[n];
+                                    long off = idx * ChunkSize;
+                                    s.Index = idx;
+                                    s.Len = (int)Math.Min(ChunkSize, size - off);
+                                    s.Kind = src.ReadChunk(off, s.Buf, s.Len) ? 0 : 2;
+                                    n++; idx++;
+                                }
+                                Each(n, delegate(int i)
+                                {
+                                    Slot s = slots[i];
+                                    if (s.Kind != 0) return;
+                                    if (IsZero(s.Buf, s.Len)) s.Kind = 1;
+                                    else s.Rec = w.EncodeData(s.Index, s.Buf, s.Len);
+                                });
+                                for (int i = 0; i < n; i++)
+                                {
+                                    Slot s = slots[i];
+                                    byte t = s.Kind == 1 ? Rec.Zero : s.Kind == 2 ? Rec.Free : (byte)0;
+                                    if (t != 0 && runCount > 0 && runType == t) { runCount++; }
+                                    else
+                                    {
+                                        if (runCount > 0) { w.Write(w.EncodeRun(runType, runStart, runCount)); runCount = 0; }
+                                        if (t != 0) { runType = t; runStart = s.Index; runCount = 1; }
+                                        else { w.Write(s.Rec); s.Rec = null; }
+                                    }
+                                    if (s.Kind == 1) zeroChunks++;
+                                    if (s.Kind == 2) freeChunks++;
+                                }
+                                ctx.Report(Math.Min(idx * ChunkSize, size), size);
+#if VERIFYTEST
+                                if (TestHooks.ImageFailAt >= 0 && fs.Position >= TestHooks.ImageFailAt)
+                                    throw new IOException("injected", unchecked((int)(0x80070000u | (uint)TestHooks.ImageFailCode)));
+#endif
                             }
-                            if (s.Kind == 1) zeroChunks++;
-                            if (s.Kind == 2) freeChunks++;
+                            if (runCount > 0) w.Write(w.EncodeRun(runType, runStart, runCount));
+                            w.Finish(total);
+                            fs.Flush(true);
+                            ctx.Log(L.F("log.summary", Fmt.Size(size), Fmt.Size(fs.Length), Fmt.Size((freeChunks + zeroChunks) * ChunkSize)));
                         }
-                        ctx.Report(Math.Min(idx * ChunkSize, size), size);
                     }
-                    if (runCount > 0) w.Write(w.EncodeRun(runType, runStart, runCount));
-                    w.Finish(total);
-                    fs.Flush(true);
-                    ctx.Log(L.F("log.summary", Fmt.Size(size), Fmt.Size(fs.Length), Fmt.Size((freeChunks + zeroChunks) * ChunkSize)));
+                    catch (IOException ex)
+                    {
+                        // The file stream is in an unknown state after a failed write, so nothing is retried here.
+                        if (ex is DiskIOException) throw;
+                        failure = ImageWriteError(ex, imagePath, fs);
+                    }
                 }
+                }
+                catch (IOException) { if (failure == null) throw; }
+                if (failure != null) throw failure;
                 if (src.BadBytes > 0) ctx.Log(L.F("log.bad", Fmt.Size(src.BadBytes)));
                 ok = true;
             }
@@ -211,6 +254,36 @@ namespace DiskDuplicator
             {
                 if (!ok) { try { File.Delete(imagePath); } catch (Exception) { } }
             }
+        }
+
+        static long SafeLength(FileStream fs)
+        {
+            try { return fs.Length; } catch (Exception) { return -1; }
+        }
+
+        /// <summary>Turns a failed write of the image file into a message that says what, where and how far it got.</summary>
+        static IOException ImageWriteError(IOException ex, string imagePath, FileStream fs)
+        {
+            long len = SafeLength(fs);
+            string size = len >= 0 ? Fmt.Size(len) : "?";
+            string drive = "";
+            try { drive = Path.GetPathRoot(Path.GetFullPath(imagePath)).TrimEnd('\\'); } catch (Exception) { }
+            string msg = DeviceErrors.IsDiskFull(ex) ? L.F("err.nospace.write", drive, imagePath, size) : L.F("err.image.write", imagePath, size, Sentence(ex.Message));
+            return new IOException(msg, ex);
+        }
+
+        static string Sentence(string text)
+        {
+            text = (text ?? "").Trim();
+            return text.EndsWith(".") ? text : text + ".";
+        }
+
+        /// <summary>Turns a failed read of the image file (restore, verify) into a message that says where it stopped.</summary>
+        static IOException ImageReadError(IOException ex, string imagePath, FileStream fs)
+        {
+            long pos = -1;
+            try { pos = fs.Position; } catch (Exception) { }
+            return new IOException(L.F("err.image.read", imagePath, pos >= 0 ? Fmt.Size(pos) : "?", Sentence(ex.Message)), ex);
         }
 
         public static void Clone(DiskSource src, DiskTarget dst, JobContext ctx)
@@ -254,6 +327,21 @@ namespace DiskDuplicator
         public static void Restore(string imagePath, string password, Func<long, DiskTarget> openTarget, JobContext ctx)
         {
             using (FileStream fs = new FileStream(imagePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20))
+            {
+                try { RestoreFrom(fs, imagePath, password, openTarget, ctx); }
+                catch (IOException ex)
+                {
+                    // A file that is cut short and the disks have their own messages; this is for a failing read of the image file itself.
+                    if (ex is DiskIOException || ex is EndOfStreamException) throw;
+                    uint hr = unchecked((uint)ex.HResult);
+                    if ((hr & 0xFFFF0000u) != 0x80070000u) throw;
+                    throw ImageReadError(ex, imagePath, fs);
+                }
+            }
+        }
+
+        static void RestoreFrom(FileStream fs, string imagePath, string password, Func<long, DiskTarget> openTarget, JobContext ctx)
+        {
             using (ImageReader r = new ImageReader(fs))
             {
                 ctx.Log(L.F("log.reading", imagePath));

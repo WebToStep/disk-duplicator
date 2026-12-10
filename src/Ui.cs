@@ -26,7 +26,7 @@ namespace DiskDuplicator
         readonly RadioButton navBackup, navRestore, navClone, navVerify;
         readonly Button btnLang, btnRefresh, btnBrowseSrc, btnBrowseDst, btnStart, btnCancel, btnConfirmCancel, btnConfirmOk;
         readonly TextBlock lblNav, txtVersion, txtTitle, txtSubtitle, lblSrcDisk, lblSrcFile, lblDstFile, lblDstDisk, lblPassword, lblPassword2,
-            lblOptions, txtPwdHint, txtError, txtImageInfo, txtNoSrc, txtNoDst, txtRunTitle, txtRunStatus, txtPercent, txtStats, txtConfirmTitle, txtConfirmBody;
+            lblOptions, txtPwdHint, txtError, txtImageInfo, txtNoSrc, txtNoDst, txtRunTitle, txtRunStatus, txtPercent, txtStats, txtConfirmTitle, txtConfirmBody, txtSpace;
         readonly FrameworkElement donateBar, donateOverlay;
         readonly TextBlock txtDonateFree, txtDonateLink, txtDonateTitle, txtDonateBody, txtDonateHint;
         readonly Button btnDonateClose;
@@ -88,6 +88,7 @@ namespace DiskDuplicator
         JobContext ctx;
         Task task;
         JobSpec pending;
+        int spaceRequest;
         bool running;
         readonly ConcurrentQueue<string> logQueue = new ConcurrentQueue<string>();
         readonly DispatcherTimer timer = new DispatcherTimer();
@@ -162,7 +163,7 @@ namespace DiskDuplicator
             txtNoSrc = Get<TextBlock>("TxtNoDisksSrc"); txtNoDst = Get<TextBlock>("TxtNoDisksDst");
             txtRunTitle = Get<TextBlock>("TxtRunTitle"); txtRunStatus = Get<TextBlock>("TxtRunStatus");
             txtPercent = Get<TextBlock>("TxtPercent"); txtStats = Get<TextBlock>("TxtStats");
-            txtConfirmTitle = Get<TextBlock>("TxtConfirmTitle"); txtConfirmBody = Get<TextBlock>("TxtConfirmBody");
+            txtConfirmTitle = Get<TextBlock>("TxtConfirmTitle"); txtConfirmBody = Get<TextBlock>("TxtConfirmBody"); txtSpace = Get<TextBlock>("TxtSpace");
             secSrcDisk = Get<FrameworkElement>("SecSrcDisk"); secSrcFile = Get<FrameworkElement>("SecSrcFile");
             secDstFile = Get<FrameworkElement>("SecDstFile"); secDstDisk = Get<FrameworkElement>("SecDstDisk");
             secPassword = Get<FrameworkElement>("SecPassword"); secOptions = Get<FrameworkElement>("SecOptions");
@@ -263,6 +264,13 @@ namespace DiskDuplicator
             chkVss.Checked += delegate { chkSmart.IsEnabled = true; };
             chkVss.Unchecked += delegate { chkSmart.IsEnabled = false; };
             txtSrcFile.LostFocus += delegate { UpdateImageInfo(); };
+            listSrc.SelectionChanged += delegate { UpdateSpace(); };
+            txtDstFile.TextChanged += delegate { UpdateSpace(); };
+            foreach (CheckBox c in new CheckBox[] { chkCompress, chkVss, chkSmart })
+            {
+                c.Checked += delegate { UpdateSpace(); };
+                c.Unchecked += delegate { UpdateSpace(); };
+            }
 
             timer.Interval = TimeSpan.FromMilliseconds(200);
             timer.Tick += delegate { OnTick(); };
@@ -409,6 +417,7 @@ namespace DiskDuplicator
             txtNoSrc.Text = L.T("nodisks"); txtNoDst.Text = L.T("nodisks");
             btnConfirmCancel.Content = L.T("btn.cancel"); btnConfirmOk.Content = L.T("confirm.ok");
             chkConfirm.Content = L.T("confirm.check");
+            UpdateSpace();
             ShowUpdate();
         }
 
@@ -421,6 +430,7 @@ namespace DiskDuplicator
             catch (Exception) { disks = new List<DiskInfo>(); }
             List<DiskInfo> targets = new List<DiskInfo>();
             foreach (DiskInfo d in disks) if (!d.IsSystem) targets.Add(d);
+            estimates.Clear();
             listSrc.ItemsSource = disks;
             listDst.ItemsSource = targets;
             foreach (DiskInfo d in disks) if (d.Number == src) listSrc.SelectedItem = d;
@@ -825,12 +835,132 @@ namespace DiskDuplicator
                 pending = s;
                 txtConfirmTitle.Text = L.F("confirm.title", dst.Number);
                 txtConfirmBody.Text = L.F("confirm.body", dst.Title, dst.Subtitle);
+                chkConfirm.Visibility = Visibility.Visible;
+                chkConfirm.Content = L.T("confirm.check");
+                btnConfirmOk.Content = L.T("confirm.ok");
+                btnConfirmOk.Background = (Brush)Window.FindResource("Danger");
                 chkConfirm.IsChecked = false;
                 btnConfirmOk.IsEnabled = false;
                 overlay.Visibility = Visibility.Visible;
                 return;
             }
+            if (mode == JobMode.Backup) { BeginBackup(s, src); return; }
             StartJob(s);
+        }
+
+        // Size estimates by source disk and options, until the disk list is refreshed. The sampling reads the disk, so it runs once.
+        readonly Dictionary<string, Task<Space.SizeEstimate>> estimates = new Dictionary<string, Task<Space.SizeEstimate>>();
+
+        Task<Space.SizeEstimate> GetEstimate(DiskInfo src, bool vss, bool smart)
+        {
+            string key = src.Number + "|" + vss + "|" + (vss && smart);
+            Task<Space.SizeEstimate> t;
+            if (estimates.TryGetValue(key, out t)) return t;
+            if (Program.Demo)
+            {
+                Space.SizeEstimate demo = new Space.SizeEstimate();
+                demo.Used = 368L << 30; demo.Compressed = 210L << 30; demo.Samples = 96;
+                t = Task.Factory.StartNew<Space.SizeEstimate>(delegate { return demo; });
+            }
+            else t = Task.Factory.StartNew<Space.SizeEstimate>(delegate { return Space.Estimate(src, vss, vss && smart, 4000); });
+            estimates[key] = t;
+            return t;
+        }
+
+        /// <summary>Backup: waits for the size estimate (without freezing the window), checks the space, then starts or asks.</summary>
+        void BeginBackup(JobSpec s, DiskInfo src)
+        {
+            Task<Space.SizeEstimate> t = GetEstimate(src, s.Vss, s.Smart);
+            if (t.IsCompleted) { if (CheckSpace(s, src, t.Status == TaskStatus.RanToCompletion ? t.Result : null)) StartJob(s); return; }
+            btnStart.IsEnabled = false;
+            t.ContinueWith(delegate(Task<Space.SizeEstimate> done)
+            {
+                Window.Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    btnStart.IsEnabled = true;
+                    if (CheckSpace(s, src, done.Status == TaskStatus.RanToCompletion ? done.Result : null)) StartJob(s);
+                }));
+            });
+        }
+
+        /// <summary>
+        /// Compares the expected image size with the free space of the target. Returns true when the job may start now; false when the
+        /// start is refused (an error is shown) or waits for the user's answer in the overlay (the job starts from there).
+        /// </summary>
+        bool CheckSpace(JobSpec s, DiskInfo src, Space.SizeEstimate e)
+        {
+            long need = e != null ? e.Expected(s.Compress) : -1, free = 0;
+            string drive = "";
+            bool known = need >= 0 && Space.FreeFor(s.Target, out free, out drive);
+            bool low = known && free < need;
+            bool onSource = src != null && Space.IsOnDisk(src, s.Target);
+            if (low && !s.Compress)
+            {
+                ShowError(L.F("val.nospace", Fmt.Size(need), drive, Fmt.Size(free)));
+                return false;
+            }
+            if (!low && !onSource) return true;
+            if (!known) drive = Path.GetPathRoot(Path.GetFullPath(s.Target)).TrimEnd('\\');
+            string body = "";
+            if (low) body = L.F("space.body", Fmt.Size(need), drive, Fmt.Size(free));
+            if (onSource) body += (body.Length > 0 ? "\n\n" : "") + L.F("space.onsource", drive);
+            pending = s;
+            txtConfirmTitle.Text = L.T(low ? "space.title" : "space.title.src");
+            txtConfirmBody.Text = body;
+            chkConfirm.Visibility = Visibility.Collapsed;
+            btnConfirmOk.Content = L.T("space.ok");
+            btnConfirmOk.Background = (Brush)Window.FindResource("Accent");
+            btnConfirmOk.IsEnabled = true;
+            overlay.Visibility = Visibility.Visible;
+            return false;
+        }
+
+        /// <summary>The line under the image file: the data, the expected image size and the free space of the drive it goes to.</summary>
+        void UpdateSpace()
+        {
+            DiskInfo src = listSrc.SelectedItem as DiskInfo;
+            if (mode != JobMode.Backup || src == null) { txtSpace.Visibility = Visibility.Collapsed; return; }
+            int request = ++spaceRequest;
+            bool vss = chkVss.IsChecked == true, smart = chkSmart.IsChecked == true, compress = chkCompress.IsChecked == true, demo = Program.Demo;
+            string target = txtDstFile.Text.Trim();
+            Task<Space.SizeEstimate> t = GetEstimate(src, vss, smart);
+            if (!t.IsCompleted)
+            {
+                txtSpace.Text = L.T("space.estimating");
+                txtSpace.Foreground = (Brush)Window.FindResource("Muted");
+                txtSpace.Visibility = Visibility.Visible;
+            }
+            t.ContinueWith(delegate(Task<Space.SizeEstimate> done)
+            {
+                if (done.Status != TaskStatus.RanToCompletion || done.Result == null) return;
+                long free = -1;      // off the UI thread: a sleeping disk or a network share can take seconds to answer
+                string drive;
+                if (target.Length > 0 && !Space.FreeFor(target, out free, out drive)) free = -1;
+                if (demo && target.Length > 0) free = 83600000000L;      // sample value for documentation screenshots
+                Space.SizeEstimate e = done.Result;
+                Window.Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    if (request == spaceRequest && mode == JobMode.Backup) ShowSpace(e, compress, free, target);
+                }));
+            });
+        }
+
+        void ShowSpace(Space.SizeEstimate e, bool compress, long free, string target)
+        {
+            string drive = "";
+            try { if (target.Length > 0) drive = Path.GetPathRoot(Path.GetFullPath(target)).TrimEnd('\\'); } catch (Exception) { }
+            bool withFree = free >= 0 && drive.Length > 0;
+            long expected = e.Expected(compress);
+            string text;
+            if (compress && e.Compressed >= 0)
+                text = withFree ? L.F("space.line.comp.free", Fmt.Size(e.Used), Fmt.Size(expected), drive, Fmt.Size(free)) : L.F("space.line.comp", Fmt.Size(e.Used), Fmt.Size(expected));
+            else
+                text = withFree ? L.F("space.line.free", Fmt.Size(e.Used), drive, Fmt.Size(free)) : L.F("space.line", Fmt.Size(e.Used));
+            bool bad = withFree && free < expected, mild = withFree && free < e.Used;
+            if (bad) text += L.T("space.warn");
+            txtSpace.Text = text;
+            txtSpace.Foreground = (Brush)Window.FindResource(bad ? "Danger" : mild ? "Warn" : "Muted");
+            txtSpace.Visibility = Visibility.Visible;
         }
 
         void SetNavEnabled(bool on)
@@ -1243,6 +1373,7 @@ namespace DiskDuplicator
             {
                 if (listSrc.Items.Count > 0) listSrc.SelectedIndex = 0;
                 if (listDst.Items.Count > 1) listDst.SelectedIndex = 1;
+                if (Program.DemoSpace) txtDstFile.Text = @"D:\Backups\disk0.ddup";
                 if (demoRun && Program.DemoRun.Length > 0)
                 {
                     // Result of an image check: "verifyok" or "verifyfail".

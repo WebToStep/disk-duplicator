@@ -69,6 +69,9 @@ namespace DiskDuplicator
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         public static extern bool GetVolumeInformationW(string root, StringBuilder label, int labelLen, out uint serial, out uint maxComp, out uint flags, StringBuilder fs, int fsLen);
 
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern bool GetDiskFreeSpaceExW(string dir, out long freeToCaller, out long total, out long totalFree);
+
         [DllImport("kernel32.dll")]
         public static extern uint SetErrorMode(uint mode);
 
@@ -168,13 +171,39 @@ namespace DiskDuplicator
             Win32Exception w = ex as Win32Exception;
             return w != null && IsGone(w.NativeErrorCode);
         }
+
+        // Shortages of kernel resources that usually pass by themselves: 8 NOT_ENOUGH_MEMORY, 14 OUTOFMEMORY,
+        // 1450 NO_SYSTEM_RESOURCES, 1453 WORKING_SET_QUOTA, 1454 PAGEFILE_QUOTA. The same request is repeated after a pause.
+        static readonly int[] Transient = { 8, 14, 1450, 1453, 1454 };
+
+        public static bool IsTransient(int code) { return Array.IndexOf(Transient, code) >= 0; }
+
+        public static bool IsTransient(Exception ex)
+        {
+            Win32Exception w = ex as Win32Exception;
+            return w != null && IsTransient(w.NativeErrorCode);
+        }
+
+        /// <summary>Pauses (ms) before each repeat of a request that failed for a transient reason: about 15 s in all.</summary>
+        public static readonly int[] RetryPauses = { 500, 1000, 2000, 4000, 8000 };
+
+        /// <summary>An IOException from a FileStream whose Windows error is 112 DISK_FULL or 39 HANDLE_DISK_FULL.</summary>
+        public static bool IsDiskFull(Exception ex)
+        {
+            IOException io = ex as IOException;
+            if (io == null) return false;
+            uint hr = unchecked((uint)io.HResult);
+            return (hr & 0xFFFF0000u) == 0x80070000u && ((hr & 0xFFFFu) == 112 || (hr & 0xFFFFu) == 39);
+        }
     }
 
     /// <summary>A failed read or write of a RawDevice; Offset is where the failed request started.</summary>
     internal sealed class RawIOException : Win32Exception
     {
         public readonly long Offset;
-        public RawIOException(int code, long offset) : base(code) { Offset = offset; }
+        public readonly int Attempts;       // how many times the request was tried; more than 1 only for transient errors
+        public RawIOException(int code, long offset) : this(code, offset, 1) { }
+        public RawIOException(int code, long offset, int attempts) : base(code) { Offset = offset; Attempts = attempts; }
     }
 
     /// <summary>A read of the source or a write to the target failed. The message says which side, where, and for a lost device what to do.</summary>
@@ -201,6 +230,7 @@ namespace DiskDuplicator
             bool gone = DeviceErrors.IsGone(ex.NativeErrorCode);
             string msg = L.F(target ? "err.io.write" : "err.io.read", name, Fmt.Size(offset), ex.Message.Trim());
             if (!msg.EndsWith(".")) msg += ".";
+            if (r != null && r.Attempts > 1) msg += " " + L.F("err.retried", r.Attempts);
             if (reason != null) msg += " " + reason;
             if (gone) msg += " " + L.T("err.gone.hint");
             return new DiskIOException(msg, ex, target, gone, offset, name);
@@ -224,6 +254,26 @@ namespace DiskDuplicator
         public static readonly bool FailReopen = Env("DDUP_TEST_FAIL_REOPEN", 0) != 0;      // the lost target never comes back
         public static readonly long ReopenLengthDelta = Env("DDUP_TEST_REOPEN_LENGTH", 0);  // the target comes back with another length
         public static readonly int WaitMs = (int)Env("DDUP_TEST_WAIT_MS", 2000);            // interval of the reconnect attempts
+        public static readonly long TransientReadAt = Env("DDUP_TEST_TRANSIENT_READ", -1);  // a source read covering this byte fails with error 1450...
+        static int transientReads = (int)Env("DDUP_TEST_TRANSIENT_READ_TIMES", 1);          // ...this many times (a huge number: never goes away)
+        public static readonly long TransientWriteAt = Env("DDUP_TEST_TRANSIENT_WRITE", -1);
+        static int transientWrites = (int)Env("DDUP_TEST_TRANSIENT_WRITE_TIMES", 1);
+        public static readonly int RetryMs = (int)Env("DDUP_TEST_RETRY_MS", -1);            // pause before a repeat, instead of 0.5 .. 8 s
+        public static readonly long ImageFailAt = Env("DDUP_TEST_IMAGE_FAIL", -1);          // the image file write fails once it has reached this size...
+        public static readonly int ImageFailCode = (int)Env("DDUP_TEST_IMAGE_FAIL_CODE", 112);   // ...with this Windows error (112 = disk full)
+
+        public static bool TakeTransientRead() { return Take(ref transientReads); }
+        public static bool TakeTransientWrite() { return Take(ref transientWrites); }
+
+        static bool Take(ref int counter)
+        {
+            while (true)
+            {
+                int c = counter;
+                if (c <= 0) return false;
+                if (Interlocked.CompareExchange(ref counter, c - 1, c) == c) return true;
+            }
+        }
 
         static long Env(string name, long def)
         {
@@ -324,6 +374,18 @@ namespace DiskDuplicator
             }
         }
 
+        /// <summary>Pause before repeating a request that failed for a transient reason; false when the attempts are used up.</summary>
+        static bool Pause(int attempt)
+        {
+            if (attempt >= DeviceErrors.RetryPauses.Length) return false;
+            int ms = DeviceErrors.RetryPauses[attempt];
+#if VERIFYTEST
+            if (TestHooks.RetryMs >= 0) ms = TestHooks.RetryMs;
+#endif
+            Thread.Sleep(ms);
+            return true;
+        }
+
         public void ReadAt(long offset, byte[] buf, int bufOffset, int count)
         {
 #if VERIFYTEST
@@ -339,9 +401,23 @@ namespace DiskDuplicator
                     long o = offset + done;
                     ov.OffsetLow = (int)(o & 0xFFFFFFFF);
                     ov.OffsetHigh = (int)(o >> 32);
-                    int got;
-                    if (!Native.ReadFile(Handle, p + bufOffset + done, count - done, out got, &ov))
-                        throw new RawIOException(Marshal.GetLastWin32Error(), o);
+                    int got = 0, err = 0, attempt = 0;
+                    while (true)
+                    {
+                        bool ok;
+#if VERIFYTEST
+                        if (!Writable && TestHooks.TransientReadAt >= o && TestHooks.TransientReadAt < offset + count && TestHooks.TakeTransientRead()) { ok = false; err = 1450; }
+                        else
+#endif
+                        {
+                            ok = Native.ReadFile(Handle, p + bufOffset + done, count - done, out got, &ov);
+                            if (!ok) err = Marshal.GetLastWin32Error();
+                        }
+                        if (ok) break;
+                        // Not a bad sector and not a lost device: the same request, the same place, once the system has recovered.
+                        if (!DeviceErrors.IsTransient(err) || !Pause(attempt)) throw new RawIOException(err, o, attempt + 1);
+                        attempt++;
+                    }
                     if (got == 0) throw new EndOfStreamException();
                     done += got;
                 }
@@ -356,23 +432,23 @@ namespace DiskDuplicator
         {
             bool tolerant = IsDevice;
 #if VERIFYTEST
-            if (TestHooks.FailReadAt >= 0) tolerant = true;      // a test file stands in for a disk
+            if (TestHooks.FailReadAt >= 0 || TestHooks.TransientReadAt >= 0) tolerant = true;      // a test file stands in for a disk
 #endif
             try { ReadAt(offset, buf, bufOffset, count); return; }
-            catch (Win32Exception ex) { if (!tolerant || DeviceErrors.IsGone(ex)) throw; }
+            catch (Win32Exception ex) { if (!tolerant || DeviceErrors.IsGone(ex) || DeviceErrors.IsTransient(ex)) throw; }
             const int Piece = 65536;
             for (int o = 0; o < count; o += Piece)
             {
                 int n = Math.Min(Piece, count - o);
                 try { ReadAt(offset + o, buf, bufOffset + o, n); continue; }
-                catch (Win32Exception ex) { if (DeviceErrors.IsGone(ex)) throw; }
+                catch (Win32Exception ex) { if (DeviceErrors.IsGone(ex) || DeviceErrors.IsTransient(ex)) throw; }
                 for (int s = 0; s < n; s += SectorSize)
                 {
                     int m = Math.Min(SectorSize, n - s);
                     try { ReadAt(offset + o + s, buf, bufOffset + o + s, m); }
                     catch (Win32Exception ex)
                     {
-                        if (DeviceErrors.IsGone(ex)) throw;
+                        if (DeviceErrors.IsGone(ex) || DeviceErrors.IsTransient(ex)) throw;
                         Array.Clear(buf, bufOffset + o + s, m);
                         BadBytes += m;
                     }
@@ -398,9 +474,22 @@ namespace DiskDuplicator
                     long o = offset + done;
                     ov.OffsetLow = (int)(o & 0xFFFFFFFF);
                     ov.OffsetHigh = (int)(o >> 32);
-                    int put;
-                    if (!Native.WriteFile(Handle, p + bufOffset + done, count - done, out put, &ov))
-                        throw new RawIOException(Marshal.GetLastWin32Error(), o);
+                    int put = 0, err = 0, attempt = 0;
+                    while (true)
+                    {
+                        bool ok;
+#if VERIFYTEST
+                        if (TestHooks.TransientWriteAt >= o && TestHooks.TransientWriteAt < offset + count && TestHooks.TakeTransientWrite()) { ok = false; err = 1450; }
+                        else
+#endif
+                        {
+                            ok = Native.WriteFile(Handle, p + bufOffset + done, count - done, out put, &ov);
+                            if (!ok) err = Marshal.GetLastWin32Error();
+                        }
+                        if (ok) break;
+                        if (!DeviceErrors.IsTransient(err) || !Pause(attempt)) throw new RawIOException(err, o, attempt + 1);
+                        attempt++;
+                    }
                     if (put == 0) throw new IOException("write returned 0");
                     done += put;
                 }

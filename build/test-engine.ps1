@@ -119,6 +119,55 @@ try {
     $env:DDUP_TEST_FAIL_READ_CODE = '23'
     Check 'clone, bad sector: still replaced with zeros' (((Run @('clone',"`"$src`"","`"$Dir\g9.out`"",'--lang','en','--log',"`"$Dir\g9.log`"")) -eq 0) -and (LogHas "$Dir\g9.log" 'Unreadable areas replaced with zeros: 512 B') -and ((Hash "$Dir\g9.out") -eq $h))
 } finally { foreach ($v in $hooks) { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue } }
+# Transient "not enough system resources" (error 1450) is repeated, never mistaken for a bad sector.
+#   DDUP_TEST_TRANSIENT_READ / DDUP_TEST_TRANSIENT_WRITE = byte offset, ..._TIMES = how many times the request fails (default 1),
+#   DDUP_TEST_RETRY_MS = pause before each repeat (the program waits 0.5 .. 8 s: 6 attempts in all).
+$hooks2 = 'DDUP_TEST_TRANSIENT_READ','DDUP_TEST_TRANSIENT_READ_TIMES','DDUP_TEST_TRANSIENT_WRITE','DDUP_TEST_TRANSIENT_WRITE_TIMES','DDUP_TEST_RETRY_MS','DDUP_TEST_IMAGE_FAIL','DDUP_TEST_IMAGE_FAIL_CODE'
+try {
+    $env:DDUP_TEST_RETRY_MS = '20'
+    $env:DDUP_TEST_TRANSIENT_READ = '5243000'
+    Check 'backup, 1450 on read once: succeeds' ((Run @('backup',"`"$src`"","`"$Dir\t1.ddup`"",'--lang','en','--log',"`"$Dir\t1.log`"")) -eq 0)
+    Remove-Item Env:\DDUP_TEST_TRANSIENT_READ
+    Check 'backup, 1450 on read once: image verifies' ((Run @('verify',"`"$Dir\t1.ddup`"")) -eq 0)
+    Check 'backup, 1450 on read once: restored data identical' (((Run @('restore',"`"$Dir\t1.ddup`"","`"$Dir\t1.out`"")) -eq 0) -and ((Hash "$Dir\t1.out") -eq $h))
+    $env:DDUP_TEST_TRANSIENT_WRITE = '52428900'; $env:DDUP_TEST_TRANSIENT_WRITE_TIMES = '2'
+    Check 'clone, 1450 on write twice: succeeds, identical' (((Run @('clone',"`"$src`"","`"$Dir\t2.out`"",'--lang','en','--log',"`"$Dir\t2.log`"")) -eq 0) -and ((Hash "$Dir\t2.out") -eq $h))
+    $env:DDUP_TEST_TRANSIENT_WRITE_TIMES = '1000000'
+    Check 'clone, 1450 on write never ends: fails' ((Run @('clone',"`"$src`"","`"$Dir\t3.out`"",'--lang','en','--log',"`"$Dir\t3.log`"")) -eq 1)
+    Check 'clone, 1450 on write never ends: message with attempts' ((LogMatch "$Dir\t3.log" 'Could not write to the target .* at 50[.,]0 MB') -and (LogHas "$Dir\t3.log" 'after 6 attempts'))
+    Remove-Item Env:\DDUP_TEST_TRANSIENT_WRITE
+    $env:DDUP_TEST_TRANSIENT_READ = '20971620'; $env:DDUP_TEST_TRANSIENT_READ_TIMES = '1000000'
+    Check 'clone, 1450 on read never ends: fails' ((Run @('clone',"`"$src`"","`"$Dir\t4.out`"",'--lang','en','--log',"`"$Dir\t4.log`"")) -eq 1)
+    Check 'clone, 1450 on read never ends: message, no zeros' ((LogMatch "$Dir\t4.log" 'Could not read the source .* at 20[.,]0 MB') -and (LogHas "$Dir\t4.log" 'after 6 attempts') -and -not (LogHas "$Dir\t4.log" 'replaced with zeros'))
+    Check 'backup, 1450 on read never ends: fails, no file' (((Run @('backup',"`"$src`"","`"$Dir\t5.ddup`"",'--lang','en','--log',"`"$Dir\t5.log`"")) -eq 1) -and -not (Test-Path "$Dir\t5.ddup") -and (LogHas "$Dir\t5.log" 'after 6 attempts'))
+    Remove-Item Env:\DDUP_TEST_TRANSIENT_READ; Remove-Item Env:\DDUP_TEST_TRANSIENT_READ_TIMES
+    # the image file filling the drive (error 112), and another write error of the image file
+    $env:DDUP_TEST_IMAGE_FAIL = '5000000'
+    Check 'backup, drive full: fails, image removed' (((Run @('backup',"`"$src`"","`"$Dir\t6.ddup`"",'--lang','en','--log',"`"$Dir\t6.log`"")) -eq 1) -and -not (Test-Path "$Dir\t6.ddup"))
+    Check 'backup, drive full: clear message' ((LogMatch "$Dir\t6.log" 'No space left on .* while writing the image .*t6\.ddup') -and (LogHas "$Dir\t6.log" 'unfinished image was deleted'))
+    $env:DDUP_TEST_IMAGE_FAIL_CODE = '1450'
+    Check 'backup, image write error: clear message, image removed' (((Run @('backup',"`"$src`"","`"$Dir\t7.ddup`"",'--lang','en','--log',"`"$Dir\t7.log`"")) -eq 1) -and -not (Test-Path "$Dir\t7.ddup") -and (LogMatch "$Dir\t7.log" 'Could not write the image .*t7\.ddup'))
+} finally { foreach ($v in $hooks2) { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue } }
+
+# Size estimate: data and expected image size (compressed sample), and the lines of the log.
+function EstimateOf($f, $logName) {
+    Run @('estimate',"`"$f`"",'--lang','en','--log',"`"$Dir\$logName`"") | Out-Null
+    $m = [regex]::Match((Get-Content "$Dir\$logName" -Raw), 'data=(\d+) expected=(\d+) samples=(\d+)')
+    if ($m.Success) { @([long]$m.Groups[1].Value, [long]$m.Groups[2].Value, [int]$m.Groups[3].Value) } else { @(-1, -1, 0) }
+}
+$len = (Get-Item $src).Length
+$e = EstimateOf $src 'est1.log'
+Check 'estimate: data is the file length plus a small margin' (($e[0] -ge $len) -and ($e[0] -le $len + $len/100 + 20MB))
+$real = (Get-Item "$Dir\a.ddup").Length
+Check 'estimate: compressed size close to the real image' (($e[1] -gt $real * 0.7) -and ($e[1] -lt $real * 1.5 + 8MB) -and ($e[2] -gt 10))
+"      estimate $($e[1]) for a real image of $real"
+$zf = "$Dir\zero.img"; $zs = [IO.File]::Create($zf); $zs.SetLength(32MB); $zs.Close()
+$ez = EstimateOf $zf 'est2.log'
+Check 'estimate: all-zero source is near zero' (($ez[1] -ge 0) -and ($ez[1] -lt 6MB) -and ($ez[0] -gt 30MB))
+$tf = "$Dir\text.img"; [IO.File]::WriteAllBytes($tf, [Text.Encoding]::ASCII.GetBytes(('The quick brown fox jumps over the lazy dog. ' * 800000).Substring(0, 32MB)))
+$et = EstimateOf $tf 'est3.log'
+Check 'estimate: text compresses to a small part' (($et[1] -gt 0) -and ($et[1] -lt 12MB))
+Check 'backup: estimate and free space logged' ((LogHas "$Dir\t1.log" 'Image size estimate') -and (LogHas "$Dir\t1.log" 'Free space on'))
 Check 'health score self-test' (((Run @('health-selftest','--log',"`"$Dir\hs.log`"")) -eq 0) -and (LogHas "$Dir\hs.log" 'selftest OK'))
 Check 'disk target without --yes refused' ((Run @('restore',"`"$Dir\b.ddup`"",'disk:0')) -eq 2)
 Check 'failed backup leaves no file' ((Run @('backup',"`"$Dir\missing.img`"","`"$Dir\e.ddup`"")) -eq 1 -and -not (Test-Path "$Dir\e.ddup"))

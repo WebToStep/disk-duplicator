@@ -414,7 +414,7 @@ namespace DiskDuplicator
             return "RAW";
         }
 
-        static byte[] GetBitmap(RawDevice dev, out long clusterSize, out long clusterCount)
+        internal static byte[] GetBitmap(RawDevice dev, out long clusterSize, out long clusterCount)
         {
             clusterSize = 0; clusterCount = 0;
             byte[] nt = new byte[128];
@@ -1329,5 +1329,236 @@ namespace DiskDuplicator
         }
 
         public void Dispose() { sha.Dispose(); }
+    }
+
+    /// <summary>How big a backup image can get and how much room the target has. Cheap: no snapshot, no disk reads.</summary>
+    internal static class Space
+    {
+        /// <summary>Safety margin on top of the estimate: image headers and index, and the used bytes drifting a little.</summary>
+        public static long WithMargin(long bytes) { return bytes + bytes / 100 + (16L << 20); }
+
+        /// <summary>Used bytes of a mounted volume (total minus free), or -1 when Windows does not say.</summary>
+        public static long UsedBytes(VolumeInfo v)
+        {
+            if (v.Name == null) return -1;
+            long toCaller, total, free;
+            try
+            {
+                if (!Native.GetDiskFreeSpaceExW(v.Name, out toCaller, out total, out free)) return -1;
+            }
+            catch (Exception) { return -1; }
+            long used = total - free;
+            return used < 0 ? -1 : Math.Min(used, v.Length);
+        }
+
+        /// <summary>
+        /// Upper bound of the image size before compression. A volume that will be read smart (NTFS, one extent, VSS and Smart on)
+        /// counts as its used bytes, everything else, including the gaps between volumes, in full.
+        /// Not exact: when the snapshot cannot be made the volume is read in full after all, and unused-but-allocated clusters count as used.
+        /// </summary>
+        public static long BackupUpperBound(DiskInfo d, bool useVss, bool smart)
+        {
+            long total = d.Size, volumes = 0, saved = 0;
+            foreach (VolumeInfo v in d.Volumes)
+            {
+                if (v.Length <= 0) continue;
+                volumes += v.Length;
+                if (useVss && smart && v.SingleExtent && v.FileSystem == "NTFS" && v.Offset + v.Length <= d.Size)
+                {
+                    long used = UsedBytes(v);
+                    if (used >= 0) saved += v.Length - used;
+                }
+            }
+            if (volumes > d.Size) saved = Math.Min(saved, d.Size);       // overlapping volumes cannot be trusted
+            return WithMargin(Math.Max(0, total - saved));
+        }
+
+        /// <summary>Result of Estimate. Used: the data that will be read, with a margin. Compressed: the expected image size, -1 if it could not be sampled.</summary>
+        public sealed class SizeEstimate
+        {
+            public long Used;
+            public long Compressed = -1;
+            public int Samples;
+
+            /// <summary>What the image is expected to take: the sampled size with compression, otherwise all the data.</summary>
+            public long Expected(bool compress) { return compress && Compressed >= 0 ? Math.Min(Compressed, Used) : Used; }
+        }
+
+        const int SampleCount = 96, SampleBytes = 1 << 20;
+
+        /// <summary>
+        /// The data of a disk that a backup will read (used clusters of NTFS volumes read smart, everything else in full) and, by
+        /// compressing about 96 pieces of 1 MiB spread evenly over that data, the expected size of the image. Reads the disk only;
+        /// stops sampling after limitMs. Never throws: what cannot be found out stays at its cheap upper bound.
+        /// </summary>
+        public static SizeEstimate Estimate(DiskInfo d, bool useVss, bool smart, int limitMs)
+        {
+            SizeEstimate r = new SizeEstimate();
+            r.Used = BackupUpperBound(d, useVss, smart);
+            try
+            {
+                List<long[]> runs = new List<long[]>();
+                long weight = 0, pos = 0;
+                List<VolumeInfo> vols = new List<VolumeInfo>(d.Volumes);
+                vols.Sort(delegate(VolumeInfo a, VolumeInfo b) { return a.Offset.CompareTo(b.Offset); });
+                foreach (VolumeInfo v in vols)
+                {
+                    if (v.Length <= 0) continue;
+                    if (v.Offset < pos || v.Offset + v.Length > d.Size) return r;        // overlapping or odd layout: keep the cheap bound
+                    if (v.Offset > pos) { runs.Add(new long[] { pos, v.Offset - pos }); weight += v.Offset - pos; }
+                    pos = v.Offset + v.Length;
+                    long before = weight;
+                    if (useVss && smart && v.SingleExtent && v.FileSystem == "NTFS" && VolumeRuns(v, runs, ref weight)) continue;
+                    long used = useVss && smart && v.SingleExtent && v.FileSystem == "NTFS" ? UsedBytes(v) : -1;
+                    runs.Add(new long[] { v.Offset, v.Length });
+                    weight = before + (used >= 0 ? used : v.Length);      // not readable as a bitmap: sampled over the whole volume
+                }
+                if (pos < d.Size) { runs.Add(new long[] { pos, d.Size - pos }); weight += d.Size - pos; }
+                r.Used = WithMargin(weight);
+                using (RawDevice dev = RawDevice.OpenRead(@"\\.\PhysicalDrive" + d.Number))
+                    Sample(dev, runs, weight, limitMs, r);
+            }
+            catch (Exception) { }
+            return r;
+        }
+
+        /// <summary>The same for a plain file source: the whole file is data.</summary>
+        public static SizeEstimate EstimateFile(string path, int limitMs)
+        {
+            SizeEstimate r = new SizeEstimate();
+            try
+            {
+                using (RawDevice dev = RawDevice.OpenRead(path))
+                {
+                    r.Used = WithMargin(dev.Length);
+                    List<long[]> runs = new List<long[]>();
+                    runs.Add(new long[] { 0, dev.Length });
+                    Sample(dev, runs, dev.Length, limitMs, r);
+                }
+            }
+            catch (Exception) { }
+            return r;
+        }
+
+        /// <summary>Estimate for a job source ("disk:N" or a file); null when the source cannot be found.</summary>
+        public static SizeEstimate Estimate(string source, bool useVss, bool smart, int limitMs)
+        {
+            try
+            {
+                if (!Jobs.IsDisk(source)) return EstimateFile(source, limitMs);
+                int n;
+                if (!int.TryParse(source.Substring(5), out n)) return null;
+                foreach (DiskInfo d in DiskEnumerator.List())
+                    if (d.Number == n) return Estimate(d, useVss, smart, limitMs);
+            }
+            catch (Exception) { }
+            return null;
+        }
+
+        /// <summary>The used clusters of a live NTFS volume as disk byte ranges. False when its bitmap cannot be read.</summary>
+        static bool VolumeRuns(VolumeInfo v, List<long[]> runs, ref long weight)
+        {
+            if (v.Name == null) return false;
+            try
+            {
+                using (RawDevice vd = RawDevice.OpenRead(v.Name.TrimEnd('\\')))
+                {
+                    long cs, count;
+                    byte[] bm = DiskSource.GetBitmap(vd, out cs, out count);
+                    if (bm == null || cs <= 0) return false;
+                    long maxClusters = v.Length / cs;
+                    if (count > maxClusters) count = maxClusters;
+                    long c = 0;
+                    while (c < count)
+                    {
+                        if ((c & 7) == 0 && bm[c >> 3] == 0) { c += 8; continue; }
+                        if ((bm[c >> 3] & (1 << (int)(c & 7))) == 0) { c++; continue; }
+                        long start = c;
+                        while (c < count && (bm[c >> 3] & (1 << (int)(c & 7))) != 0)
+                        {
+                            if ((c & 7) == 0 && bm[c >> 3] == 0xFF) c += 8; else c++;
+                        }
+                        if (c > count) c = count;
+                        runs.Add(new long[] { v.Offset + start * cs, (c - start) * cs });
+                        weight += (c - start) * cs;
+                    }
+                    return true;
+                }
+            }
+            catch (Exception) { return false; }
+        }
+
+        /// <summary>Compresses evenly spread pieces of the given byte ranges the way the image does and extrapolates to the weight.</summary>
+        static void Sample(RawDevice dev, List<long[]> runs, long weight, int limitMs, SizeEstimate r)
+        {
+            long total = 0;
+            long[] cum = new long[runs.Count];
+            for (int i = 0; i < runs.Count; i++) { cum[i] = total; total += runs[i][1]; }
+            if (total <= 0) return;
+            int sector = Math.Max(512, dev.SectorSize);
+            byte[] buf = new byte[SampleBytes];
+            System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+            long sampled = 0, stored = 0;
+            int n = 0;
+            for (int k = 0; k < SampleCount; k++)
+            {
+                if (sw.ElapsedMilliseconds > limitMs) break;
+                long target = (long)((k + 0.5) * total / SampleCount);
+                int idx = Array.BinarySearch(cum, target);
+                if (idx < 0) idx = ~idx - 1;
+                long start = runs[idx][0] + (target - cum[idx]) / 4096 * 4096;
+                long end = runs[idx][0] + runs[idx][1];
+                long len = Math.Min(SampleBytes, end - start) / sector * sector;
+                if (len < sector) continue;
+                try { dev.ReadAt(start, buf, 0, (int)len); }
+                catch (Exception) { continue; }
+                // An all-zero piece costs nothing in an image: the backup stores it as a run, not as data.
+                if (!Engine.IsZero(buf, (int)len)) stored += ImageWriter.StoredSize(buf, (int)len, true);
+                sampled += len;
+                n++;
+            }
+            r.Samples = n;
+            if (n == 0 || sampled == 0) return;
+            double ratio = (double)stored / sampled;
+            r.Compressed = (long)(weight * ratio * 1.002) + (4L << 20);
+        }
+
+        /// <summary>
+        /// Free bytes for a new file at the given path: on the nearest existing folder of the path, plus the size of the file itself
+        /// when it exists (it is overwritten). Returns false when Windows does not say (an unusual path, a network error).
+        /// </summary>
+        public static bool FreeFor(string imagePath, out long free, out string drive)
+        {
+            free = 0; drive = "";
+            try
+            {
+                string full = Path.GetFullPath(imagePath);
+                string root = Path.GetPathRoot(full);
+                drive = root.TrimEnd('\\');
+                string dir = Path.GetDirectoryName(full);
+                while (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) dir = Path.GetDirectoryName(dir);
+                if (string.IsNullOrEmpty(dir)) dir = root;
+                long toCaller, total, totalFree;
+                if (!Native.GetDiskFreeSpaceExW(dir, out toCaller, out total, out totalFree)) return false;
+                free = toCaller;
+                if (File.Exists(full)) free += new FileInfo(full).Length;
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+
+        /// <summary>True when the image path is on a volume of the disk that is being backed up (matched by drive letter).</summary>
+        public static bool IsOnDisk(DiskInfo d, string imagePath)
+        {
+            try
+            {
+                string root = Path.GetPathRoot(Path.GetFullPath(imagePath)).TrimEnd('\\').ToUpperInvariant();
+                if (root.Length == 0) return false;
+                foreach (VolumeInfo v in d.Volumes)
+                    if ((" " + v.Letters.ToUpperInvariant() + " ").Contains(" " + root + " ")) return true;
+            }
+            catch (Exception) { }
+            return false;
+        }
     }
 }

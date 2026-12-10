@@ -209,6 +209,33 @@ namespace DiskDuplicator
             A("err.io.write", "Could not write to the target ({0}) at {1}: {2}", "Не удалось записать на цель ({0}) на позиции {1}: {2}");
             A("err.gone.hint", "The disk seems to have disconnected. Check its cable and power: USB adapters and docks often drop the connection during long copies. Connect the disk directly to SATA or use an adapter with its own power supply, then run the operation again.",
                                "Похоже, диск отключился. Проверьте его кабель и питание: USB-адаптеры и док-станции часто теряют связь при долгом копировании. Подключите диск напрямую к SATA или через адаптер с собственным питанием и запустите операцию заново.");
+            A("err.retried", "It still failed after {0} attempts.", "Ошибка не исчезла после {0} попыток.");
+            A("space.line", "Image: up to {0}", "Образ: до {0}");
+            A("space.line.free", "Image: up to {0}  ·  free on {1} {2}", "Образ: до {0}  ·  свободно на {1} {2}");
+            A("space.line.comp", "Data: {0}  ·  image ≈ {1} (compressed)", "Данные: {0}  ·  образ ≈ {1} (со сжатием)");
+            A("space.line.comp.free", "Data: {0}  ·  image ≈ {1} (compressed)  ·  free on {2} {3}", "Данные: {0}  ·  образ ≈ {1} (со сжатием)  ·  свободно на {2} {3}");
+            A("space.estimating", "Estimating the image size…", "Оценка размера образа…");
+            A("space.warn", " — may not fit", " — может не поместиться");
+            A("space.title", "The image may not fit", "Образ может не поместиться");
+            A("space.body", "The image is expected to take about {0} (an approximate estimate), but {1} has only {2} free.\n\nCompression may make the image smaller, but a system disk usually compresses much less than documents or text, so the space may run out during the copy. You can still start: if the space runs out, the copy stops and the unfinished image is deleted.",
+                            "Образ, по оценке, займёт около {0} (оценка приблизительная), а на {1} свободно только {2}.\n\nСжатие может уменьшить образ, но системный диск обычно сжимается заметно слабее, чем документы или текст, поэтому место может закончиться во время копирования. Можно всё равно начать: если место закончится, копирование остановится, а неполный образ будет удалён.");
+            A("space.title.src", "The image is saved onto the disk being copied", "Образ сохраняется на копируемый диск");
+            A("space.onsource", "The image file is on {0}, which is a volume of the disk being backed up. The image would grow on the very disk that is being read. Choose a file on another disk.",
+                                "Файл образа находится на {0} — это раздел копируемого диска. Образ будет расти на том самом диске, который читается. Выберите файл на другом диске.");
+            A("space.ok", "Start anyway", "Всё равно начать");
+            A("val.nospace", "The image does not fit: up to {0} is needed, but {1} has only {2} free. Free up space, choose another drive or turn compression on.",
+                             "Образ не поместится: нужно до {0}, а на {1} свободно только {2}. Освободите место, выберите другой диск или включите сжатие.");
+            A("log.estimate", "Image size estimate: data {0}, image about {1} with compression (approximate, from a sample)",
+                              "Оценка размера образа: данных {0}, образ около {1} со сжатием (приблизительно, по выборке)");
+            A("log.estimate.raw", "Image size estimate: up to {0} (compression not taken into account)", "Оценка размера образа: до {0} (сжатие не учтено)");
+            A("log.free", "Free space on {0} {1}", "Свободно на {0} {1}");
+            A("log.freewarn", "Warning: {0} has {1} free, less than the estimated image size ({2}). The copy may run out of space.",
+                              "Внимание: на {0} свободно {1}, это меньше оценки размера образа ({2}). Место может закончиться во время копирования.");
+            A("log.onsource", "Warning: the image is saved on {0}, a volume of the disk being backed up.", "Внимание: образ сохраняется на {0} — разделе копируемого диска.");
+            A("err.nospace.write", "No space left on {0} while writing the image {1}: it had reached {2}. The unfinished image was deleted. Free up space or choose another drive and run the backup again.",
+                                   "На {0} закончилось место при записи образа {1}: он дорос до {2}. Неполный образ удалён. Освободите место или выберите другой диск и запустите резервное копирование заново.");
+            A("err.image.write", "Could not write the image {0} (image size so far {1}): {2}", "Не удалось записать образ {0} (размер образа {1}): {2}");
+            A("err.image.read", "Could not read the image {0} at {1}: {2}", "Не удалось прочитать образ {0} на позиции {1}: {2}");
             A("err.gone.timeout", "The disk did not come back within {0} s.", "Диск не появился снова за {0} с.");
             A("err.gone.other", "A disk came back under the same number, but it is not the same disk (size or serial number differ), so nothing more was written to it.",
                                 "Под тем же номером появился диск, но это другой диск (не совпадает размер или серийный номер), поэтому на него больше ничего не записано.");

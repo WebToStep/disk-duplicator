@@ -13,7 +13,7 @@ namespace DiskDuplicator
 #else
         public const string Version = "2.3.1";
 #endif
-        public static bool Demo, DemoUpdate, DemoOptions, DemoDonate;
+        public static bool Demo, DemoUpdate, DemoOptions, DemoDonate, DemoSpace;
         public static string DemoRun = "";      // screenshot of the run screen: "", "verifyok" or "verifyfail"
 
         public static bool IsAdmin()
@@ -66,6 +66,7 @@ namespace DiskDuplicator
             DemoUpdate = Demo && args.Length > 4 && args[4] == "update";
             DemoOptions = Demo && args.Length > 4 && args[4] == "options";
             DemoDonate = Demo && args.Length > 4 && args[4] == "donate";
+            DemoSpace = Demo && args.Length > 4 && args[4] == "space";
             if (Demo && args.Length > 4 && args[4].StartsWith("verify")) DemoRun = args[4];
             Updater.CleanupOld();
             MainUi ui = new MainUi();
@@ -196,6 +197,15 @@ namespace DiskDuplicator
                 }
 
                 if (cmd == "health-selftest") return HealthSelfTest(log);
+                if (cmd == "estimate" && pos.Count == 2)
+                {
+                    // Upper bound of the image size of a disk or file, as the backup screen shows it. Not mentioned in the usage line on purpose.
+                    Space.SizeEstimate e = Space.Estimate(pos[1], vss, smart && vss, 4000);
+                    if (e == null) { log(L.F("err.nodisk", pos[1])); return 1; }
+                    log(L.F("log.estimate", Fmt.Size(e.Used), Fmt.Size(e.Expected(compress))));
+                    log("data=" + e.Used + " expected=" + e.Expected(compress) + " samples=" + e.Samples);
+                    return 0;
+                }
 
                 JobSpec spec = new JobSpec();
                 spec.Password = password; spec.Compress = compress; spec.Vss = vss; spec.Smart = smart; spec.Grow = growDisk; spec.VerifyWrite = verifyWrite;
