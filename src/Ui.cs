@@ -31,6 +31,7 @@ namespace DiskDuplicator
         readonly FrameworkElement resumeOverlay;
         readonly Button btnResumeRestart, btnResumeContinue;
         JobSpec resumeSpec;
+        bool resumeChanged;     // the resume question is the 'source was changed' variant
         readonly FrameworkElement donateBar, donateOverlay;
         readonly TextBlock txtDonateFree, txtDonateLink, txtDonateTitle, txtDonateBody, txtDonateHint;
         readonly Button btnDonateClose;
@@ -267,7 +268,7 @@ namespace DiskDuplicator
             btnCancel.Click += delegate { OnCancelOrBack(); };
             btnConfirmCancel.Click += delegate { overlay.Visibility = Visibility.Collapsed; pending = null; };
             btnConfirmOk.Click += delegate { overlay.Visibility = Visibility.Collapsed; JobSpec s = pending; pending = null; if (s != null) AskResume(s); };
-            btnResumeContinue.Click += delegate { resumeOverlay.Visibility = Visibility.Collapsed; JobSpec s = resumeSpec; resumeSpec = null; if (s != null) { s.Resume = true; StartJob(s); } };
+            btnResumeContinue.Click += delegate { resumeOverlay.Visibility = Visibility.Collapsed; JobSpec s = resumeSpec; resumeSpec = null; if (s != null) { s.Resume = true; s.ResumeChanged = resumeChanged; StartJob(s); } };
             btnResumeRestart.Click += delegate { resumeOverlay.Visibility = Visibility.Collapsed; JobSpec s = resumeSpec; resumeSpec = null; if (s != null) { s.Resume = false; StartJob(s); } };
             chkConfirm.Checked += delegate { btnConfirmOk.IsEnabled = true; };
             chkConfirm.Unchecked += delegate { btnConfirmOk.IsEnabled = false; };
@@ -420,7 +421,7 @@ namespace DiskDuplicator
             btnRefresh.Content = L.T("btn.refresh");
             txtNoSrc.Text = L.T("nodisks"); txtNoDst.Text = L.T("nodisks");
             btnConfirmCancel.Content = L.T("btn.cancel"); btnConfirmOk.Content = L.T("confirm.ok");
-            btnResumeRestart.Content = L.T("resume.restart"); btnResumeContinue.Content = L.T("resume.continue");
+            btnResumeRestart.Content = L.T("resume.restart"); btnResumeContinue.Content = L.T(resumeChanged ? "resume.anyway" : "resume.continue");
             chkConfirm.Content = L.T("confirm.check");
             ShowUpdate();
         }
@@ -878,9 +879,21 @@ namespace DiskDuplicator
         {
             if (rc == null || !rc.Ok) { StartJob(s); return; }        // the job itself logs why an unfinished copy cannot be continued
             resumeSpec = s;
-            txtResumeTitle.Text = L.T("resume.title");
-            txtResumeBody.Text = L.F("resume.body", Fmt.Size(rc.Done), Fmt.Size(rc.Left));
+            ShowResume(rc.SourceChanged, rc.Done, rc.Left);
+        }
+
+        /// <summary>The resume question; changed: the source was written to since, so Start over comes first and Continue is 'anyway'.</summary>
+        void ShowResume(bool changed, long done, long left)
+        {
+            resumeChanged = changed;
+            txtResumeTitle.Text = L.T(changed ? "resume.changed.title" : "resume.title");
+            txtResumeBody.Text = L.F(changed ? "resume.changed.body" : "resume.body", Fmt.Size(done), Fmt.Size(left));
+            btnResumeContinue.Content = L.T(changed ? "resume.anyway" : "resume.continue");
+            btnResumeContinue.IsDefault = !changed; btnResumeRestart.IsDefault = changed;
+            btnResumeContinue.Style = (Style)Window.FindResource(changed ? "Ghost" : "Primary");
+            btnResumeRestart.Style = (Style)Window.FindResource(changed ? "Primary" : "Ghost");
             resumeOverlay.Visibility = Visibility.Visible;
+            (changed ? btnResumeRestart : btnResumeContinue).Focus();
         }
 
         void SetNavEnabled(bool on)
@@ -1149,8 +1162,8 @@ namespace DiskDuplicator
             Exception err = task.Exception != null ? task.Exception.GetBaseException() : null;
             bool cancelled = task.IsCanceled || err is OperationCanceledException;
             RescueResult rescue = !cancelled && err == null ? ctx.Rescue : null;
-            bool damaged = rescue != null && rescue.HasLoss;
-            DiagLog.EndJob(cancelled ? null : err, cancelled, damaged);
+            bool damaged = rescue != null && rescue.Warn;
+            DiagLog.EndJob(cancelled ? null : err, cancelled, rescue);
             if (cancelled)
             {
                 SetTaskbar(System.Windows.Shell.TaskbarItemProgressState.None, 0);
@@ -1178,14 +1191,14 @@ namespace DiskDuplicator
             {
                 // stays full until the user presses Back; yellow when unreadable areas are zeros in the copy
                 SetTaskbar(damaged ? System.Windows.Shell.TaskbarItemProgressState.Paused : System.Windows.Shell.TaskbarItemProgressState.Normal, 1);
-                txtRunStatus.Text = L.T(damaged ? "run.donedamaged" : "run.done") + "  ·  " + Fmt.Time(DateTime.UtcNow - started);
+                txtRunStatus.Text = L.T(!damaged ? "run.done" : rescue.HasLoss ? "run.donedamaged" : "run.donewarn") + "  ·  " + Fmt.Time(DateTime.UtcNow - started);
                 txtRunStatus.Foreground = (Brush)Window.FindResource(damaged ? "Warn" : "Good");
                 progress.Foreground = (Brush)Window.FindResource(damaged ? "Warn" : "Good");
                 progress.Value = 1000;
                 txtPercent.Text = "100%";
                 if (damaged)
                 {
-                    txtDamage.Text = RescueRun.SummaryLine(rescue);
+                    txtDamage.Text = RescueRun.DamageText(rescue);
                     txtDamage.Visibility = Visibility.Visible;
                     ShowDetails(true);
                 }
@@ -1332,12 +1345,10 @@ namespace DiskDuplicator
             {
                 if (listSrc.Items.Count > 0) listSrc.SelectedIndex = 0;
                 if (listDst.Items.Count > 1) listDst.SelectedIndex = 1;
-                if (Program.DemoRun == "resume")
+                if (Program.DemoRun.StartsWith("resume"))
                 {
                     resumeSpec = null;
-                    txtResumeTitle.Text = L.T("resume.title");
-                    txtResumeBody.Text = L.F("resume.body", Fmt.Size(372L << 30), Fmt.Size(559L << 30));
-                    resumeOverlay.Visibility = Visibility.Visible;
+                    ShowResume(Program.DemoRun == "resumechanged", 372L << 30, 559L << 30);
                 }
                 else if (demoRun && Program.DemoRun.StartsWith("rescue"))
                 {

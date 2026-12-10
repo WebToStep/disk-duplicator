@@ -20,6 +20,7 @@ namespace DiskDuplicator
         public bool Grow = true;        // let the main partition take the extra space of a larger target
         public bool VerifyWrite;        // restore and clone: read the target back after writing it
         public bool Resume;             // clone: continue an unfinished copy of the same disks (see RescueSession)
+        public bool ResumeChanged;      // ... even when the source was written to since (the copy then ends with a warning)
         public int RescueBudget = 30;   // minutes spent inside failed reads after the first pass; 0 = first pass only
     }
 

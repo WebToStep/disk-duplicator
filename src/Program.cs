@@ -14,7 +14,7 @@ namespace DiskDuplicator
         public const string Version = "2.4.0";
 #endif
         public static bool Demo, DemoUpdate, DemoOptions, DemoDonate;
-        public static string DemoRun = "";      // screenshot variant: "", "verifyok", "verifyfail", "rescue", "rescuedone" (run screen) or "resume" (the resume question)
+        public static string DemoRun = "";      // screenshot variant: "", "verifyok", "verifyfail", "rescue", "rescuedone" (run screen), "resume" or "resumechanged" (the resume question)
 
         public static bool IsAdmin()
         {
@@ -69,7 +69,7 @@ namespace DiskDuplicator
             DemoUpdate = Demo && args.Length > 4 && args[4] == "update";
             DemoOptions = Demo && args.Length > 4 && args[4] == "options";
             DemoDonate = Demo && args.Length > 4 && args[4] == "donate";
-            if (Demo && args.Length > 4 && (args[4].StartsWith("verify") || args[4].StartsWith("rescue") || args[4] == "resume")) DemoRun = args[4];
+            if (Demo && args.Length > 4 && (args[4].StartsWith("verify") || args[4].StartsWith("rescue") || args[4].StartsWith("resume"))) DemoRun = args[4];
             Updater.CleanupOld();
             MainUi ui = new MainUi();
             if (openImage != null) ui.OpenImage(openImage, false);
@@ -93,11 +93,12 @@ namespace DiskDuplicator
     ///   update [check]
     ///   backup  &lt;disk:N|file&gt; &lt;image.ddup&gt; [--password P] [--no-compress] [--no-vss] [--no-smart]
     ///   restore &lt;image.ddup&gt; &lt;disk:N|file&gt; [--password P] [--verify-write] --yes
-    ///   clone   &lt;disk:N|file&gt; &lt;disk:N|file&gt; [--no-vss] [--no-smart] [--verify-write] [--resume] --yes
+    ///   clone   &lt;disk:N|file&gt; &lt;disk:N|file&gt; [--no-vss] [--no-smart] [--verify-write] [--resume [--resume-changed]] --yes
     ///   verify  &lt;image.ddup&gt; [--password P]
     /// Backup and clone of a disk: [--rescue-budget MINUTES] (default 30; 0 = no second look at damaged areas).
     /// Common: --log &lt;file&gt;, --lang en|ru. Exit code 0 on success, 1 on failure, 2 for a command line that was not accepted,
-    /// 3 when the job finished but unreadable areas of the source are zeros in the copy.
+    /// 3 when the job finished but unreadable areas of the source are zeros in the copy, or the copy may be inconsistent
+    /// (a copy continued with --resume-changed, or volumes read partly from snapshots and partly live).
     /// </summary>
     internal static class Cli
     {
@@ -255,7 +256,7 @@ namespace DiskDuplicator
         {
             List<string> pos = new List<string>();
             string password = null, logPath = null;
-            bool yes = false, compress = true, vss = true, smart = true, growDisk = true, shutdown = false, verifyWrite = false, resume = false;
+            bool yes = false, compress = true, vss = true, smart = true, growDisk = true, shutdown = false, verifyWrite = false, resume = false, resumeChanged = false;
             int budget = 30;
             for (int i = 0; i < args.Length; i++)
             {
@@ -271,6 +272,7 @@ namespace DiskDuplicator
                 else if (a == "--shutdown") shutdown = true;
                 else if (a == "--verify-write") verifyWrite = true;
                 else if (a == "--resume") resume = true;
+                else if (a == "--resume-changed") resumeChanged = true;
                 else if (a == "--rescue-budget" && i + 1 < args.Length && int.TryParse(args[i + 1], out budget) && budget >= 0) i++;
                 else pos.Add(a);
             }
@@ -327,7 +329,7 @@ namespace DiskDuplicator
 
                 JobSpec spec = new JobSpec();
                 spec.Password = password; spec.Compress = compress; spec.Vss = vss; spec.Smart = smart; spec.Grow = growDisk; spec.VerifyWrite = verifyWrite;
-                spec.Resume = resume; spec.RescueBudget = budget;
+                spec.Resume = resume || resumeChanged; spec.ResumeChanged = resumeChanged; spec.RescueBudget = budget;
                 if (cmd == "backup" && pos.Count == 3) { spec.Mode = JobMode.Backup; spec.Source = pos[1]; spec.Target = pos[2]; }
                 else if (cmd == "restore" && pos.Count == 3) { spec.Mode = JobMode.Restore; spec.Source = pos[1]; spec.Target = pos[2]; }
                 else if (cmd == "clone" && pos.Count == 3) { spec.Mode = JobMode.Clone; spec.Source = pos[1]; spec.Target = pos[2]; }
@@ -335,8 +337,8 @@ namespace DiskDuplicator
                 else
                 {
                     log("Usage: list | health | update [check] | backup <disk:N|file> <image.ddup> | restore <image.ddup> <disk:N|file> --yes | clone <src> <dst> --yes | verify <image.ddup>");
-                    log("Options: --password P  --no-compress  --no-vss  --no-smart  --no-grow  --verify-write  --resume  --rescue-budget MINUTES  --shutdown  --log file  --lang en|ru");
-                    log("Exit code: 0 success, 1 failure, 2 command line not accepted, 3 completed with unreadable areas of the source (zeros in the copy)");
+                    log("Options: --password P  --no-compress  --no-vss  --no-smart  --no-grow  --verify-write  --resume  --resume-changed  --rescue-budget MINUTES  --shutdown  --log file  --lang en|ru");
+                    log("Exit code: 0 success, 1 failure, 2 command line not accepted, 3 completed with unreadable areas of the source (zeros in the copy) or with a warning that the copy may be inconsistent");
                     return 2;
                 }
                 if ((spec.Mode == JobMode.Restore || spec.Mode == JobMode.Clone) && Jobs.IsDisk(spec.Target) && !yes)
@@ -359,9 +361,9 @@ namespace DiskDuplicator
                     off.UseShellExecute = false; off.CreateNoWindow = true;
                     System.Diagnostics.Process.Start(off);
                 }
-                bool damaged = ctx.Rescue != null && ctx.Rescue.HasLoss;
-                DiagLog.EndJob(null, false, damaged);
-                if (damaged) { log(L.T("run.donedamaged") + "  " + Fmt.Time(DateTime.UtcNow - t0)); return 3; }
+                RescueResult rescue = ctx.Rescue;
+                DiagLog.EndJob(null, false, rescue);
+                if (rescue != null && rescue.Warn) { log(L.T(rescue.HasLoss ? "run.donedamaged" : "run.donewarn") + "  " + Fmt.Time(DateTime.UtcNow - t0)); return 3; }
                 log("OK  " + Fmt.Time(DateTime.UtcNow - t0));
                 return 0;
             }
