@@ -26,6 +26,8 @@ namespace DiskDuplicator
         static int Main(string[] args)
         {
             Native.SetErrorMode(1);
+            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e) { DiagLog.Crash(e.ExceptionObject, "AppDomain"); };
+            AppDomain.CurrentDomain.ProcessExit += delegate { DiagLog.Close(); };       // the window closed during a job: keep the tail
 
             // One existing .ddup file as the only argument ("Open with", or dropped on the exe) opens the window, not the command line.
             string openImage = null;
@@ -57,6 +59,7 @@ namespace DiskDuplicator
             Application app = new Application();
             app.DispatcherUnhandledException += delegate(object s, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e)
             {
+                DiagLog.Crash(e.Exception, "Dispatcher");
                 MessageBox.Show(e.Exception.Message, "Disk Duplicator", MessageBoxButton.OK, MessageBoxImage.Error);
                 e.Handled = true;
             };
@@ -128,6 +131,124 @@ namespace DiskDuplicator
             return failed == null ? 0 : 1;
         }
 
+        /// <summary>A simulated source disk for the I/O self-test: no hardware, errors and slowness on demand.</summary>
+        sealed class FakeDisk
+        {
+            public int Sector = 512;
+            public Func<long, int> ErrorAt = delegate(long s) { return 0; };     // Win32 code for a sector, 0 = readable
+            public int FailMs;                                                  // reported duration of a failed read
+            public bool Alive = true;
+            public int Reads;
+            public readonly BadStats Bad = new BadStats();
+
+            public static byte Pattern(long pos) { return (byte)(1 + pos % 251); }
+
+            public void Read(long off, byte[] buf, int bo, int n)
+            {
+                Reads++;
+                for (long s = off / Sector; s * Sector < off + n; s++)
+                {
+                    int code = ErrorAt(s);
+                    if (code != 0) throw new RawIoException(code, IoErrors.SystemMessage(code), "read", off, n, FailMs);
+                }
+                for (int i = 0; i < n; i++) buf[bo + i] = Pattern(off + i);
+            }
+
+            public bool Probe(out int code) { code = Alive ? 0 : 1167; return Alive; }
+
+            /// <summary>Reads 1 MiB at off; returns the exception, or null.</summary>
+            public Exception Run(byte[] buf, long off)
+            {
+                try { TolerantRead.Read(Read, Probe, "source", Sector, off, buf, 0, buf.Length, Bad); return null; }
+                catch (Exception ex) { return ex; }
+            }
+
+            /// <summary>True when buf holds zeros exactly in [zeroFrom, zeroTo) and the device's data everywhere else.</summary>
+            public static bool Content(byte[] buf, long off, int zeroFrom, int zeroTo)
+            {
+                for (int i = 0; i < buf.Length; i++)
+                {
+                    byte want = i >= zeroFrom && i < zeroTo ? (byte)0 : Pattern(off + i);
+                    if (buf[i] != want) return false;
+                }
+                return true;
+            }
+        }
+
+        /// <summary>Hidden command: the error classifier and the tolerant-read rules on a simulated disk (no hardware needed).</summary>
+        static int IoSelfTest(Action<string> log)
+        {
+            string failed = null;
+            Action<string, bool> check = delegate(string name, bool ok)
+            {
+                log((ok ? "ok    " : "FAIL  ") + name);
+                if (!ok && failed == null) failed = "selftest FAILED: " + name;
+            };
+
+            bool all = true;
+            foreach (int c in new int[] { 23, 25, 27, 30, 1117, 1127 }) all &= IoErrors.Classify(c) == IoClass.Media;
+            check("classify: media errors", all);
+            all = true;
+            foreach (int c in new int[] { 6, 20, 21, 22, 31, 55, 121, 433, 995, 1006, 1110, 1112, 1167, 1617 }) all &= IoErrors.Classify(c) == IoClass.Lost;
+            check("classify: device gone", all);
+            all = true;
+            foreach (int c in new int[] { 0, 1, 5, 87, 112, 1784 }) all &= IoErrors.Classify(c) == IoClass.Unknown;
+            check("classify: unknown", all);
+
+            const int MiB = 1 << 20;
+            byte[] buf = new byte[MiB];
+            long at = 7L * MiB;
+            long s0 = at / 512;
+
+            FakeDisk d = new FakeDisk();
+            d.ErrorAt = delegate(long s) { return s >= s0 + 10 && s <= s0 + 12 ? 23 : 0; };
+            Exception ex = d.Run(buf, at);
+            check("media error: no exception", ex == null);
+            check("media error: exactly the 3 bad sectors zero-filled and counted", d.Bad.Bytes == 1536 && FakeDisk.Content(buf, at, 5120, 6656));
+            check("media error: 1 + 16 + 128 reads", d.Reads == 145);
+
+            d = new FakeDisk();
+            d.ErrorAt = delegate(long s) { return s == s0 + 10 ? 1167 : 0; };
+            ex = d.Run(buf, at);
+            DeviceLostException lost = ex as DeviceLostException;
+            check("device gone: DeviceLostException with role, offset and code", lost != null && lost.Role == "source" && lost.Code == 1167 && lost.Offset == at);
+            check("device gone: nothing zero-filled", d.Bad.Bytes == 0 && d.Reads == 1);
+
+            d = new FakeDisk();
+            d.ErrorAt = delegate(long s) { return s == s0 + 10 ? 23 : 0; };
+            d.Alive = false;
+            ex = d.Run(buf, at);
+            check("media error on a device that no longer answers: DeviceLostException", ex is DeviceLostException && d.Bad.Bytes == 0);
+
+            d = new FakeDisk();
+            d.ErrorAt = delegate(long s) { return s == s0 + 10 ? 87 : 0; };
+            ex = d.Run(buf, at);
+            check("unknown error: job fails, not a device loss, nothing zero-filled", ex is IOException && !(ex is DeviceLostException) && d.Bad.Bytes == 0);
+
+            d = new FakeDisk();
+            d.ErrorAt = delegate(long s) { return s >= s0 && s < s0 + 40 ? 27 : 0; };
+            ex = d.Run(buf, at);
+            check("16 failed sectors in a row: no exception", ex == null);
+            check("16 failed sectors in a row: rest of the 64 KiB piece zero-filled unread", d.Bad.Bytes == 65536 && FakeDisk.Content(buf, at, 0, 65536));
+            check("16 failed sectors in a row: 1 + 16 + 16 reads", d.Reads == 33);
+
+            d = new FakeDisk();
+            d.ErrorAt = delegate(long s) { return s == s0 + 10 ? 23 : 0; };
+            d.FailMs = 12000;
+            ex = d.Run(buf, at);
+            check("slow failed read: whole 64 KiB piece zero-filled, no sector reads", ex == null && d.Bad.Bytes == 65536 && d.Reads == 17 && FakeDisk.Content(buf, at, 0, 65536));
+
+            d = new FakeDisk();
+            d.ErrorAt = delegate(long s) { return 23; };
+            d.FailMs = 12000;
+            bool okAll = true;
+            for (int i = 0; i < 70; i++) okAll &= d.Run(buf, (long)i * MiB) == null;
+            check("over 64 MiB zero-filled: goes on, warns once, counts exactly", okAll && d.Bad.Warned && d.Bad.Bytes == 70L * MiB && d.Reads == 70 * 17);
+
+            log(failed ?? "selftest OK");
+            return failed == null ? 0 : 1;
+        }
+
         public static int Run(string[] args)
         {
             List<string> pos = new List<string>();
@@ -156,6 +277,7 @@ namespace DiskDuplicator
                 try { Console.WriteLine(line); } catch (Exception) { }
                 if (logFile != null) lock (logFile) { logFile.WriteLine(line); logFile.Flush(); }
             };
+            bool jobStarted = false;
 
             try
             {
@@ -196,6 +318,7 @@ namespace DiskDuplicator
                 }
 
                 if (cmd == "health-selftest") return HealthSelfTest(log);
+                if (cmd == "io-selftest") return IoSelfTest(log);
 
                 JobSpec spec = new JobSpec();
                 spec.Password = password; spec.Compress = compress; spec.Vss = vss; spec.Smart = smart; spec.Grow = growDisk; spec.VerifyWrite = verifyWrite;
@@ -217,7 +340,9 @@ namespace DiskDuplicator
 
                 JobContext ctx = new JobContext();
                 ctx.Cancel = CancellationToken.None;
-                ctx.Log = log;
+                ctx.Log = DiagLog.Tee(log);
+                DiagLog.BeginJob(spec, ctx, shutdown);
+                jobStarted = true;
                 DateTime t0 = DateTime.UtcNow;
                 using (new KeepAwake()) Jobs.Run(spec, ctx);
                 if (shutdown && spec.Mode != JobMode.Verify)
@@ -227,6 +352,7 @@ namespace DiskDuplicator
                     off.UseShellExecute = false; off.CreateNoWindow = true;
                     System.Diagnostics.Process.Start(off);
                 }
+                DiagLog.EndJob(null, false);
                 log("OK  " + Fmt.Time(DateTime.UtcNow - t0));
                 return 0;
             }
@@ -234,6 +360,12 @@ namespace DiskDuplicator
             {
                 Exception b = ex is AggregateException ? ((AggregateException)ex).GetBaseException() : ex;
                 log(L.F("log.error", b.Message));
+                if (jobStarted)
+                {
+                    DiagLog.EndJob(b, false);
+                    string diag = DiagLog.LastPath;
+                    if (diag != null) log(L.F("log.diagfile", diag));
+                }
                 return 1;
             }
             finally

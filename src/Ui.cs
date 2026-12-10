@@ -55,7 +55,7 @@ namespace DiskDuplicator
         readonly Border tileSrcBox, tileDstBox, logBox;
         readonly System.Windows.Shapes.Path iconSrc, iconDst;
         readonly TextBlock txtSrcName, txtSrcSub, txtDstName, txtDstSub;
-        readonly Button btnDetails;
+        readonly Button btnDetails, btnLogFolder;
         readonly Border runCard, verifyBox;
         readonly FrameworkElement progressRow;
         readonly System.Windows.Shapes.Path verifyIcon;
@@ -232,6 +232,8 @@ namespace DiskDuplicator
             listSrc.AddHandler(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, new RoutedEventHandler(OnDiskListButton));
             listDst.AddHandler(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, new RoutedEventHandler(OnDiskListButton));
             btnDetails.Click += delegate { ShowDetails(logBox.Visibility != Visibility.Visible); };
+            btnLogFolder = Get<Button>("BtnLogFolder");
+            btnLogFolder.Click += delegate { OpenLogFolder(); };
             flow.SizeChanged += delegate { BuildFlow(); };
             for (int i = 0; i < MapCells; i++)
             {
@@ -372,6 +374,7 @@ namespace DiskDuplicator
             navHealth.Content = L.T("nav.health");
             txtHealthTitle.Text = L.T("title.health"); txtHealthSub.Text = L.T("sub.health");
             btnHealthRefresh.Content = L.T("btn.refresh");
+            btnLogFolder.Content = L.T("btn.logfolder");
 
             string m = mode.ToString().ToLowerInvariant();
             txtTitle.Text = L.T("title." + m);
@@ -461,6 +464,7 @@ namespace DiskDuplicator
                 foreach (DiskInfo d in disks)
                 {
                     if (d.Number != r.Disk.Number) continue;
+                    if (!Program.Demo) DiagLog.NoteHealth(r.Disk.Number, r.Status, r.Score);
                     string why = r.Notes.Count > 0 ? r.Notes[0] : Health.StatusText(r.Status);
                     d.SetHealth(r.Score, why + "\n" + L.T("health.badge.hint"));
                 }
@@ -555,7 +559,20 @@ namespace DiskDuplicator
         {
             healthList.Children.Clear();
             if (reports.Count == 0) { healthList.Children.Add(Tb(L.T("nodisks"), Res("Muted"), 13.5, false, false)); return; }
-            foreach (HealthReport r in reports) healthList.Children.Add(HealthCard(r));
+            foreach (HealthReport r in reports)
+            {
+                if (r.Disk != null && !Program.Demo) DiagLog.NoteHealth(r.Disk.Number, r.Status, r.Score);
+                healthList.Children.Add(HealthCard(r));
+            }
+        }
+
+        /// <summary>Shows the diagnostic log of the last job in Explorer, with the file selected.</summary>
+        void OpenLogFolder()
+        {
+            string path = DiagLog.LastPath;
+            if (path == null || !File.Exists(path)) return;
+            try { System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + path + "\""); }
+            catch (Exception) { }
         }
 
         UIElement HealthCard(HealthReport r)
@@ -857,6 +874,7 @@ namespace DiskDuplicator
             txtStats.Text = "";
             txtLog.Clear();
             ShowDetails(false);
+            btnLogFolder.Visibility = Visibility.Collapsed;
             runSpec = spec;
             verifyBox.Visibility = Visibility.Collapsed;
             runCard.Visibility = txtRunStatus.Visibility = progressRow.Visibility = txtStats.Visibility = Visibility.Visible;
@@ -872,7 +890,8 @@ namespace DiskDuplicator
             cts = new CancellationTokenSource();
             ctx = new JobContext();
             ctx.Cancel = cts.Token;
-            ctx.Log = delegate(string line) { logQueue.Enqueue(line); };
+            ctx.Log = DiagLog.Tee(delegate(string line) { logQueue.Enqueue(line); });
+            DiagLog.BeginJob(spec, ctx, chkShutdown.IsChecked == true);
             started = DateTime.UtcNow;
             running = true;
             JobContext c = ctx;
@@ -1075,6 +1094,7 @@ namespace DiskDuplicator
             if (awake != null) { awake.Dispose(); awake = null; }
             Exception err = task.Exception != null ? task.Exception.GetBaseException() : null;
             bool cancelled = task.IsCanceled || err is OperationCanceledException;
+            DiagLog.EndJob(cancelled ? null : err, cancelled);
             if (cancelled)
             {
                 SetTaskbar(System.Windows.Shell.TaskbarItemProgressState.None, 0);
@@ -1091,6 +1111,12 @@ namespace DiskDuplicator
                 txtRunStatus.Foreground = (Brush)Window.FindResource("Danger");
                 progress.Foreground = (Brush)Window.FindResource("Danger");
                 logQueue.Enqueue(L.F("log.error", err.Message));
+                string diag = DiagLog.LastPath;
+                if (diag != null && File.Exists(diag))
+                {
+                    logQueue.Enqueue(L.F("log.diagfile", diag));
+                    btnLogFolder.Visibility = Visibility.Visible;
+                }
             }
             else
             {
@@ -1262,6 +1288,7 @@ namespace DiskDuplicator
                     {
                         txtLog.AppendText(L.F("log.error", L.F("err.chunk", 48213)));
                         ShowVerifyResult(false, L.T("verify.bad"), L.F("err.chunk", 48213));
+                        btnLogFolder.Visibility = Visibility.Visible;      // a failed job offers its diagnostic log
                     }
                 }
                 else if (demoRun)

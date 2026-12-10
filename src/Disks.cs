@@ -297,6 +297,7 @@ namespace DiskDuplicator
         public int SectorSize = 512;
         public int DiskNumber = -1;
         public string Metadata = "";
+        public string Style = "";       // partition style of a source disk: GPT, MBR or RAW
 
         public long BadBytes
         {
@@ -310,6 +311,7 @@ namespace DiskDuplicator
         {
             DiskSource s = new DiskSource();
             s.disk = RawDevice.OpenRead(path);
+            s.disk.Role = "source";
             s.Length = s.disk.Length;
             if (s.Length <= 0) { s.Dispose(); throw new IOException(L.T("err.empty")); }
             s.Metadata = "created=" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "\nhost=" + Environment.MachineName +
@@ -324,6 +326,8 @@ namespace DiskDuplicator
             {
                 s.DiskNumber = d.Number;
                 s.disk = RawDevice.OpenRead(@"\\.\PhysicalDrive" + d.Number);
+                s.disk.Role = "source";
+                s.disk.WatchLoss = true;
                 s.Length = s.disk.Length;
                 s.SectorSize = s.disk.SectorSize;
 
@@ -333,7 +337,8 @@ namespace DiskDuplicator
                 meta.Append("model=").Append(d.Model).Append('\n');
                 meta.Append("serial=").Append(d.Serial).Append('\n');
                 meta.Append("size=").Append(s.Length).Append('\n');
-                meta.Append("style=").Append(s.DetectStyle()).Append('\n');
+                s.Style = DetectStyle(s.disk, s.SectorSize);
+                meta.Append("style=").Append(s.Style).Append('\n');
 
                 foreach (VolumeInfo v in d.Volumes)
                 {
@@ -346,6 +351,7 @@ namespace DiskDuplicator
                             log(L.F("log.vss", VolLabel(v)));
                             r.Shadow = ShadowCopy.Create(v.Name);
                             r.Dev = RawDevice.OpenRead(r.Shadow.DevicePath);
+                            r.Dev.Role = "source snapshot of " + VolLabel(v);
                             // Lets reads reach the sectors after the last cluster (the NTFS backup boot sector).
                             Native.Ioctl(r.Dev.Handle, Native.FSCTL_ALLOW_EXTENDED_DASD_IO);
                             r.Start = v.Offset;
@@ -386,14 +392,15 @@ namespace DiskDuplicator
             return v.Letters.Length > 0 ? v.Letters : (v.Label.Length > 0 ? v.Label : Fmt.Size(v.Length));
         }
 
-        string DetectStyle()
+        /// <summary>GPT, MBR or RAW, from the first sectors of a disk. Never throws.</summary>
+        internal static string DetectStyle(RawDevice disk, int sectorSize)
         {
             try
             {
-                int n = Math.Max(SectorSize * 2, 4096);
+                int n = Math.Max(sectorSize * 2, 4096);
                 byte[] b = new byte[n];
                 disk.ReadAt(0, b, 0, n);
-                if (Encoding.ASCII.GetString(b, SectorSize, 8) == "EFI PART") return "GPT";
+                if (Encoding.ASCII.GetString(b, sectorSize, 8) == "EFI PART") return "GPT";
                 if (b[510] == 0x55 && b[511] == 0xAA) return "MBR";
             }
             catch (Exception) { }
@@ -479,6 +486,7 @@ namespace DiskDuplicator
             try { r.Dev.ReadAt(volOff, buf, bo, count); return; }
             catch (Win32Exception) { }
             catch (EndOfStreamException) { }
+            DiagLog.Warn(r.Dev.Role + ": read of " + count + " bytes at volume offset " + volOff + " failed; retrying in 64 KiB pieces, failed pieces are read from the disk itself");
             const int Piece = 65536;
             for (int o = 0; o < count; o += Piece)
             {
@@ -737,6 +745,7 @@ namespace DiskDuplicator
         {
             DiskTarget t = new DiskTarget();
             t.dev = RawDevice.OpenWrite(path, length);
+            t.dev.Role = "target";
             t.Length = length;
             return t;
         }
@@ -750,9 +759,12 @@ namespace DiskDuplicator
                 int n = t.LockVolumes(d);
                 if (n > 0) log(L.F("log.dismount", n));
                 t.dev = RawDevice.OpenWrite(@"\\.\PhysicalDrive" + d.Number, 0);
+                t.dev.Role = "target";
+                t.dev.WatchLoss = true;
                 t.Length = t.dev.Length;
-                Native.Ioctl(t.dev.Handle, Native.IOCTL_DISK_DELETE_DRIVE_LAYOUT);
-                Native.Ioctl(t.dev.Handle, Native.IOCTL_DISK_UPDATE_PROPERTIES);
+                DiagLog.Info("target partition style before the job: " + DiskSource.DetectStyle(t.dev, t.dev.SectorSize) + ", sector " + t.dev.SectorSize + " bytes");
+                t.dev.Ioctl(Native.IOCTL_DISK_DELETE_DRIVE_LAYOUT, "IOCTL_DISK_DELETE_DRIVE_LAYOUT");
+                t.dev.Ioctl(Native.IOCTL_DISK_UPDATE_PROPERTIES, "IOCTL_DISK_UPDATE_PROPERTIES");
                 t.deferFirst = true;
                 return t;
             }
@@ -894,7 +906,7 @@ namespace DiskDuplicator
             if (backup != null) dev.WriteAt(plan.BackupOffset, backup, 0, backup.Length);
             dev.WriteAt(0, firstChunk, 0, len);
             dev.Flush();
-            if (dev.IsDevice) Native.Ioctl(dev.Handle, Native.IOCTL_DISK_UPDATE_PROPERTIES);
+            if (dev.IsDevice) dev.Ioctl(Native.IOCTL_DISK_UPDATE_PROPERTIES, "IOCTL_DISK_UPDATE_PROPERTIES");
         }
 
         public void Complete()
@@ -904,7 +916,7 @@ namespace DiskDuplicator
             {
                 if (first != null) dev.WriteAt(0, first, 0, headLen);
                 dev.Flush();
-                if (dev.IsDevice) Native.Ioctl(dev.Handle, Native.IOCTL_DISK_UPDATE_PROPERTIES);
+                if (dev.IsDevice) dev.Ioctl(Native.IOCTL_DISK_UPDATE_PROPERTIES, "IOCTL_DISK_UPDATE_PROPERTIES");
                 return;
             }
             Unlock();
@@ -953,6 +965,7 @@ namespace DiskDuplicator
             long total = check.Bytes + headBytes + (backup != null ? backup.Length : 0);
             ctx.Phase = 1;
             ctx.Report(0, total);
+            DiagLog.Info("reading the target back: " + total + " bytes");
             long done = check.Verify(dev, ctx, total);
             Complete();
             if (headBytes > 0) { WriteCheck.Compare(dev, 0, head, headBytes); done += headBytes; ctx.Report(done, total); }

@@ -247,6 +247,14 @@ namespace DiskDuplicator
             A("err.small", "The target disk ({0}) is smaller than required ({1}).", "Целевой диск ({0}) меньше, чем требуется ({1}).");
             A("err.imageontarget", "The image file is stored on the target disk.", "Файл образа находится на целевом диске.");
             A("err.imageonsource", "The image cannot be saved onto the disk being erased.", "Нельзя сохранить образ на стираемый диск.");
+            A("err.lost.source", "The source disk stopped responding at {0} (byte offset {1}; Windows error {2}: {3}). The disk dropped out of the system during the job. This is usually the cable, the power, the controller port or the disk itself. Check the connection and the state of the disk, then try again.",
+                                 "Исходный диск перестал отвечать на отметке {0} (смещение {1} байт; ошибка Windows {2}: {3}). Диск пропал из системы во время работы — обычно это кабель, питание, порт контроллера или сам диск. Проверьте подключение и состояние диска, затем повторите.");
+            A("err.lost.target", "The target disk stopped responding at {0} (byte offset {1}; Windows error {2}: {3}). The disk dropped out of the system during the job. This is usually the cable, the power, the controller port or the disk itself. The target disk has no valid partition table now and cannot be used. Check the connection and the state of the disk, then run the job again.",
+                                 "Целевой диск перестал отвечать на отметке {0} (смещение {1} байт; ошибка Windows {2}: {3}). Диск пропал из системы во время работы — обычно это кабель, питание, порт контроллера или сам диск. На целевом диске сейчас нет действительной таблицы разделов, использовать его нельзя. Проверьте подключение и состояние диска, затем запустите задание заново.");
+            A("err.readat", "Reading the source failed at byte offset {0} (Windows error {1}: {2}).", "Не удалось прочитать источник по смещению {0} байт (ошибка Windows {1}: {2}).");
+            A("err.writeat", "Writing to the target failed at byte offset {0} (Windows error {1}: {2}).", "Не удалось записать на цель по смещению {0} байт (ошибка Windows {1}: {2}).");
+            A("log.diagfile", "Diagnostic log: {0}", "Журнал диагностики: {0}");
+            A("btn.logfolder", "Open log folder", "Открыть папку журнала");
         }
 
         public static string T(string key)

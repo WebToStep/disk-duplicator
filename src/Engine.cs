@@ -49,8 +49,11 @@ namespace DiskDuplicator
         {
             if (!IsDisk(spec.Source)) return DiskSource.OpenFile(spec.Source);
             DiskInfo d = FindDisk(spec.Source);
+            DiagLog.Disk("source", d);
             ctx.Log(L.F("log.source", d.Title, Fmt.Size(d.Size)));
-            return DiskSource.OpenDisk(d, spec.Vss, spec.Vss && spec.Smart, ctx.Log);
+            DiskSource s = DiskSource.OpenDisk(d, spec.Vss, spec.Vss && spec.Smart, ctx.Log);
+            DiagLog.Info("source partition style: " + s.Style + ", sector " + s.SectorSize + " bytes, length " + s.Length + " bytes");
+            return s;
         }
 
         /// <summary>Every safety check happens here, before anything on the target is touched.</summary>
@@ -58,6 +61,7 @@ namespace DiskDuplicator
         {
             if (!IsDisk(spec.Target)) return DiskTarget.OpenFile(spec.Target, required);
             DiskInfo d = FindDisk(spec.Target);
+            DiagLog.Disk("target", d);
             if (d.IsSystem) throw new IOException(L.T("err.systemtarget"));
             if (IsDisk(spec.Source) && FindDisk(spec.Source).Number == d.Number) throw new IOException(L.T("err.same"));
             if (d.Size < required) throw new IOException(L.F("err.small", Fmt.Size(d.Size), Fmt.Size(required)));

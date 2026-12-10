@@ -197,6 +197,12 @@ Two of the options apply to backup, restore and clone alike:
 
 Both settings can also be changed while the job is running, with the switches under the animation.
 
+### Diagnostic log
+
+Every job writes a diagnostic log: a text file in the `DiskDuplicator-logs` folder next to the program, or in `%LOCALAPPDATA%\DiskDuplicator\logs` if that folder cannot be written. The newest 20 logs are kept. The log stays on your computer; the program sends nothing anywhere.
+
+It records the program and Windows versions, the job and its options (for the password only whether one was set), the disks involved (number, model, bus, size), progress every 30 seconds, slow reads and writes, every read or write error with its Windows error code and position, and how the job ended. It does not contain the computer name, and your user folder is written as `%USERPROFILE%`. It is safe to attach to a bug report. When a job fails, the **Open log folder** button shows the file; on the command line its path is printed last.
+
 ## Safety checks
 
 Before anything is written to a target disk, the program checks that:
