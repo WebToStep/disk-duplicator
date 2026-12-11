@@ -54,7 +54,7 @@ namespace DiskDuplicator
         }
 
         static readonly string[] Names = { "untried", "copied", "skipped-free", "unread", "bad" };
-        readonly List<R> list = new List<R>();
+        readonly GapList<R> list = new GapList<R>();
         readonly long[] bytes = new long[5];
         readonly int[] counts = new int[5];
         public readonly long Size;
@@ -89,8 +89,7 @@ namespace DiskDuplicator
         /// <summary>Takes over the ranges of another map of the same size (a roll back to the last confirmed state).</summary>
         public void Assign(RescueMap o)
         {
-            list.Clear();
-            list.AddRange(o.list);
+            list.CopyFrom(o.list);
             Array.Copy(o.bytes, bytes, bytes.Length);
             Array.Copy(o.counts, counts, counts.Length);
         }
@@ -242,6 +241,78 @@ namespace DiskDuplicator
             return "copied " + bytes[1] + ", skipped-free " + bytes[2] + ", bad " + bytes[4] + " in " + counts[4] + " areas, unread " + bytes[3] +
                    " in " + counts[3] + " areas, untried " + bytes[0] + " bytes; " + list.Count + " ranges";
         }
+    }
+
+    /// <summary>
+    /// A list kept in one array with a gap at the place of the last change: inserting or removing near the last change costs
+    /// only the distance moved. The passes change the map at a cursor that moves forward, so a whole pass costs O(n) moves,
+    /// where a List would shift the whole tail on every merge (quadratic with many fragments).
+    /// </summary>
+    internal sealed class GapList<T> : IEnumerable<T>
+    {
+        T[] a = new T[16];
+        int gap, gapEnd = 16;       // the gap is [gap, gapEnd)
+
+        public int Count { get { return a.Length - (gapEnd - gap); } }
+
+        int Phys(int i) { return i < gap ? i : i + (gapEnd - gap); }
+
+        public T this[int i]
+        {
+            get { if ((uint)i >= (uint)Count) throw new ArgumentOutOfRangeException("i"); return a[Phys(i)]; }
+            set { if ((uint)i >= (uint)Count) throw new ArgumentOutOfRangeException("i"); a[Phys(i)] = value; }
+        }
+
+        void MoveGap(int i)
+        {
+            if (i < gap) { int n = gap - i; Array.Copy(a, i, a, gapEnd - n, n); gap = i; gapEnd -= n; }
+            else if (i > gap) { int n = i - gap; Array.Copy(a, gapEnd, a, gap, n); gap = i; gapEnd += n; }
+        }
+
+        void Room(int n)
+        {
+            if (gapEnd - gap >= n) return;
+            int count = Count, size = Math.Max(a.Length * 2, count + n + 16);
+            T[] b = new T[size];
+            Array.Copy(a, 0, b, 0, gap);
+            int tail = a.Length - gapEnd;
+            Array.Copy(a, gapEnd, b, size - tail, tail);
+            a = b;
+            gapEnd = size - tail;
+        }
+
+        public void Insert(int i, T x) { InsertRange(i, new T[] { x }); }
+
+        public void InsertRange(int i, T[] xs)
+        {
+            if (i < 0 || i > Count) throw new ArgumentOutOfRangeException("i");
+            Room(xs.Length);
+            MoveGap(i);
+            Array.Copy(xs, 0, a, gap, xs.Length);
+            gap += xs.Length;
+        }
+
+        public void RemoveRange(int i, int n)
+        {
+            if (i < 0 || n < 0 || i + n > Count) throw new ArgumentOutOfRangeException("i");
+            MoveGap(i);
+            Array.Clear(a, gapEnd, n);
+            gapEnd += n;
+        }
+
+        public void CopyFrom(GapList<T> o)
+        {
+            a = (T[])o.a.Clone();
+            gap = o.gap; gapEnd = o.gapEnd;
+        }
+
+        public IEnumerator<T> GetEnumerator()
+        {
+            for (int i = 0; i < gap; i++) yield return a[i];
+            for (int i = gapEnd; i < a.Length; i++) yield return a[i];
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() { return GetEnumerator(); }
     }
 
     /// <summary>What a rescue copy could not read, for the end of the job (JobContext.Rescue, the RESULT line, exit code 3).</summary>

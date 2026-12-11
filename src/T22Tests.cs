@@ -157,24 +157,36 @@ namespace DiskDuplicator
 
         static void Cursor()
         {
-            // 100,000 bad sectors spread over a large virtual disk, every chunk failing: pass 1 must not rescan the map.
+            // Thousands of fragments (copied, free, untried) with every read failing: pass 1 must not rescan the map from its start.
+            // The work for 4x the fragments must grow about 4x (quadratic: 16x).
+            long ms1, ms4, steps1, steps4, ranges1, ranges4;
+            bool left1 = CursorRun(5000, out ms1, out steps1, out ranges1), left4 = CursorRun(20000, out ms4, out steps4, out ranges4);
+            log("      cursor: " + ranges1 + " ranges: " + steps1 + " scan steps, " + ms1 + " ms; " + ranges4 + " ranges: " + steps4 + " scan steps, " + ms4 + " ms");
+            Expect("cursor: scan steps grow linearly", steps4 <= 5 * steps1 && steps4 <= 3 * ranges4);
+            Expect("cursor: time grows linearly", ms4 <= 8 * ms1 + 1000);
+            Expect("cursor: nothing left untried", !left1 && !left4);
+        }
+
+        static bool CursorRun(int n, out long ms, out long steps, out long ranges)
+        {
             const long MiB = 1L << 20;
             FakeSource s = new FakeSource();
             s.Record = false;
-            long size = 400000 * MiB;
+            long size = n * 4 * MiB;
             RescueMap m = new RescueMap(size);
-            for (long i = 0; i < 100000; i++) m.Set(i * 4 * MiB + MiB, MiB, RState.Copied);      // fragments
-            for (long i = 0; i < 100000; i++) m.Set(i * 4 * MiB + 3 * MiB, 512, RState.Free);
+            for (long i = 0; i < n; i++)
+            {
+                m.Set(i * 4 * MiB + MiB, MiB, RState.Copied);
+                m.Set(i * 4 * MiB + 3 * MiB, 512, RState.Free);
+            }
             s.Bad.Add(new long[] { 0, size, 1 });       // every read fails
             RescueJob j = new RescueJob(s, m, Ctx(), 0);
             m.ScanSteps = 0;
             Stopwatch sw = Stopwatch.StartNew();
-            j.Pass1(delegate(long o, byte[] b, int bo, int n) { }, new byte[Engine.ChunkSize]);
+            j.Pass1(delegate(long o, byte[] b, int bo, int k) { }, new byte[Engine.ChunkSize]);
             sw.Stop();
-            log("      cursor: " + m.RangeCount + " ranges, " + m.ScanSteps + " scan steps, " + sw.ElapsedMilliseconds + " ms");
-            Expect("cursor: linear scan steps", m.ScanSteps < 10L * m.RangeCount + 1000000);
-            Expect("cursor: fast", sw.ElapsedMilliseconds < 20000);
-            Expect("cursor: nothing left untried", m.Bytes(RState.Untried) == 0);
+            ms = sw.ElapsedMilliseconds; steps = m.ScanSteps; ranges = m.RangeCount;
+            return m.Bytes(RState.Untried) != 0;
         }
 
         static void MapFile()
