@@ -19,6 +19,7 @@ One file, about 160 KB, Windows 10/11 x64. No installation — download and run.
 | **Disk → Disk** | Clones a disk directly, sector by sector, with every partition |
 | **Verify image** | Reads an image end to end and checks every block |
 | **Disk health** | Shows health, temperature, running time, SSD wear and all S.M.A.R.T. attributes of every drive |
+| **Partitions** | Preview only: shows the partition tables as a map and plans changes on a virtual copy. Nothing is written to a disk |
 
 - **The system disk is copied while Windows is running.** NTFS volumes are read from a Volume Shadow Copy (VSS) snapshot, so the copy is consistent.
 - **Fits a larger disk**: when the target is bigger than the source, the main partition is extended to use all of it. One switch turns this off.
@@ -60,6 +61,17 @@ For SSDs the card also shows the life left and the total amount written. A verdi
 The percentage shown next to the verdict, and on every disk card, is the program's own estimate from S.M.A.R.T. counters: the remaining life of an SSD; reallocated, pending and uncorrectable sectors; NVMe media errors and spare space. It is not a value reported by the drive and not a prediction of when a drive will fail. A drive that reports no health data shows no percentage.
 
 The verdict follows common rules of thumb. Raw values of vendor-specific attributes are shown as plain numbers and may need the manufacturer's documentation to interpret.
+
+## Partitions
+
+![Partitions](docs/partitions-en.png)
+
+The **Partitions** page is a preview. It works in read-only mode and changes nothing on your disks (the banner at the top of the page says so).
+
+- Every disk is shown with its partition style (GPT, MBR or RAW), sector sizes, health and any problems found in the partition table, and as a map: a bar whose segments are proportional to the partitions and the unallocated space. System and protected partitions carry a lock.
+- Click a segment to see its details and what could be done with it. An operation that is not possible is shown disabled, with the reason.
+- Operations (create, delete, format, shrink, extend, label, letter, hide, active) are added to a queue that works on a virtual copy of the disk; the map below shows the result. You can undo and redo, **Check** the plan against the disk as it is now, and **Simulate** it step by step.
+- **Apply** is switched off in this version: writing to disks is planned for a later version, after tests on virtual disks.
 
 ## Download
 
@@ -335,6 +347,9 @@ This also builds `build\DiskDuplicator.test.exe`, a variant that starts without 
 | `src/ImageFormat.cs` | Reading and writing `.ddup` |
 | `src/Engine.cs` | Backup, restore, clone, verify |
 | `src/Health.cs` | S.M.A.R.T. and NVMe health reading |
+| `src/PartLayout.cs` | Read-only model of a disk's partition table (MBR, GPT) and its checks |
+| `src/PartPlan.cs` | Partition planner: rules, virtual copy, simulation, safety checks |
+| `src/PartDemo.cs`, `src/UiPartitions.cs` | Sample disks for screenshots; the Partitions page |
 | `src/Updater.cs` | Update check and self-replacement |
 | `src/Sounds.cs` | Start and finish signals, synthesized at run time |
 | `src/Ui.cs`, `src/MainWindow.xaml` | Interface |

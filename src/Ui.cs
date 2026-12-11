@@ -17,7 +17,7 @@ using System.Windows.Threading;
 
 namespace DiskDuplicator
 {
-    internal sealed class MainUi
+    internal sealed partial class MainUi
     {
         public readonly Window Window;
         JobMode mode = JobMode.Backup;
@@ -230,8 +230,9 @@ namespace DiskDuplicator
             healthList = Get<StackPanel>("HealthList");
             txtHealthTitle = Get<TextBlock>("TxtHealthTitle"); txtHealthSub = Get<TextBlock>("TxtHealthSub");
             btnHealthRefresh = Get<Button>("BtnHealthRefresh");
-            navHealth.Checked += delegate { healthView = true; setupPanel.Visibility = Visibility.Collapsed; healthPanel.Visibility = Visibility.Visible; LoadHealth(); };
+            navHealth.Checked += delegate { healthView = true; partsView = false; partsPanel.Visibility = Visibility.Collapsed; setupPanel.Visibility = Visibility.Collapsed; healthPanel.Visibility = Visibility.Visible; LoadHealth(); };
             btnHealthRefresh.Click += delegate { LoadHealth(); };
+            InitParts();
             listSrc.AddHandler(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, new RoutedEventHandler(OnDiskListButton));
             listDst.AddHandler(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, new RoutedEventHandler(OnDiskListButton));
             btnDetails.Click += delegate { ShowDetails(logBox.Visibility != Visibility.Visible); };
@@ -254,7 +255,7 @@ namespace DiskDuplicator
             navRestore.Checked += delegate { SetMode(JobMode.Restore); };
             navClone.Checked += delegate { SetMode(JobMode.Clone); };
             navVerify.Checked += delegate { SetMode(JobMode.Verify); };
-            btnLang.Click += delegate { L.Ru = !L.Ru; ApplyTexts(); RefreshDisks(); UpdateImageInfo(); if (healthView) LoadHealth(); };
+            btnLang.Click += delegate { L.Ru = !L.Ru; ApplyTexts(); RefreshDisks(); UpdateImageInfo(); if (healthView) LoadHealth(); ApplyPartTexts(); };
             btnRefresh.Click += delegate { RefreshDisks(); };
             btnBrowseSrc.Click += delegate { BrowseSource(); };
             btnBrowseDst.Click += delegate { BrowseTarget(); };
@@ -365,8 +366,8 @@ namespace DiskDuplicator
         void SetMode(JobMode m)
         {
             mode = m;
-            healthView = false;
-            healthPanel.Visibility = Visibility.Collapsed;
+            healthView = false; partsView = false;
+            healthPanel.Visibility = Visibility.Collapsed; partsPanel.Visibility = Visibility.Collapsed;
             setupPanel.Visibility = Visibility.Visible;
             txtError.Visibility = Visibility.Collapsed;
             ApplyTexts();
@@ -386,6 +387,7 @@ namespace DiskDuplicator
             navHealth.Content = L.T("nav.health");
             txtHealthTitle.Text = L.T("title.health"); txtHealthSub.Text = L.T("sub.health");
             btnHealthRefresh.Content = L.T("btn.refresh");
+            ApplyPartTexts();
 
             string m = mode.ToString().ToLowerInvariant();
             txtTitle.Text = L.T("title." + m);
@@ -1014,7 +1016,7 @@ namespace DiskDuplicator
 
         void SetNavEnabled(bool on)
         {
-            navBackup.IsEnabled = on; navRestore.IsEnabled = on; navClone.IsEnabled = on; navVerify.IsEnabled = on; navHealth.IsEnabled = on;
+            navBackup.IsEnabled = on; navRestore.IsEnabled = on; navClone.IsEnabled = on; navVerify.IsEnabled = on; navHealth.IsEnabled = on; navParts.IsEnabled = on;
             btnLang.IsEnabled = on;
         }
 
@@ -1453,10 +1455,22 @@ namespace DiskDuplicator
         }
 
         /// <summary>Renders the window to a PNG and exits. Used by the build's self-test.</summary>
+        /// <summary>A brush that draws the element at its layout size, from its own top-left corner (a plain VisualBrush starts at the drawn bounds).</summary>
+        static Brush ExactBrush(FrameworkElement e)
+        {
+            VisualBrush b = new VisualBrush(e);
+            b.ViewboxUnits = BrushMappingMode.Absolute;
+            Vector off = VisualTreeHelper.GetOffset(e);
+            b.Viewbox = new Rect(off.X, off.Y, e.ActualWidth + 4, e.ActualHeight + 4);
+            b.Stretch = Stretch.Fill;
+            return b;
+        }
+
         public void ScreenshotAndExit(string path, bool demoRun)
         {
             Window.Loaded += delegate
             {
+                if (Program.DemoParts) PreparePartsScreenshot();
                 if (listSrc.Items.Count > 0) listSrc.SelectedIndex = 0;
                 if (listDst.Items.Count > 1) listDst.SelectedIndex = 1;
                 if (Program.DemoSpace) txtDstFile.Text = @"D:\Backups\disk0.ddup";
@@ -1502,12 +1516,41 @@ namespace DiskDuplicator
                 shot.Tick += delegate
                 {
                     shot.Stop();
-                    RenderTargetBitmap bmp = new RenderTargetBitmap((int)root.ActualWidth, (int)root.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+                    double shotW = root.ActualWidth, rootH = root.ActualHeight, shotH = rootH;
+                    // The Partitions page is longer than the window: its whole content is drawn below the window's own picture.
+                    ScrollViewer tall = Program.DemoParts ? partsPanel as ScrollViewer : null;
+                    FrameworkElement content = tall != null ? tall.Content as FrameworkElement : null;
+                    if (content == null) tall = null;
+                    Point contentAt = new Point(), mainAt = new Point();
+                    if (tall != null)
+                    {
+                        contentAt = content.TransformToAncestor(root).Transform(new Point(0, 0));
+                        mainAt = tall.TransformToAncestor(root).Transform(new Point(0, 0));
+                        shotH = Math.Max(rootH, contentAt.Y + content.ActualHeight + 16);
+                    }
+                    RenderTargetBitmap bmp = new RenderTargetBitmap((int)shotW, (int)Math.Ceiling(shotH), 96, 96, PixelFormats.Pbgra32);
                     DrawingVisual dv = new DrawingVisual();
                     using (DrawingContext dc = dv.RenderOpen())
                     {
-                        dc.DrawRectangle(Window.Background, null, new Rect(0, 0, root.ActualWidth, root.ActualHeight));
-                        dc.DrawRectangle(new VisualBrush(root), null, new Rect(0, 0, root.ActualWidth, root.ActualHeight));
+                        dc.DrawRectangle(Window.Background, null, new Rect(0, 0, shotW, shotH));
+                        VisualBrush rootBrush = new VisualBrush(root);
+                        rootBrush.Stretch = Stretch.None; rootBrush.AlignmentX = AlignmentX.Left; rootBrush.AlignmentY = AlignmentY.Top;
+                        dc.DrawRectangle(rootBrush, null, new Rect(0, 0, shotW, rootH));
+                        if (tall != null)
+                        {
+                            FrameworkElement foot = btnLang.Parent as FrameworkElement;
+                            Point footAt = foot != null ? foot.TransformToAncestor(root).Transform(new Point(0, 0)) : new Point();
+                            FrameworkElement side = foot;
+                            while (side != null && !(side is Border)) side = (side.Parent as FrameworkElement);
+                            dc.DrawRectangle((Brush)Window.FindResource("Side"), null, new Rect(0, rootH - 110, mainAt.X, shotH - rootH + 110));
+                            Border sideBorder = side as Border;
+                            if (sideBorder != null && sideBorder.BorderBrush != null)
+                                dc.DrawRectangle(sideBorder.BorderBrush, null, new Rect(mainAt.X - 1, rootH - 110, 1, shotH - rootH + 110));
+                            if (foot != null)
+                                dc.DrawRectangle(ExactBrush(foot), null, new Rect(footAt.X, footAt.Y + shotH - rootH, foot.ActualWidth + 4, foot.ActualHeight + 4));
+                            dc.DrawRectangle(Window.Background, null, new Rect(mainAt.X, mainAt.Y, shotW - mainAt.X, shotH - mainAt.Y));
+                            dc.DrawRectangle(ExactBrush(content), null, new Rect(contentAt.X, contentAt.Y, content.ActualWidth + 4, content.ActualHeight + 4));
+                        }
                     }
                     bmp.Render(dv);
                     PngBitmapEncoder enc = new PngBitmapEncoder();
