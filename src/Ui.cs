@@ -171,7 +171,6 @@ namespace DiskDuplicator
                 }
             };
             if (Program.DemoDonate && donateOk) donateOverlay.Visibility = Visibility.Visible;
-            if (Program.DemoStatsNotice) Get<FrameworkElement>("StatsOverlay").Visibility = Visibility.Visible;     // T27: frame of the first-run notice
 
             rowRescue = Get<FrameworkElement>("RowRescue"); txtRescueBudget = Get<TextBox>("TxtRescueBudget"); lblRescueBudget = Get<TextBlock>("LblRescueBudget");
             txtRescue = Get<TextBlock>("TxtRescue");
@@ -482,8 +481,6 @@ namespace DiskDuplicator
             Get<FrameworkElement>("InfoReports").ToolTip = L.T("hint.reports");
             Get<Button>("BtnResetId").Content = L.T("opt.resetid"); Get<FrameworkElement>("InfoResetId").ToolTip = L.T("hint.resetid") + " " + L.T("hint.resetid.stats");
             Get<CheckBox>("ChkStats").Content = L.T("opt.stats"); Get<FrameworkElement>("InfoStats").ToolTip = L.T("hint.stats");
-            Get<TextBlock>("TxtStatsTitle").Text = L.T("stats.title"); Get<TextBlock>("TxtStatsBody").Text = L.T("stats.notice");
-            Get<Button>("BtnStatsOk").Content = L.T("stats.ok"); Get<Button>("BtnStatsOff").Content = L.T("stats.off");
             Get<TextBlock>("TxtResetDone").Text = "";
             tglSound.Content = L.T("run.tgl.sound"); tglShutdown.Content = L.T("run.tgl.shutdown");
             btnBrowseSrc.Content = L.T("btn.browse"); btnBrowseDst.Content = L.T("btn.browse");
@@ -1630,26 +1627,13 @@ namespace DiskDuplicator
             chkStats.Click += delegate { if (!Program.Demo) Stats.Enabled = chkStats.IsChecked == true; };
         }
 
-        /// <summary>
-        /// T27: at the start of the window. The first time (the notice was never answered) a card explains the statistics and nothing is sent
-        /// until it is answered: OK keeps them on and sends the start ping, Turn off switches them off. Afterwards the ping goes out at once.
-        /// </summary>
+        /// <summary>T27: at the start of the window: the start ping (nothing is sent if statistics are off). There is no first-run notice.</summary>
         public void StartStats()
         {
             try
             {
                 if (Program.Demo) return;
-                if (Stats.NoticeAcknowledged) { Stats.Ping(); return; }
-                FrameworkElement ov = Get<FrameworkElement>("StatsOverlay");
-                Button ok = Get<Button>("BtnStatsOk"), off = Get<Button>("BtnStatsOff");
-                ok.Click += delegate { Stats.AcknowledgeNotice(); ov.Visibility = Visibility.Collapsed; Stats.Ping(); };
-                off.Click += delegate
-                {
-                    Stats.Enabled = false; Stats.AcknowledgeNotice(); ov.Visibility = Visibility.Collapsed;
-                    Get<CheckBox>("ChkStats").IsChecked = false;
-                };
-                ov.Visibility = Visibility.Visible;
-                ok.Focus();
+                Stats.Ping();
             }
             catch (Exception) { }
         }

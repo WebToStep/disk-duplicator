@@ -47,7 +47,7 @@ One file, about 0.8 MB, Windows 10/11 x64. No installation — download and run.
 - **The first sector of the target is cleared at the start of every new clone or restore to a physical disk** (together with its partition table), so an interrupted copy can never be mistaken for a finished disk, and an unfinished rescue copy cannot be resumed onto other data.
 - On a failing source disk a snapshot is replaced by a lock of the volume where possible: [Snapshots and a failing source disk](#snapshots-and-a-failing-source-disk).
 - A [diagnostic log](#diagnostic-log) is written for every job, locally.
-- [Anonymous statistics](#anonymous-statistics) (on by default, with a notice at the first start) and [error reports](#error-reports).
+- [Anonymous statistics](#anonymous-statistics) (on by default) and [error reports](#error-reports).
 
 ## Disk health
 
@@ -169,9 +169,7 @@ From the command line, `--send-report` sends a report when a command fails. The 
 
 ## Anonymous statistics
 
-![First-start notice](docs/stats-en.png)
-
-Separately from error reports, the program sends a few anonymous numbers so the developer can see which versions are in use and how often operations fail. **It is on by default.** At the first start after this feature appeared, the program shows a notice in the window (**OK** / **Turn off**); nothing is sent until you answer it.
+Separately from error reports, the program sends a few anonymous numbers so the developer can see which versions are in use and how often operations fail. **It is on by default.** There is no notice or question at the first start: the first start already sends the start message, so turn it off in **Options** before you begin if you do not want it.
 
 What is sent, as exactly these fields and nothing else:
 
@@ -195,11 +193,11 @@ What is sent, as exactly these fields and nothing else:
 
 To turn it off:
 
-- in the window: **Options**, switch **Send anonymous usage statistics** off (or press **Turn off** in the first-start notice); the setting is the registry value `StatsOn` (`on` / `off`);
+- in the window: **Options**, switch **Send anonymous usage statistics** off; the setting is the registry value `StatsOn` (`on` / `off`);
 - for one command-line run: `--no-stats`;
 - always, for everything: set the environment variable `DISKDUPLICATOR_NO_STATS=1`.
 
-The command line sends statistics only if the notice was already answered in the window on this computer for this user (otherwise it sends nothing), and the setting above applies to it as well.
+The command line sends statistics too, and the setting above applies to it as well.
 
 ## Diagnostic log
 

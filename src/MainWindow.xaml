@@ -813,20 +813,6 @@
       </Border>
     </Grid>
 
-    <!-- T27: one-time notice about anonymous usage statistics (first start after this version) -->
-    <Grid x:Name="StatsOverlay" Grid.ColumnSpan="2" Background="#D9141413" Visibility="Collapsed">
-      <Border Background="{StaticResource Card}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="14" Padding="28" Width="500" VerticalAlignment="Center" HorizontalAlignment="Center">
-        <StackPanel>
-          <TextBlock x:Name="TxtStatsTitle" FontSize="19" FontWeight="SemiBold" TextWrapping="Wrap"/>
-          <TextBlock x:Name="TxtStatsBody" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,12,0,22" LineHeight="20"/>
-          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-            <Button x:Name="BtnStatsOff" Style="{StaticResource Ghost}"/>
-            <Button x:Name="BtnStatsOk" Style="{StaticResource Primary}" Margin="10,0,0,0"/>
-          </StackPanel>
-        </StackPanel>
-      </Border>
-    </Grid>
-
     <!-- T25: continue an unfinished rescue copy? (or: the source changed since) -->
     <Grid x:Name="ResumeOverlay" Grid.ColumnSpan="2" Background="#D9141413" Visibility="Collapsed">
       <Border Background="{StaticResource Card}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="14" Padding="28" Width="500" VerticalAlignment="Center" HorizontalAlignment="Center">

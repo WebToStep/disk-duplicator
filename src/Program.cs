@@ -14,7 +14,6 @@ namespace DiskDuplicator
         public const string Version = "2.5.0";
 #endif
         public static bool Demo, DemoUpdate, DemoOptions, DemoDonate, DemoSpace, DemoParts, DemoPartsMore;
-        public static bool DemoStatsNotice;     // T27: screenshot of the first-run notice about anonymous statistics
         public static bool DemoStage;           // screenshot of the run screen during stage 1 of a restore with a check first
         public static string DemoRun = "";      // screenshot of the run screen: "", "verifyok", "verifyfail", "report...", "rescue", "rescuedone", "resume" or "resumechanged"
 
@@ -136,7 +135,6 @@ namespace DiskDuplicator
             DemoOptions = Demo && args.Length > 4 && args[4] == "options";
             DemoDonate = Demo && args.Length > 4 && args[4] == "donate";
             DemoSpace = Demo && args.Length > 4 && args[4] == "space";
-            DemoStatsNotice = Demo && args.Length > 4 && args[4] == "statsnotice";
             DemoParts = Demo && args.Length > 2 && args[2] == "partitions";
             DemoPartsMore = DemoParts && args.Length > 4 && args[4] == "more";
             DemoStage = Demo && args.Length > 4 && args[4] == "stage1";
@@ -145,7 +143,7 @@ namespace DiskDuplicator
             if (!Demo) ErrorReport.SendOutboxInBackground();        // reports that could not be sent last time
             MainUi ui = new MainUi();
             Ui = ui;
-            if (!Demo) ui.StartStats();         // T27: the first-run notice, or the start ping
+            if (!Demo) ui.StartStats();         // T27: the start ping
             if (openImage != null) ui.OpenImage(openImage, false);
             else if (args.Length > 1)
             {
@@ -174,7 +172,7 @@ namespace DiskDuplicator
     /// password: --password-env NAME (environment variable), --password-stdin (one line from standard input), or
     /// --password P (kept for compatibility; visible to other processes, so it prints a warning). Only one of them.
     /// Common: --log &lt;file&gt;, --lang en|ru, --send-report (send an error report if the command fails). --no-stats (no anonymous usage statistics in this run;
-    /// DISKDUPLICATOR_NO_STATS=1 turns them off always; the command line sends them only after the window's notice was acknowledged).
+    /// DISKDUPLICATOR_NO_STATS=1 turns them off always; the Options setting applies to the command line too).
     /// Rescue mode (clone and backup of a disk that has read errors; automatic): --rescue-budget N = minutes for reading damaged areas again, all
     /// passes together (default 30, 0 = one pass only). Clone only: --resume continues an interrupted rescue copy of the same source to the same
     /// target (nothing is written unless every check passes; do not open the volumes of the target disk before that); --resume-changed does so
