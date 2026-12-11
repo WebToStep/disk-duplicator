@@ -27,11 +27,12 @@ namespace DiskDuplicator
             public readonly List<long[]> Reads = new List<long[]>();   // { offset, length }
             public long Free0 = -1, Free1 = -1;                         // a free span (reads return false when wholly inside)
             public bool Record = true;
+            public int AnswerMs;                                        // T26: how long the question after each failure "takes"
             public bool Read(long off, byte[] buf, int bo, int n)
             {
                 if (Record) Reads.Add(new long[] { off, n });
                 foreach (long[] b in Bad)
-                    if (off < b[1] && off + n > b[0]) throw new MediaErrorException(23, off, (int)b[2], null);
+                    if (off < b[1] && off + n > b[0]) throw new MediaErrorException(23, off, (int)b[2], AnswerMs, null);
                 if (off >= Free0 && off + n <= Free1) return false;
                 for (int i = 0; i < n; i++) buf[bo + i] = (byte)((off + i) * 7);
                 return true;
@@ -103,17 +104,17 @@ namespace DiskDuplicator
             Expect("pass 3: exactly the bad sectors are bad", map.Bytes(RState.Bad) == 32 * 1024 && map.Bytes(RState.Unread) == 0 && map.Bytes(RState.Untried) == 0);
             Expect("pass 3: everything else copied", map.Bytes(RState.Copied) == size - 32 * 1024);
 
-            // Skip size doubles and resets.
+            // Skip size doubles and resets (T26: while time is left; budget 0 skips 64 MiB at once, see BudgetZero).
             FakeSource s2 = new FakeSource();
             RescueMap m2 = new RescueMap(2048 * MiB);
-            RescueJob j2 = new RescueJob(s2, m2, Ctx(), 0);
+            RescueJob j2 = new RescueJob(s2, m2, Ctx(), 600000);
             StringBuilder seq = new StringBuilder();
             for (int i = 0; i < 9; i++) seq.Append(j2.SkipAfter(i * 100 * MiB) / MiB).Append(' ');
             Expect("skip: 1 MiB doubling to 64 MiB (" + seq.ToString().Trim() + ")", seq.ToString() == "1 2 4 8 16 32 64 64 64 ");
             FakeSource s3 = new FakeSource();
             s3.Bad.Add(new long[] { 0, 1, 1 }); s3.Bad.Add(new long[] { 4 * MiB + 1, 4 * MiB + 2, 1 }); s3.Bad.Add(new long[] { 20 * MiB, 20 * MiB + 1, 1 });
             RescueMap m3 = new RescueMap(40 * MiB);
-            RescueJob j3 = new RescueJob(s3, m3, Ctx(), 0);
+            RescueJob j3 = new RescueJob(s3, m3, Ctx(), 600000);
             j3.Pass1(delegate(long o, byte[] b, int bo, int n) { }, new byte[Engine.ChunkSize]);
             // failure at 0 -> skip 1 MiB (1..2); failure at 4 MiB -> skip 2 MiB (5..7); 8 MiB good from 7 to 15+ resets; failure at 20 -> skip 1 MiB.
             List<long[]> u = m3.Ranges(RState.Unread, 0, m3.Size);
@@ -141,6 +142,42 @@ namespace DiskDuplicator
             RescueJob j2 = new RescueJob(s2, m2, Ctx(), 1000);
             j2.Pass1(sink, new byte[Engine.ChunkSize]); j2.Pass2(sink); j2.Pass3(sink);
             Expect("budget: stops once used up", j2.SpentMs >= 1000 && j2.SpentMs < 3000 && m2.Bytes(RState.Unread) > 0);
+
+            // T26 (F7): budget 0: every failure of pass 1 skips 64 MiB at once.
+            const long MiB = 1L << 20;
+            FakeSource s3 = new FakeSource();
+            RescueMap m3 = new RescueMap(2048 * MiB);
+            RescueJob j3 = new RescueJob(s3, m3, Ctx(), 0);
+            StringBuilder seq = new StringBuilder();
+            for (int i = 0; i < 4; i++) seq.Append(j3.SkipAfter(i * 100 * MiB) / MiB).Append(' ');
+            Expect("budget 0: every skip is 64 MiB (" + seq.ToString().Trim() + ")", seq.ToString() == "64 64 64 64 ");
+
+            // The time to ask the device after a failure counts: failures of 10 ms that take 500 ms to ask about use up 1.5 s.
+            FakeSource s4 = new FakeSource();
+            s4.AnswerMs = 490;
+            s4.Bad.Add(new long[] { 0, 1L << 30, 10 });         // every read fails
+            RescueMap m4 = new RescueMap(1024 * MiB);
+            RescueJob j4 = new RescueJob(s4, m4, Ctx(), 1500);
+            j4.Pass1(sink, new byte[Engine.ChunkSize]);
+            // 1st failure at 0 (spent 500): skip 1 MiB; 2nd (1000): skip 2; 3rd (1500, used up): from here every skip is 64 MiB.
+            List<long[]> u = m4.Ranges(RState.Unread, 0, m4.Size);
+            Expect("answer time counted: " + j4.SpentMs + " ms after " + s4.Reads.Count + " failures", j4.SpentMs == 500L * s4.Reads.Count);
+            Expect("budget used up in pass 1: later failures skip 64 MiB (" + s4.Reads.Count + " reads for 1 GiB)", s4.Reads.Count <= 3 + 1024 / 64 + 1 && m4.Bytes(RState.Untried) == 0);
+            Expect("budget used up: passes 2 and 3 read nothing more", Pass23Reads(j4, s4) == 0);
+            // Without the answer time the same budget lasts for 150 failures.
+            FakeSource s5 = new FakeSource();
+            s5.Bad.Add(new long[] { 0, 1L << 30, 10 });
+            RescueJob j5 = new RescueJob(s5, new RescueMap(1024 * MiB), Ctx(), 1500);
+            j5.Pass1(sink, new byte[Engine.ChunkSize]);
+            Expect("answer time 0: the budget lasts longer (" + s5.Reads.Count + " reads)", s5.Reads.Count > s4.Reads.Count);
+        }
+
+        static int Pass23Reads(RescueJob j, FakeSource s)
+        {
+            int before = s.Reads.Count;
+            RescueSink sink = delegate(long o, byte[] b, int bo, int n) { };
+            j.Pass2(sink); j.Pass3(sink);
+            return s.Reads.Count - before;
         }
 
         static void SlowSectors()
@@ -209,6 +246,22 @@ namespace DiskDuplicator
                 m.Write(a); if (r != null) r.Map.Write(b);
                 Expect("map file: ranges round trip", a.ToString() == b.ToString());
                 Expect("map file: header round trip", r != null && r.Token == s.Token && r.SourceKey == s.SourceKey && r.TargetKey == s.TargetKey && r.HeadMode == 1 && r.Samples == "4096:abc;");
+                // T26 (F3): the mixed volumes round trip; a map without the key whose first run used snapshots counts as mixed.
+                Expect("map file: no mixed volumes", r != null && r.Mixed.Count == 0);
+                s.Mixed.Add("T:"); s.Mixed.Add("at offset 1 MB");
+                File.WriteAllText(path, s.MapText("stopped", m, head, 1, ""), new UTF8Encoding(false));
+                r = RescueSession.Load(path, out st, out prob);
+                Expect("map file: mixed volumes round trip", r != null && r.Mixed.Count == 2 && r.Mixed[0] == "T:" && r.Mixed[1] == "at offset 1 MB");
+                s.Mixed.Clear(); s.Snapshots = true;
+                string old = s.MapText("stopped", m, head, 1, "");
+                old = old.Replace("source-mixed=\n", "");
+                File.WriteAllText(path, old, new UTF8Encoding(false));
+                r = RescueSession.Load(path, out st, out prob);
+                Expect("map file: an older map that used snapshots counts as mixed", r != null && r.Mixed.Count == 1 && r.Mixed[0] == RescueSession.MixedUnknown);
+                s.Snapshots = false;
+                File.WriteAllText(path, s.MapText("stopped", m, head, 1, "").Replace("source-mixed=\n", ""), new UTF8Encoding(false));
+                r = RescueSession.Load(path, out st, out prob);
+                Expect("map file: an older map without snapshots is not mixed", r != null && r.Mixed.Count == 0);
                 File.WriteAllText(path, text.Replace("100 unread", "99 unread"), new UTF8Encoding(false));
                 Expect("map file: damaged ranges refused", RescueSession.Load(path, out st, out prob) == null && prob != null);
             }
@@ -234,6 +287,14 @@ namespace DiskDuplicator
             Expect("markers: journal recreated", SourceMarkers.Diff(a, "C:=usn:2:100:x|D:=ntfs:y:5:6") != null);
             Expect("markers: volume gone", SourceMarkers.Diff(a, "C:=usn:1:100:x") != null);
             Expect("markers: unknown before is not compared", SourceMarkers.Diff("C:=?", "C:=usn:1:1:x") == null);
+            // T26 (F10): what the diagnostic log gets holds no marker values and no volume GUID names.
+            string g = @"\\?\Volume{12345678-aaaa-bbbb-cccc-1234567890ab}\";
+            string d = SourceMarkers.Diff(g + "=usn:77AA:7771234:SER1|D:=ntfs:SER2:5:6", g + "=usn:77AA:8881234:SER1|D:=ntfs:SER2:5:6");
+            Expect("markers: the diff names no values, no GUID (" + d + ")", d != null && !d.Contains("77AA") && !d.Contains("SER1") && !d.Contains("12345678") && !d.Contains("7771234") && !d.Contains("8881234"));
+            d = SourceMarkers.Diff("D:=ntfs:SER2:5:6", "D:=ntfs:SER2:5:7");
+            Expect("markers: a letter stays readable (" + d + ")", d != null && d.Contains("D:") && !d.Contains("SER2"));
+            string sum = SourceMarkers.Summary(g + "=usn:77AA:100:SER1|D:=ntfs:SER2:5:6");
+            Expect("markers: summary is a count and a hash (" + sum + ")", sum.StartsWith("2 volumes, hash ") && !sum.Contains("SER") && !sum.Contains("77AA"));
             Expect("markers: merge keeps known on ?", SourceMarkers.Merge(a, "C:=?|D:=ntfs:y:5:7") == "C:=usn:1:100:x|D:=ntfs:y:5:7");
         }
 

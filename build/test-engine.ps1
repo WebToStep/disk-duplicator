@@ -603,6 +603,7 @@ Check 'T20 release exe contains no DDUP_TEST strings' (-not ([Text.Encoding]::AS
 # 5 MiB + 120 lies in random data; its sector starts at 5242880.
 $t21hooks = 'DDUP_TEST_FAIL_READ','DDUP_TEST_FAIL_READ_CODE','DDUP_TEST_FAIL_READ_LEN','DDUP_TEST_FAIL_READ_MS','DDUP_TEST_NO_ANSWER','DDUP_TEST_FAIL_FLUSH','DDUP_TEST_TRANSIENT_READ','DDUP_TEST_TRANSIENT_READ_TIMES','DDUP_TEST_TRANSIENT_MS','DDUP_TEST_RETRY_MS'
 $srcBytes = [IO.File]::ReadAllBytes($src)
+$srcLen = $srcBytes.Length
 function HashZeroed([long]$off, [int]$len) {
     $c = [byte[]]$srcBytes.Clone(); [Array]::Clear($c, $off, $len)
     $sha = [Security.Cryptography.SHA256]::Create(); [BitConverter]::ToString($sha.ComputeHash($c)).Replace('-', '')
@@ -701,9 +702,9 @@ try {
     ClearMaps; $env:DDUP_TEST_BAD = '100:10:5'
     Check 'T22 first sector unreadable: exit 3, only it is zeros' (((R22 'r14') -eq 3) -and ((Hash "$Dir\r14.out") -eq (HashZeroed 0 512)) -and (LogHas "$Dir\r14.log" 'copied sector for sector'))
 
-    # Budget 0: pass 1 only; the failed chunk and the 1 MiB skip after it stay zeros.
+    # Budget 0: pass 1 only; T26: no time for failed reads, so the failure skips 64 MiB at once (here: to the end of the source).
     ClearMaps; $env:DDUP_TEST_BAD = $bad
-    Check 'T22 --rescue-budget 0: pass 1 only, 2 MiB zeros, exit 3' (((R22 'r10' @('--rescue-budget','0')) -eq 3) -and ((Hash "$Dir\r10.out") -eq (HashZeroed 5242880 2097152)) -and (LogHas "$Dir\r10.log" 'not read because of the time limit') -and -not (LastDiag).Contains('pass 2 (trim) started'))
+    Check 'T22 --rescue-budget 0: pass 1 only, 64 MiB skip after the failure (zeros to the end), exit 3' (((R22 'r10' @('--rescue-budget','0')) -eq 3) -and ((Hash "$Dir\r10.out") -eq (HashZeroed 5242880 ($srcLen - 5242880))) -and (LogHas "$Dir\r10.log" 'not read because of the time limit') -and -not (LastDiag).Contains('pass 2 (trim) started') -and (LastDiag).Contains('every media error skips 64 MiB at once'))
     Check 'T22 --rescue-budget bad value: exit 2' ((R22 'r10b' @('--rescue-budget','x')) -eq 2)
 
     # Cancelled in pass 1: the target holds the marker in sector 0 (no partition table), the map is kept.
@@ -815,11 +816,12 @@ try {
     Check 'T23 snapshot dropped: diag says who removed it' ($d.Contains('the program removes the snapshot of volume T: itself'))
     Remove-Item "$Dir\v2.out"; ClearMaps
 
-    # The volume cannot be locked (in use): warned, read live, the bitmap is read anyway; same data, one more warning.
+    # T26: the volume cannot be locked (in use) at the rescue switch: its snapshot is kept and still read (lock first, then delete),
+    # one log line says so; nothing is mixed, the image is the snapshot's view, no inconsistency.
     $env:DDUP_TEST_VSS_LOCK = 'fail'
-    Check 'T23 lock fails: copy goes on, warning, exit 3' (((V23 'v3') -eq 3) -and (LogHas "$Dir\v3.log" 'could not be locked') -and -not (LogHas "$Dir\v3.log" 'is locked until') -and ((Hash "$Dir\v3.out") -eq $hMixed))
+    Check 'T23 lock fails at the switch (T26): snapshot kept, one line, not deleted, not mixed, exit 0' (((V23 'v3') -eq 0) -and (LogHas "$Dir\v3.log" 'Rescue mode') -and (LogHas "$Dir\v3.log" 'its snapshot is kept') -and -not (LogHas "$Dir\v3.log" 'is deleted') -and -not (LogHas "$Dir\v3.log" 'is locked until') -and -not (LogHas "$Dir\v3.log" 'partly') -and ((Hash "$Dir\v3.out") -eq $hHealthy))
     $d = LastDiag
-    Check 'T23 lock fails: two warnings (not locked, mixed), diag has the failed lock' ($d.Contains('warnings 2;') -and $d.Contains('not locked; it is read while Windows may be writing'))
+    Check 'T23 lock fails at the switch (T26): diag says the snapshot is kept, the result is not called inconsistent' ($d.Contains('its snapshot is kept and the volume is still read from it') -and -not $d.Contains('may be inconsistent') -and -not $d.Contains('read live with neither'))
     Remove-Item "$Dir\v3.out"; ClearMaps; Remove-Item Env:\DDUP_TEST_VSS_LOCK
 
     # An unmixed volume: the error is in the very first chunk, nothing was read from the snapshot. No warning, exit 0, all data live.
@@ -841,13 +843,15 @@ try {
     $d = LastDiag
     Check 'T23 bad health, clone: diag has no snapshot, no mixed, lock and unlock' (-not $d.Contains('snapshot of volume T: created') -and -not $d.Contains('partly') -and $d.Contains('T: - unlocked') -and $d.Contains('RESULT: ok;'))
     Remove-Item "$Dir\v6.out"; ClearMaps
+    # T26: bad health and the volume cannot be locked: a snapshot is made instead (consistent), one line, no warning, exit 0.
     $env:DDUP_TEST_VSS_LOCK = 'fail'
-    Check 'T23 bad health, clone, volume cannot be locked: warned, read live, same data' (((V23 'v7') -eq 0) -and (LogHas "$Dir\v7.log" 'could not be locked') -and ((Hash "$Dir\v7.out") -eq $hLive) -and (LastDiag).Contains('RESULT: ok with warnings (1)'))
-    Remove-Item "$Dir\v7.out"; ClearMaps; Remove-Item Env:\DDUP_TEST_VSS_LOCK
+    Check 'T23 bad health, clone, volume cannot be locked (T26): snapshot instead, one line, no warning, exit 0' (((V23 'v7') -eq 0) -and (LogHas "$Dir\v7.log" 'a snapshot of it is made instead') -and (LogHas "$Dir\v7.log" 'Creating a snapshot of volume T:') -and -not (LogHas "$Dir\v7.log" 'could not be locked') -and ((Hash "$Dir\v7.out") -eq $hHealthy) -and (LastDiag).Contains('RESULT: ok;'))
+    Remove-Item "$Dir\v7.out" -ErrorAction SilentlyContinue; ClearMaps; Remove-Item Env:\DDUP_TEST_VSS_LOCK
     Remove-Item Env:\DDUP_TEST_BAD; Remove-Item Env:\DDUP_TEST_BAD_ONCE
+    # T26: a backup of a disk in bad health locks the volume instead of a snapshot, as a clone does; the image holds the live data.
     $a = @('backup',"`"$src`"","`"$Dir\v8.ddup`"",'--no-compress','--lang','en','--log',"`"$Dir\v8.log`"")
-    Check 'T23 bad health, backup: no snapshot, no lock, one line why, image holds the live data in full' (((Run $a) -eq 0) -and (LogHas "$Dir\v8.log" 'health of the source disk is bad') -and -not (LogHas "$Dir\v8.log" 'Creating a snapshot') -and -not (LogHas "$Dir\v8.log" 'locked') -and ((Run @('restore',"`"$Dir\v8.ddup`"","`"$Dir\v8.out`"")) -eq 0) -and ((Hash "$Dir\v8.out") -eq $h))
-    Remove-Item "$Dir\v8.out", "$Dir\v8.ddup"
+    Check 'T23 bad health, backup (T26): no snapshot, volume locked, one line why, image holds the live data (live bitmap), exit 0' (((Run $a) -eq 0) -and (LogHas "$Dir\v8.log" 'health of the source disk is bad') -and -not (LogHas "$Dir\v8.log" 'Creating a snapshot') -and (LogHas "$Dir\v8.log" 'Volume T: is locked until the end of the job') -and ((Run @('restore',"`"$Dir\v8.ddup`"","`"$Dir\v8.out`"")) -eq 0) -and ((Hash "$Dir\v8.out") -eq $hLive))
+    Remove-Item "$Dir\v8.out", "$Dir\v8.ddup" -ErrorAction SilentlyContinue
     $env:DDUP_TEST_HEALTH = 'caution'
     Check 'T23 caution is not bad: snapshot made as before (clone)' (((V23 'v9') -eq 0) -and (LogHas "$Dir\v9.log" 'Creating a snapshot of volume T:') -and -not (LogHas "$Dir\v9.log" 'health of the source disk is bad') -and ((Hash "$Dir\v9.out") -eq $hHealthy))
     Remove-Item "$Dir\v9.out"
@@ -862,7 +866,7 @@ try {
     $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_SNAP_FAIL = '5243000'; $env:DDUP_TEST_SNAP_FAIL_CODE = '23'; $env:DDUP_TEST_CANCEL_AT = '31457280'; $env:DDUP_TEST_MARKER = 'A'
     Check 'T23 cancelled in rescue mode after the snapshot was dropped: exit 1, map kept' (((V23 'v11') -eq 1) -and (LogHas "$Dir\v11.log" 'run the same clone with --resume') -and ((Maps23).Count -eq 1))
     $d = LastDiag
-    Check 'T23 cancelled: lock taken once, released once; map remembers the snapshots' (((Count "$Dir\v11.log" 'is locked until the end of the job') -eq 1) -and $d.Contains('T: - unlocked') -and ([IO.File]::ReadAllText((Maps23)[0].FullName)).Contains('source-snapshots=yes'))
+    Check 'T23 cancelled: lock taken once, released once; map remembers the snapshots and (T26) the mixed volume' (((Count "$Dir\v11.log" 'is locked until the end of the job') -eq 1) -and $d.Contains('T: - unlocked') -and ([IO.File]::ReadAllText((Maps23)[0].FullName)).Contains('source-snapshots=yes') -and ([IO.File]::ReadAllText((Maps23)[0].FullName)).Contains('source-mixed=T:'))
     Remove-Item Env:\DDUP_TEST_CANCEL_AT; Remove-Item Env:\DDUP_TEST_SNAP_FAIL; Remove-Item Env:\DDUP_TEST_SNAP_FAIL_CODE
     $h11 = Hash "$Dir\v11.out"
     $env:DDUP_TEST_MARKER = 'B'
@@ -870,7 +874,8 @@ try {
     $env:DDUP_TEST_MARKER = 'A'
     Check 'T23 resume: no snapshot made, volume locked, exit 3 (lost area), data right' (((V23 'v11' @('--resume')) -eq 3) -and (LogHas "$Dir\v11.log" 'Resuming a copy of a failing disk: no snapshots') -and -not (LogHas "$Dir\v11.log" 'Creating a snapshot') -and (LogHas "$Dir\v11.log" 'is locked until the end of the job') -and ((Hash "$Dir\v11.out") -eq $hBad))
     $d = LastDiag
-    Check 'T23 resume: lock released at the end, no mixed warning' ($d.Contains('T: - unlocked') -and -not $d.Contains('partly'))
+    # T26 (F3): the first run read the volume partly from its snapshot: the resumed copy ends with that warning too.
+    Check 'T23 resume: lock released at the end; the mixed volume of the first run is warned again (T26)' ($d.Contains('T: - unlocked') -and ((Count "$Dir\v11.log" 'was read partly from a snapshot and partly directly') -eq 2) -and $d.Contains('the copy may be inconsistent (a volume was read partly from a snapshot and partly directly)'))
     Remove-Item "$Dir\v11.out"; ClearMaps
     # Without snapshots in the first run the message stays the one of release 2.4.
     Remove-Item Env:\DDUP_TEST_VSS; $env:DDUP_TEST_CANCEL_AT = '31457280'; $env:DDUP_TEST_MARKER = 'A'
@@ -925,13 +930,13 @@ try {
     Check 'T24 bad area, compressed and encrypted: exit 3, verifies, same data' (((Run @('backup',"`"$src`"","`"$Dir\k3.ddup`"",'--password','p24','--lang','en','--log',"`"$Dir\k3.log`"")) -eq 3) -and ((Run @('verify',"`"$Dir\k3.ddup`"",'--password','p24')) -eq 0) -and ((Run @('restore',"`"$Dir\k3.ddup`"","`"$Dir\k3.out`"",'--password','p24')) -eq 0) -and ((Hash "$Dir\k3.out") -eq $hBad) -and (NoTemp24 'k3'))
     Remove-Item "$Dir\k3.out","$Dir\k3.ddup" -ErrorAction SilentlyContinue
 
-    # Budget 0: pass 1 only; the failed chunk and the 1 MiB skipped after it are zeros.
-    Check 'T24 --rescue-budget 0: exit 3, 2 MiB zeros, no pass 2' (((B24 'k5' @('--rescue-budget','0')) -eq 3) -and ((Restored24 'k5') -eq (HashZeroed 5242880 2097152)) -and (LogHas "$Dir\k5.log" 'not read because of the time limit') -and -not (LastDiag).Contains('pass 2 (trim) started') -and (NoTemp24 'k5'))
+    # Budget 0: pass 1 only; T26: the failure skips 64 MiB at once (here: to the end of the source).
+    Check 'T24 --rescue-budget 0: exit 3, zeros from the failure to the end (64 MiB skip), no pass 2' (((B24 'k5' @('--rescue-budget','0')) -eq 3) -and ((Restored24 'k5') -eq (HashZeroed 5242880 ($srcLen - 5242880))) -and (LogHas "$Dir\k5.log" 'not read because of the time limit') -and -not (LastDiag).Contains('pass 2 (trim) started') -and (NoTemp24 'k5'))
 
     # No room for the temporary file: one pass in order straight into the image, a warning; the result is the same here.
     $env:DDUP_TEST_SIDE_FREE = '0'
     Check 'T24 no room for the temporary file: exit 3, warning, image verifies, same zeros' (((B24 'k6') -eq 3) -and (LogHas "$Dir\k6.log" 'no room for the temporary file') -and (Verify24 'k6') -and ((Restored24 'k6') -eq $hBad) -and -not (LastDiag).Contains('temporary file created') -and (NoTemp24 'k6'))
-    Check 'T24 no room, budget 0: exit 3, the failed chunk and the skip after it are zeros' (((B24 'k7' @('--rescue-budget','0')) -eq 3) -and ((Restored24 'k7') -eq (HashZeroed 5242880 2097152)) -and (LogHas "$Dir\k7.log" 'no room for the temporary file'))
+    Check 'T24 no room, budget 0: exit 3, the failed chunk and the 64 MiB skip after it are zeros' (((B24 'k7' @('--rescue-budget','0')) -eq 3) -and ((Restored24 'k7') -eq (HashZeroed 5242880 ($srcLen - 5242880))) -and (LogHas "$Dir\k7.log" 'no room for the temporary file'))
     Remove-Item Env:\DDUP_TEST_SIDE_FREE; $env:DDUP_TEST_SIDE_NOSPARSE = '1'
     Check 'T24 no sparse files: the full-size temporary file fits, exit 3, same zeros' (((B24 'k8') -eq 3) -and (LastDiag).Contains('no sparse files') -and ((Restored24 'k8') -eq $hBad) -and (NoTemp24 'k8'))
     Remove-Item Env:\DDUP_TEST_SIDE_NOSPARSE
@@ -988,6 +993,130 @@ try {
     Remove-Item "$Dir\k*.ddup","$Dir\k*.out","$Dir\k*.tmp","$Dir\k*.partial","$Dir\old24.ddup",$snap24 -Force -ErrorAction SilentlyContinue
 }
 "      T24 section: $($t24sw.ElapsedMilliseconds) ms"
+
+# --- T26 audit fixes ---
+# Audit A2 of rescue mode. New hooks: DDUP_TEST_VSS_SNAPFAIL=1: the snapshot of the pretend volume cannot be made;
+# DDUP_TEST_VSS_LABEL = a label of the pretend volume, which then has no letter; DDUP_TEST_ANSWER_MS: asking the device after a
+# media error "takes" this long; DDUP_TEST_BUDGET_MS: the time budget in ms; DDUP_TEST_MARKER_SWAP=1: another program overwrites
+# sector 0 of the target between the resume check and the open.
+$t26sw = [Diagnostics.Stopwatch]::StartNew()
+$t26hooks = 'DDUP_TEST_RESCUE','DDUP_TEST_MAPDIR','DDUP_TEST_BAD','DDUP_TEST_BAD_ONCE','DDUP_TEST_CANCEL_AT','DDUP_TEST_MARKER','DDUP_TEST_VSS','DDUP_TEST_VSS_SNAPFILE','DDUP_TEST_VSS_OLDFREE','DDUP_TEST_VSS_NEWFREE','DDUP_TEST_VSS_LOCK','DDUP_TEST_VSS_SNAPFAIL','DDUP_TEST_VSS_LABEL','DDUP_TEST_HEALTH','DDUP_TEST_SNAP_FAIL','DDUP_TEST_SNAP_FAIL_CODE','DDUP_TEST_ANSWER_MS','DDUP_TEST_BUDGET_MS','DDUP_TEST_MARKER_SWAP','DDUP_TEST_FAIL_WRITE','DDUP_TEST_FAIL_REOPEN','DDUP_TEST_WAIT_MS','DDUP_TEST_CLI_HEALTH'
+$maps26 = "$Dir\maps26"
+function Maps26 { @(Get-ChildItem $maps26 -Filter 'rescue-*.map' -ErrorAction SilentlyContinue) }
+function C26($name, [string[]]$more) { $a = @('clone',"`"$src`"","`"$Dir\$name.out`"",'--lang','en','--log',"`"$Dir\$name.log`""); if ($more) { $a += $more }; Run $a }
+function B26($name, [string[]]$more) { $a = @('backup',"`"$src`"","`"$Dir\$name.ddup`"",'--no-compress','--lang','en','--log',"`"$Dir\$name.log`""); if ($more) { $a += $more }; Run $a }
+function Restored26($name) { Remove-Item "$Dir\$name.rout" -ErrorAction SilentlyContinue; if ((Run @('restore',"`"$Dir\$name.ddup`"","`"$Dir\$name.rout`"")) -ne 0) { return 'restore failed' }; $x = Hash "$Dir\$name.rout"; Remove-Item "$Dir\$name.rout"; $x }
+function Unset26([string[]]$names) { foreach ($v in $names) { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue } }
+$snap26 = "$Dir\snap26.img"
+[IO.File]::WriteAllBytes($snap26, (Patched @(,@($MiB, $MiB, 0xAA))))
+try {
+    New-Item -ItemType Directory -Force $maps26 | Out-Null
+    $env:DDUP_TEST_RESCUE = '1'; $env:DDUP_TEST_MAPDIR = $maps26
+    $env:DDUP_TEST_VSS = '1'; $env:DDUP_TEST_VSS_SNAPFILE = $snap26; $env:DDUP_TEST_VSS_OLDFREE = "$(2 * $MiB):$(2 * $MiB)"; $env:DDUP_TEST_VSS_NEWFREE = "$(2 * $MiB):$(2 * $MiB)"
+
+    # F1/F6, rule D for a backup: bad health, the lock holds: no snapshot, no warning, exit 0, the image holds the live data.
+    $env:DDUP_TEST_HEALTH = 'bad'
+    Check 'T26 bad health, backup, lock OK: locked, no snapshot, no warning, exit 0' (((B26 'w1') -eq 0) -and (LogHas "$Dir\w1.log" 'Volume T: is locked until the end of the job') -and -not (LogHas "$Dir\w1.log" 'Creating a snapshot') -and (LastDiag).Contains('RESULT: ok;') -and ((Restored26 'w1') -eq $hLive))
+    # The lock fails: a snapshot instead, consistent, exit 0, one log line.
+    $env:DDUP_TEST_VSS_LOCK = 'fail'
+    Check 'T26 bad health, backup, lock fails: snapshot instead, one line, no warning, exit 0' (((B26 'w2') -eq 0) -and (LogHas "$Dir\w2.log" 'cannot be locked (it is in use): a snapshot of it is made instead') -and (LogHas "$Dir\w2.log" 'Creating a snapshot of volume T:') -and (LastDiag).Contains('RESULT: ok;') -and ((Restored26 'w2') -eq $hHealthy))
+    # The lock fails and the snapshot fails too: the 2.3.3 warning and the result may be inconsistent (exit 3), backup and clone.
+    $env:DDUP_TEST_VSS_SNAPFAIL = '1'
+    $why26 = 'the copy may be inconsistent (volume T: read live with neither a lock nor a snapshot)'
+    Check 'T26 bad health, backup, lock and snapshot fail: warning, exit 3, may be inconsistent' (((B26 'w3') -eq 3) -and (LogHas "$Dir\w3.log" 'Snapshot of T: failed') -and (LastDiag).Contains($why26) -and (LastDiag).Contains('RESULT: partial: 0 bytes lost in 0 areas') -and ((Restored26 'w3') -eq $h))
+    Check 'T26 bad health, clone, lock and snapshot fail: warning, exit 3, may be inconsistent, live data in full' (((C26 'w3c') -eq 3) -and (LogHas "$Dir\w3c.log" 'Snapshot of T: failed') -and (LastDiag).Contains($why26) -and ((Hash "$Dir\w3c.out") -eq $h))
+    # The 2.3.3 case keeps its outcome: health unknown, the snapshot fails, no rescue mode: warning, exit 0.
+    Remove-Item Env:\DDUP_TEST_HEALTH
+    Check 'T26 healthy, snapshot fails, no rescue mode: as 2.3.3 (warning, exit 0)' (((C26 'w4') -eq 0) -and (LogHas "$Dir\w4.log" 'Snapshot of T: failed') -and (LastDiag).Contains('RESULT: ok with warnings (1)') -and ((Hash "$Dir\w4.out") -eq $h))
+    Unset26 'DDUP_TEST_VSS_SNAPFAIL','DDUP_TEST_VSS_LOCK'
+    Remove-Item "$Dir\w1.ddup","$Dir\w2.ddup","$Dir\w3.ddup","$Dir\w3c.out","$Dir\w4.out" -ErrorAction SilentlyContinue
+
+    # F2: a resumed clone whose volume cannot be locked: the warning is in the summary, the result may be inconsistent (exit 3).
+    Unset26 'DDUP_TEST_VSS','DDUP_TEST_VSS_SNAPFILE','DDUP_TEST_VSS_OLDFREE','DDUP_TEST_VSS_NEWFREE'
+    $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_CANCEL_AT = '31457280'; $env:DDUP_TEST_MARKER = 'A'
+    [void](C26 'w5')
+    Unset26 'DDUP_TEST_BAD','DDUP_TEST_CANCEL_AT'
+    $env:DDUP_TEST_VSS = '1'; $env:DDUP_TEST_VSS_LOCK = 'fail'
+    Check 'T26 resume, lock fails: warning remembered, exit 3, may be inconsistent, data right' (((C26 'w5' @('--resume')) -eq 3) -and (LogHas "$Dir\w5.log" 'could not be locked') -and (LastDiag).Contains('warnings 1;') -and (LastDiag).Contains($why26) -and ((Hash "$Dir\w5.out") -eq $h))
+    Unset26 'DDUP_TEST_VSS_LOCK'
+    Remove-Item "$Dir\w5.out" -ErrorAction SilentlyContinue; Remove-Item "$maps26\*" -Force -ErrorAction SilentlyContinue
+
+    # F3: the first run read the volume partly from its snapshot and was cancelled; the resumed run (source unchanged, nothing lost)
+    # ends with the mixed warning and exit 3.
+    $env:DDUP_TEST_VSS_SNAPFILE = $snap26; $env:DDUP_TEST_VSS_OLDFREE = "$(2 * $MiB):$(2 * $MiB)"; $env:DDUP_TEST_VSS_NEWFREE = "$(2 * $MiB):$MiB"
+    $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_BAD_ONCE = '1'; $env:DDUP_TEST_SNAP_FAIL = '5243000'; $env:DDUP_TEST_SNAP_FAIL_CODE = '23'; $env:DDUP_TEST_CANCEL_AT = '31457280'
+    Check 'T26 mixed first run cancelled: exit 1, the map names the mixed volume' (((C26 'w6') -eq 1) -and ((Maps26).Count -eq 1) -and ([IO.File]::ReadAllText((Maps26)[0].FullName)).Contains('source-mixed=T:'))
+    Unset26 'DDUP_TEST_BAD','DDUP_TEST_BAD_ONCE','DDUP_TEST_SNAP_FAIL','DDUP_TEST_SNAP_FAIL_CODE','DDUP_TEST_CANCEL_AT'
+    Check 'T26 resume after a mixed run, nothing lost: mixed warning, exit 3' (((C26 'w6' @('--resume')) -eq 3) -and (LogHas "$Dir\w6.log" 'Volume T: was read partly from a snapshot and partly directly') -and (LastDiag).Contains('RESULT: partial: 0 bytes lost in 0 areas, the copy may be inconsistent (a volume was read partly from a snapshot and partly directly)'))
+    # A map written before the names were kept: the first run used snapshots, so it counts as mixed.
+    $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_BAD_ONCE = '1'; $env:DDUP_TEST_SNAP_FAIL = '5243000'; $env:DDUP_TEST_SNAP_FAIL_CODE = '23'; $env:DDUP_TEST_CANCEL_AT = '31457280'
+    [void](C26 'w6b')
+    Unset26 'DDUP_TEST_BAD','DDUP_TEST_BAD_ONCE','DDUP_TEST_SNAP_FAIL','DDUP_TEST_SNAP_FAIL_CODE','DDUP_TEST_CANCEL_AT'
+    $m6 = (Maps26)[0].FullName; [IO.File]::WriteAllText($m6, ([IO.File]::ReadAllText($m6) -replace "source-mixed=[^\n]*\n", ''))
+    Check 'T26 resume with an older map that used snapshots: mixed warning, exit 3' (((C26 'w6b' @('--resume')) -eq 3) -and (LogHas "$Dir\w6b.log" 'Volume of the source disk was read partly from a snapshot'))
+    Unset26 'DDUP_TEST_VSS','DDUP_TEST_VSS_SNAPFILE','DDUP_TEST_VSS_OLDFREE','DDUP_TEST_VSS_NEWFREE'
+    Remove-Item "$Dir\w6.out","$Dir\w6b.out" -ErrorAction SilentlyContinue; Remove-Item "$maps26\*" -Force -ErrorAction SilentlyContinue
+
+    # F4: a rescue clone stopped; a restore to the same target fails early: the map of the clone is gone, the marker in sector 0 is
+    # gone, and --resume of the old clone is refused without writing anything.
+    $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_CANCEL_AT = '31457280'; $env:DDUP_TEST_MARKER = 'A'
+    Check 'T26 rescue clone stopped: marker in sector 0, map kept, CLI names --resume' (((C26 'w7') -eq 1) -and (HasMarker "$Dir\w7.out") -and ((Maps26).Count -eq 1) -and (LogHas "$Dir\w7.log" 'run the same clone with --resume'))
+    Unset26 'DDUP_TEST_BAD','DDUP_TEST_CANCEL_AT'
+    $env:DDUP_TEST_FAIL_WRITE = '3145828'; $env:DDUP_TEST_FAIL_REOPEN = '1'; $env:DDUP_TEST_WAIT_MS = '10'
+    Check 'T26 restore to the same target fails early: the clone map is deleted, the marker is gone' (((Run @('restore',"`"$Dir\b.ddup`"","`"$Dir\w7.out`"",'--lang','en','--log',"`"$Dir\w7r.log`"")) -eq 1) -and ((Maps26).Count -eq 0) -and -not (HasMarker "$Dir\w7.out") -and (LastDiag).Contains('target: sector 0 zeroed before the first write') -and (LastDiag).Contains('deleted: its target is written by this job'))
+    Unset26 'DDUP_TEST_FAIL_WRITE','DDUP_TEST_FAIL_REOPEN','DDUP_TEST_WAIT_MS'
+    $h7 = Hash "$Dir\w7.out"
+    Check 'T26 --resume of the old clone afterwards: refused, nothing written' (((C26 'w7' @('--resume')) -eq 1) -and ((Hash "$Dir\w7.out") -eq $h7) -and (LogHas "$Dir\w7.log" 'no interrupted copy'))
+    # A healthy clone to a target that held a stopped rescue copy: the map is deleted too, the copy is identical.
+    $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_CANCEL_AT = '31457280'
+    [void](C26 'w7')
+    Unset26 'DDUP_TEST_BAD','DDUP_TEST_CANCEL_AT'
+    Check 'T26 a new clone over a stopped rescue copy: map deleted, identical, exit 0' (((C26 'w7') -eq 0) -and ((Maps26).Count -eq 0) -and ((Hash "$Dir\w7.out") -eq $h))
+    Remove-Item "$Dir\w7.out" -ErrorAction SilentlyContinue
+
+    # F7: the time to ask the device after a failed read counts into the budget; once it is used up pass 1 skips 64 MiB at once.
+    $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_ANSWER_MS = '2000'; $env:DDUP_TEST_BUDGET_MS = '3000'
+    Check 'T26 slow answers use up the budget: exit 3, areas left as time-limit loss' (((C26 'w8') -eq 3) -and (LogHas "$Dir\w8.log" 'not read because of the time limit') -and ((Hash "$Dir\w8.out") -ne $hBad) -and (LastDiag).Contains('2000 ms more to ask the device'))
+    Remove-Item Env:\DDUP_TEST_ANSWER_MS
+    Check 'T26 the same budget without slow answers: everything but the bad sectors read' (((C26 'w8') -eq 3) -and ((Hash "$Dir\w8.out") -eq $hBad))
+    Unset26 'DDUP_TEST_BAD','DDUP_TEST_BUDGET_MS'
+    Remove-Item "$Dir\w8.out" -ErrorAction SilentlyContinue; Remove-Item "$maps26\*" -Force -ErrorAction SilentlyContinue
+
+    # F8: sector 0 of the target changes between the resume check and the open for writing: refused, nothing written.
+    $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_CANCEL_AT = '31457280'; $env:DDUP_TEST_MARKER = 'A'
+    [void](C26 'w9')
+    Unset26 'DDUP_TEST_BAD','DDUP_TEST_CANCEL_AT'
+    $b9 = [IO.File]::ReadAllBytes("$Dir\w9.out"); [Array]::Clear($b9, 0, 512); $h9 = HashOf $b9
+    $env:DDUP_TEST_MARKER_SWAP = '1'
+    Check 'T26 marker changed after the check: refused, nothing written, map kept' (((C26 'w9' @('--resume')) -eq 1) -and ((Hash "$Dir\w9.out") -eq $h9) -and ((Maps26).Count -eq 1) -and (LogHas "$Dir\w9.log" 'cannot be resumed') -and (LastDiag).Contains('refused after the target was opened for writing'))
+    Unset26 'DDUP_TEST_MARKER_SWAP'
+    Remove-Item "$Dir\w9.out" -ErrorAction SilentlyContinue; Remove-Item "$maps26\*" -Force -ErrorAction SilentlyContinue
+
+    # F10: the diagnostic log of a rescue job holds neither the change markers nor the label of a volume.
+    $before26 = @(Get-ChildItem "$Dir\diag" -Filter '*.log' | ForEach-Object { $_.FullName })
+    $env:DDUP_TEST_VSS = '1'; $env:DDUP_TEST_HEALTH = 'bad'; $env:DDUP_TEST_VSS_LABEL = 'Lbl-Q7Z'; $env:DDUP_TEST_MARKER = 'Mk-58213'
+    $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_CANCEL_AT = '31457280'
+    $c10 = C26 'w10'
+    Unset26 'DDUP_TEST_BAD','DDUP_TEST_CANCEL_AT'
+    $r10 = C26 'w10' @('--resume')
+    $new26 = @(Get-ChildItem "$Dir\diag" -Filter '*.log' | Where-Object { $before26 -notcontains $_.FullName })
+    $text26 = ($new26 | ForEach-Object { [IO.File]::ReadAllText($_.FullName, [Text.Encoding]::UTF8) }) -join "`n"
+    Check 'T26 privacy: rescue job and its resume ran (exit 1, then 0), two diag logs' (($c10 -eq 1) -and ($r10 -eq 0) -and ($new26.Count -eq 2) -and $text26.Contains('change markers of the source volumes unchanged'))
+    Check 'T26 privacy: no marker value, no label, no volume GUID in the diag logs' (-not $text26.Contains('58213') -and -not $text26.Contains('Lbl-Q7Z') -and -not $text26.Contains('Volume{'))
+    Unset26 'DDUP_TEST_VSS','DDUP_TEST_HEALTH','DDUP_TEST_VSS_LABEL','DDUP_TEST_MARKER'
+    Remove-Item "$Dir\w10.out" -ErrorAction SilentlyContinue; Remove-Item "$maps26\*" -Force -ErrorAction SilentlyContinue
+
+    # F11: the command line reads the health only when snapshots would be made.
+    $env:DDUP_TEST_CLI_HEALTH = 'bad'
+    Check 'T26 --no-vss: the health is not read' (((B26 'w11' @('--no-vss')) -eq 0) -and -not (LastDiag).Contains('the command line read the health') -and (LastDiag).Contains('not read for the command line (snapshots are off)'))
+    Unset26 'DDUP_TEST_CLI_HEALTH'
+    Remove-Item "$Dir\w11.ddup" -ErrorAction SilentlyContinue
+} finally {
+    Unset26 $t26hooks
+    Remove-Item $maps26 -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item "$Dir\w*.out","$Dir\w*.ddup","$Dir\w*.rout",$snap26 -Force -ErrorAction SilentlyContinue
+}
+"      T26 section: $($t26sw.ElapsedMilliseconds) ms"
 
 "--- log of first backup ---"; Get-Content "$Dir\a.log"
 "FAILED: $fail"

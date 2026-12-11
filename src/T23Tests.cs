@@ -79,9 +79,10 @@ namespace DiskDuplicator
             DiagLog.NoteHealth(93, 0, 95);      // good
             DiagLog.NoteHealth(94, 1, 30);      // caution by status, red by score
             SnapshotPlan p = SnapshotPlan.For(Spec(JobMode.Clone, false), 91);
-            Expect("plan: bad health, clone: no snapshots, locks, one line to the user", p.Avoid && p.Lock && p.Why == "log.vss.badclone");
+            // T26: one rule for clone and backup: a lock instead of a snapshot, a snapshot where the lock fails.
+            Expect("plan: bad health, clone: locks, snapshot as the fallback, one line to the user", p.Avoid && p.Lock && p.Fallback && p.Why == "log.vss.bad");
             p = SnapshotPlan.For(Spec(JobMode.Backup, false), 91);
-            Expect("plan: bad health, backup: no snapshots, no locks", p.Avoid && !p.Lock && p.Why == "log.vss.badbackup");
+            Expect("plan: bad health, backup: locks too, snapshot as the fallback (T26)", p.Avoid && p.Lock && p.Fallback && p.Why == "log.vss.bad");
             p = SnapshotPlan.For(Spec(JobMode.Clone, false), 94);
             Expect("plan: a score in the red band counts as bad", p.Avoid);
             p = SnapshotPlan.For(Spec(JobMode.Clone, false), 92);
@@ -94,7 +95,7 @@ namespace DiskDuplicator
             p = SnapshotPlan.For(off, 91);
             Expect("plan: snapshots switched off by the user: nothing to avoid, no locks", !p.Avoid && !p.Lock);
             p = SnapshotPlan.For(Spec(JobMode.Clone, true), 95);
-            Expect("plan: a resumed clone is rescue mode at once: no snapshots, locks", p.Avoid && p.Lock && p.Why == "log.vss.resume");
+            Expect("plan: a resumed clone is rescue mode at once: no snapshots, locks", p.Avoid && p.Lock && !p.Fallback && p.Why == "log.vss.resume");
             p = SnapshotPlan.For(Spec(JobMode.Backup, true), 95);
             Expect("plan: resume applies to clones only", !p.Avoid);
         }
@@ -247,17 +248,50 @@ namespace DiskDuplicator
                     Expect("not mixed: directly only (the snapshot was removed before the first read)", s.MixedVolumes().Count == 0 && SameAs(f, 0, a));
                 }
 
-                // Lock failure: warned, the volume is read directly, the bitmap is read all the same.
+                // Lock failure (T26: lock first): the snapshot is kept and still read, no warning, one log line, the old bitmap stays.
                 Environment.SetEnvironmentVariable("DDUP_TEST_VSS_LOCK", "fail");
                 lines = new Lines();
                 using (DiskSource s = DiskSource.OpenFile(f, plan, lines.Ctx().Log))
                 {
                     JobContext ctx = lines.Ctx();
-                    s.LeaveSnapshots(ctx);
-                    Expect("lock failure: one warning naming the volume", ctx.Warnings.Count == 1 && ctx.Warnings[0].Contains("T:") && ctx.Warnings[0].Contains("could not be locked"));
-                    Expect("lock failure: the new bitmap is in use", s.UsedRuns(0, 8L * Chunk)[1][0] == 3L * Chunk);
+                    s.ReadChunk(0, a, Chunk);
+                    Expect("lock failure: nothing removed, no warning, one line that the snapshot is kept",
+                           !s.LeaveSnapshots(ctx) && ctx.Warnings.Count == 0 && lines.Has("snapshot is kept"));
+                    Expect("lock failure: the old bitmap stays", s.UsedRuns(0, 8L * Chunk)[1][0] == 4L * Chunk);
+                    Expect("lock failure: still read from the snapshot, never mixed", s.ReadChunk(4L * Chunk, b, Chunk) && SameAs(snap, 4L * Chunk, b) && s.MixedVolumes().Count == 0);
+                    Expect("lock failure: nothing read live without a guard", s.UnguardedWhy(true) == null);
                 }
                 Expect("lock failure: nothing stays open after disposal", OpensExclusively(f));
+
+                // T26, rule D: bad health and the lock fails: a snapshot is made instead (consistent), one log line.
+                Environment.SetEnvironmentVariable("DDUP_TEST_HEALTH", "bad");
+                lines = new Lines();
+                using (DiskSource s = DiskSource.OpenFile(f, SnapshotPlan.For(spec, -1), lines.Ctx().Log))
+                {
+                    Expect("health bad, lock fails: a snapshot instead, said in one line", s.UsedSnapshots && lines.Has("a snapshot of it is made instead") && s.OpenWarnings.Count == 0);
+                    Expect("health bad, lock fails: read from the snapshot", s.ReadChunk(0, a, Chunk) && SameAs(snap, 0, a) && s.UnguardedWhy(true) == null);
+                }
+                // ... and the snapshot fails too: the 2.3.3 warning, and the volume counts as read without a guard.
+                Environment.SetEnvironmentVariable("DDUP_TEST_VSS_SNAPFAIL", "1");
+                lines = new Lines();
+                using (DiskSource s = DiskSource.OpenFile(f, SnapshotPlan.For(spec, -1), lines.Ctx().Log))
+                {
+                    Expect("health bad, lock and snapshot fail: warned, read live", !s.UsedSnapshots && s.OpenWarnings.Count == 1 && s.ReadChunk(0, a, Chunk) && SameAs(f, 0, a));
+                    Expect("health bad, lock and snapshot fail: may be inconsistent (also without rescue mode)", s.UnguardedWhy(false) != null && s.UnguardedWhy(false).Contains("T:"));
+                }
+                Environment.SetEnvironmentVariable("DDUP_TEST_HEALTH", null);
+                // A healthy disk whose snapshot fails: the 2.3.3 outcome (warning only) unless the job enters rescue mode.
+                lines = new Lines();
+                using (DiskSource s = DiskSource.OpenFile(f, plan, lines.Ctx().Log))
+                    Expect("healthy, snapshot fails: as 2.3.3 without rescue mode, counted in rescue mode", s.OpenWarnings.Count == 1 && s.UnguardedWhy(false) == null && s.UnguardedWhy(true) != null);
+                Environment.SetEnvironmentVariable("DDUP_TEST_VSS_SNAPFAIL", null);
+                // A resumed clone whose lock fails: warned, read live, may be inconsistent.
+                lines = new Lines();
+                using (DiskSource s = DiskSource.OpenFile(f, SnapshotPlan.For(Spec(JobMode.Clone, true), -1), lines.Ctx().Log))
+                {
+                    Expect("resume, lock fails: warned, no snapshot", !s.UsedSnapshots && s.OpenWarnings.Count == 1 && s.OpenWarnings[0].Contains("could not be locked"));
+                    Expect("resume, lock fails: the live bitmap, may be inconsistent", s.UsedRuns(0, 8L * Chunk)[1][0] == 3L * Chunk && s.UnguardedWhy(false) != null);
+                }
                 Environment.SetEnvironmentVariable("DDUP_TEST_VSS_LOCK", null);
 
                 // Rule D: the plan avoids snapshots: none is made, the volume is locked, its bitmap is the live one.
@@ -277,7 +311,8 @@ namespace DiskDuplicator
                 lines = new Lines();
                 plan = SnapshotPlan.For(spec, -1);
                 using (DiskSource s = DiskSource.OpenFile(f, plan, lines.Ctx().Log))
-                    Expect("health bad, backup: no snapshot, no lock, no bitmap (read in full)", !s.UsedSnapshots && !lines.Has("locked") && s.UsedRuns(0, 8L * Chunk).Count == 1);
+                    Expect("health bad, backup (T26): no snapshot, locked, the live bitmap", !s.UsedSnapshots && lines.Has("locked until the end") && s.UsedRuns(0, 8L * Chunk)[1][0] == 3L * Chunk && s.UnguardedWhy(false) == null);
+                Expect("health bad, backup: lock released at the end", OpensExclusively(f));
             }
             finally
             {

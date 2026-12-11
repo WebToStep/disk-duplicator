@@ -38,8 +38,9 @@ namespace DiskDuplicator
     //     (warning, may be inconsistent). Unknown, good or caution health: as before.
     //  F. A volume read live with neither a lock nor a snapshot (a failed lock of D or of a resume, a snapshot that failed on a
     //     disk in bad health): a warning when it is opened and the result may be inconsistent (exit code 3), also for a job that
-    //     never entered rescue mode (JobContext.MarkInconsistent). In rescue mode the 2.3.3 cases count as well (a snapshot that
-    //     failed on a healthy disk, a mounted non-NTFS volume); without rescue mode they keep their 2.3.3 outcome (warning, exit 0).
+    //     never entered rescue mode (JobContext.MarkInconsistent). In rescue mode a snapshot that failed on a healthy disk counts as
+    //     well; without rescue mode it keeps its 2.3.3 outcome (warning, exit 0). A mounted non-NTFS volume (never a snapshot) keeps
+    //     its 2.3.3 warning in every case.
     //  E. A locked volume is unavailable to other programs: the log says so when the lock is taken; the locks are released when the
     //     source is disposed (every way a job ends).
     //  G. Resuming a copy whose first run used snapshots: the markers say "changed" almost always; the refusal says why.
@@ -458,7 +459,7 @@ namespace DiskDuplicator
 
         /// <summary>
         /// As above. T26: the text is for the diagnostic log, so it holds neither marker values nor volume GUID names: name gives
-        /// the volume of a key (its letter or offset; null: a short hash of the key).
+        /// the volume of a key (its letter or offset; null: a GUID name becomes a short hash, anything else stays).
         /// </summary>
         public static string Diff(string saved, string now, Func<string, string> name)
         {
@@ -466,7 +467,7 @@ namespace DiskDuplicator
             foreach (KeyValuePair<string, string> kv in a)
             {
                 if (kv.Value == "?") continue;      // never known: nothing to compare
-                string n, v = name != null ? name(kv.Key) : "#" + Hash(kv.Key);
+                string n, v = (name ?? Namer(null))(kv.Key);
                 if (!b.TryGetValue(kv.Key, out n)) return "volume " + v + " is no longer there";
                 if (n == "?") return "volume " + v + " cannot be queried any more";
                 if (n != kv.Value) return "volume " + v + " changed (marker hash " + Hash(kv.Value) + " -> " + Hash(n) + ")";

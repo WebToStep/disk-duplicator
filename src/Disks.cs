@@ -803,8 +803,8 @@ namespace DiskDuplicator
         string testVolumePath;      // test builds: the file that stands for the volume
         // T26: volumes read live with neither a lock nor a snapshot (diagnostic names). unguarded: always "may be inconsistent"
         // (a lock that failed where it was to replace the snapshot, a snapshot that failed on a disk in bad health);
-        // unguardedPlain: the 2.3.3 cases (a snapshot that failed on a healthy disk, a mounted non-NTFS volume), which make the
-        // result "may be inconsistent" only in rescue mode.
+        // unguardedPlain: the 2.3.3 case (a snapshot that failed on a healthy disk), which makes the result "may be inconsistent"
+        // only in rescue mode. A mounted non-NTFS volume is in neither list: it keeps its 2.3.3 warning only.
         readonly List<string> unguarded = new List<string>(), unguardedPlain = new List<string>();
 
         void OpenWarn(Action<string> log, string line)
@@ -950,8 +950,8 @@ namespace DiskDuplicator
                     // Snapshots are made of NTFS volumes only; a mounted volume of another file system is read while it may be changing.
                     if (useVss && v.Letters.Length > 0 && v.FileSystem.Length > 0 && v.FileSystem != "NTFS")
                     {
+                        // T26: as in 2.3.3 (a warning only), also in rescue mode: this volume never had a snapshot to lose.
                         s.OpenWarn(log, L.F("warn.nonntfs", VolLabel(v), v.FileSystem));
-                        s.unguardedPlain.Add(VolLogName(v));        // T26: counts in rescue mode
                     }
                     if (useVss && v.SingleExtent && v.FileSystem == "NTFS" && v.Offset + v.Length <= s.Length)
                     {
@@ -1404,7 +1404,7 @@ namespace DiskDuplicator
                     continue;
                 }
                 any = true;
-                DiagLog.Info("rescue: volume " + r.LogName + " is locked; the program removes its snapshot itself (" + r.SnapBytes + " bytes were read from it); the volume is read directly from now on");
+                DiagLog.Info("rescue: the program removes the snapshot of volume " + r.LogName + " itself, now that the volume is locked (" + r.SnapBytes + " bytes were read from it); the volume is read directly from now on");
                 try { r.Dev.Dispose(); } catch (Exception) { }
                 ShadowCopy sh = r.Shadow;
                 r.Dev = null; r.Shadow = null;

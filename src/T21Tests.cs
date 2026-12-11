@@ -97,6 +97,10 @@ namespace DiskDuplicator
             all = true;
             foreach (int c in new int[] { 31, 121, 995 }) all &= DeviceErrors.Classify(c) == IoClass.Unknown && DeviceErrors.DecidedByAnswer(c) && !DeviceErrors.IsGone(c);
             Expect("table: 31, 121, 995 neither gone nor media, decided by the answer", all);
+            // T26 (F9): a failed CHECK_VERIFY falls through to the length query only for "not supported" (1, 50).
+            all = DeviceErrors.CheckVerifyUnsupported(1) && DeviceErrors.CheckVerifyUnsupported(50);
+            foreach (int c in new int[] { 0, 5, 6, 21, 23, 31, 87, 121, 433, 995, 1117, 1167, 1784 }) all &= !DeviceErrors.CheckVerifyUnsupported(c);
+            Expect("table: CHECK_VERIFY failure: only 1 and 50 leave the answer to the length query", all);
             all = true;
             foreach (int c in new int[] { 0, 1, 5, 6, 87, 112, 1784, 8, 14, 1450, 1453, 1454 }) all &= DeviceErrors.Classify(c) == IoClass.Unknown && !DeviceErrors.DecidedByAnswer(c);
             Expect("table: unknown (transient codes are repeated before, never classified as media)", all);
