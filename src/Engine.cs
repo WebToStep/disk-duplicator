@@ -26,6 +26,9 @@ namespace DiskDuplicator
         public int RescueBudget = 30;   // minutes that may be spent in failed reads; 0: pass 1 only
         public bool Resume;             // continue an unfinished rescue copy of this source to this target
         public bool ResumeChanged;      // ... even when the source was written to since (the result is then "may be inconsistent")
+        // T24: the health of the source disk as the command line read it before the job (the window notes it in DiagLog instead).
+        public bool HealthRead;
+        public int HealthStatus = -1, HealthScore = -1;
     }
 
     internal sealed class JobContext
@@ -247,9 +250,15 @@ namespace DiskDuplicator
             long need = e.Expected(spec.Compress);
             if (spec.Compress && e.Compressed >= 0) ctx.Log(L.F("log.estimate", Fmt.Size(e.Used), Fmt.Size(need)));
             else ctx.Log(L.F("log.estimate.raw", Fmt.Size(need)));
+            // T24: a source whose health is known to be bad may need the temporary file of rescue mode as well (worst case).
+            int number = -1;
+            if (IsDisk(spec.Source) && !int.TryParse(spec.Source.Substring(5), out number)) number = -1;
+            long side = Space.RescueSide(e, number, spec);
+            if (side > 0) ctx.Log(L.F("log.estimate.rescue", Fmt.Size(side)));
             if (!Space.FreeFor(spec.Target, out free, out drive)) return;
             ctx.Log(L.F("log.free", drive, Fmt.Size(free)));
             if (free < need) ctx.Log(L.F("log.freewarn", drive, Fmt.Size(free), Fmt.Size(need)));
+            else if (free < need + side) ctx.Log(L.F("log.freewarn.rescue", drive, Fmt.Size(free), Fmt.Size(need + side)));
             if (IsDisk(spec.Source))
             {
                 DiskInfo d = FindDisk(spec.Source, spec.SourceId);
@@ -265,7 +274,7 @@ namespace DiskDuplicator
                 case JobMode.Backup:
                     LogSpace(spec, ctx);
                     using (DiskSource src = OpenSource(spec, ctx))
-                        Engine.Backup(src, spec.Target, spec.Password, spec.Compress, ctx);
+                        Engine.Backup(src, spec.Target, spec.Password, spec.Compress, spec, ctx);
                     break;
                 case JobMode.Clone:
                     // T22: resuming compares the change markers of the source volumes as they are before this run's snapshots.
@@ -353,6 +362,22 @@ namespace DiskDuplicator
             return true;
         }
 
+        /// <summary>T24: whether buf[off, off + len) is all zeros.</summary>
+        internal static bool IsZero(byte[] buf, int off, int len)
+        {
+            if (off < 0 || len < 0 || off + len > buf.Length) throw new ArgumentOutOfRangeException("len");
+            fixed (byte* p0 = buf)
+            {
+                byte* p = p0 + off;
+                int i = 0;
+                for (; i + 8 <= len; i += 8)
+                    if (*(ulong*)(p + i) != 0) return false;
+                for (; i < len; i++)
+                    if (p[i] != 0) return false;
+            }
+            return true;
+        }
+
         [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
         static extern bool MoveFileExW(string existing, string newName, int flags);
         const int MOVEFILE_REPLACE_EXISTING = 1, MOVEFILE_WRITE_THROUGH = 8;
@@ -360,13 +385,102 @@ namespace DiskDuplicator
         /// <summary>The file a backup writes while it runs; it takes the place of the image only once the image is complete.</summary>
         public static string PartialPath(string imagePath) { return imagePath + ".partial"; }
 
-        public static void Backup(DiskSource src, string imagePath, string password, bool compress, JobContext ctx)
+        /// <summary>T24: the sparse temporary file of a backup in rescue mode; deleted on every way the backup ends.</summary>
+        public static string SidePath(string imagePath) { return PartialPath(imagePath) + ".rescue.tmp"; }
+
+        /// <summary>
+        /// The records of an image in chunk order: chunks are encoded in parallel in batches, runs of zero and free chunks merged.
+        /// The ordinary backup and (T24) the rescue part of a backup write through the same object, so the records are the same.
+        /// </summary>
+        internal sealed class ChunkWriter
+        {
+            readonly ImageWriter w;
+            readonly Slot[] slots = MakeSlots();
+            long runStart, runCount;
+            byte runType;
+            public long FreeChunks, ZeroChunks, DataBytes;
+
+            public ChunkWriter(ImageWriter w) { this.w = w; }
+
+            /// <summary>How many chunks one batch holds.</summary>
+            public int Capacity { get { return slots.Length; } }
+
+            /// <summary>The buffer of slot i (one chunk).</summary>
+            public byte[] Buffer(int i) { return slots[i].Buf; }
+
+            /// <summary>Slot i holds chunk index, len bytes; kind 0 data (zero or not, decided here), 2 free space.</summary>
+            public void Set(int i, long index, int len, int kind)
+            {
+                Slot s = slots[i];
+                s.Index = index; s.Len = len; s.Kind = kind;
+            }
+
+            /// <summary>Encodes slots [0, n) and writes their records in order.</summary>
+            public void Put(int n)
+            {
+                if (n <= 0) return;
+                Each(n, delegate(int i)
+                {
+                    Slot s = slots[i];
+                    if (s.Kind != 0) return;
+                    if (IsZero(s.Buf, s.Len)) s.Kind = 1;
+                    else s.Rec = w.EncodeData(s.Index, s.Buf, s.Len);
+                });
+                for (int i = 0; i < n; i++)
+                {
+                    Slot s = slots[i];
+                    byte t = s.Kind == 1 ? Rec.Zero : s.Kind == 2 ? Rec.Free : (byte)0;
+                    if (t != 0 && runCount > 0 && runType == t) { runCount++; }
+                    else
+                    {
+                        if (runCount > 0) { w.Write(w.EncodeRun(runType, runStart, runCount)); runCount = 0; }
+                        if (t != 0) { runType = t; runStart = s.Index; runCount = 1; }
+                        else { w.Write(s.Rec); s.Rec = null; DataBytes += s.Len; }
+                    }
+                    if (s.Kind == 1) ZeroChunks++;
+                    if (s.Kind == 2) FreeChunks++;
+                }
+            }
+
+            public void Finish(long total)
+            {
+                if (runCount > 0) { w.Write(w.EncodeRun(runType, runStart, runCount)); runCount = 0; }
+                w.Finish(total);
+            }
+        }
+
+        /// <summary>
+        /// An exception of the source side: a read error, a source that is gone or ended early, a lost snapshot. It is reported as
+        /// it is, never as a failure to write the image (T24).
+        /// </summary>
+        internal static bool FromSource(Exception ex)
+        {
+            DiskIOException d = ex as DiskIOException;
+            if (d != null) return !d.Target;
+            return ex is MediaErrorException || ex is SourceEndedException || ex is SnapshotLostException || ex is RawIOException;
+        }
+
+        static void DeleteQuietly(string path)
+        {
+            try { if (File.Exists(path)) File.Delete(path); }
+            catch (Exception) { }
+        }
+
+        /// <summary>
+        /// Backs up a disk (or file) into an image. spec null: no rescue mode. T24: for a physical source (RescueCapable) the first
+        /// media error switches the rest of the backup to rescue mode (BackupRescue); until then every read and every record is the
+        /// same as without it.
+        /// </summary>
+        public static void Backup(DiskSource src, string imagePath, string password, bool compress, JobSpec spec, JobContext ctx)
         {
             long size = src.Length;
             long total = (size + ChunkSize - 1) / ChunkSize;
             bool ok = false;
             // An image that already has this name is left alone until the new one is complete; a crash or an error leaves only the .partial file.
-            string partial = PartialPath(imagePath);
+            string partial = PartialPath(imagePath), side = SidePath(imagePath);
+            bool canRescue = spec != null && src.RescueCapable;
+            BackupRescue rescue = null;
+            if (canRescue) src.StopAtMedia = true;
             ctx.Report(0, size);
             foreach (string w in src.OpenWarnings) ctx.Remember(w);
             ctx.LogLeftovers();
@@ -374,6 +488,12 @@ namespace DiskDuplicator
             ctx.Log(string.IsNullOrEmpty(password) ? L.T("log.noenc") : L.T("log.enc"));
             try { if (File.Exists(partial)) File.Delete(partial); }
             catch (Exception) { }       // FileMode.Create below overwrites it anyway
+            if (File.Exists(side))
+            {
+                // T24: the temporary file of a rescue backup that crashed; it holds raw data of the source and is never used again.
+                DeleteQuietly(side);
+                DiagLog.Info("rescue: the temporary file of an earlier backup to this image was left behind and is deleted" + (File.Exists(side) ? " (failed: it is in use)" : ""));
+            }
             try
             {
                 // A failed write is turned into a clear message here; closing the file may fail again for the same reason and must not hide it.
@@ -386,59 +506,48 @@ namespace DiskDuplicator
                     {
                         using (ImageWriter w = new ImageWriter(fs, size, src.SectorSize, ChunkSize, compress, password, src.Metadata))
                         {
-                            Slot[] slots = MakeSlots();
-                            long idx = 0, runStart = 0, runCount = 0, freeChunks = 0, zeroChunks = 0;
-                            byte runType = 0;
+                            ChunkWriter cw = new ChunkWriter(w);
+                            long idx = 0;
                             while (idx < total)
                             {
                                 ctx.Cancel.ThrowIfCancellationRequested();
                                 int n = 0;
-                                while (n < slots.Length && idx < total)
+                                MediaErrorException media = null;
+                                while (n < cw.Capacity && idx < total)
                                 {
-                                    Slot s = slots[n];
                                     long off = idx * ChunkSize;
-                                    s.Index = idx;
-                                    s.Len = (int)Math.Min(ChunkSize, size - off);
-                                    s.Kind = src.ReadChunk(off, s.Buf, s.Len) ? 0 : 2;
+                                    int len = (int)Math.Min(ChunkSize, size - off);
+                                    bool data;
+                                    // Only a RescueCapable source read with StopAtMedia throws this: the first media error of a physical disk.
+                                    try { data = src.ReadChunk(off, cw.Buffer(n), len); }
+                                    catch (MediaErrorException me) { media = me; break; }
+                                    cw.Set(n, idx, len, data ? 0 : 2);
                                     n++; idx++;
                                 }
-                                Each(n, delegate(int i)
-                                {
-                                    Slot s = slots[i];
-                                    if (s.Kind != 0) return;
-                                    if (IsZero(s.Buf, s.Len)) s.Kind = 1;
-                                    else s.Rec = w.EncodeData(s.Index, s.Buf, s.Len);
-                                });
-                                for (int i = 0; i < n; i++)
-                                {
-                                    Slot s = slots[i];
-                                    byte t = s.Kind == 1 ? Rec.Zero : s.Kind == 2 ? Rec.Free : (byte)0;
-                                    if (t != 0 && runCount > 0 && runType == t) { runCount++; }
-                                    else
-                                    {
-                                        if (runCount > 0) { w.Write(w.EncodeRun(runType, runStart, runCount)); runCount = 0; }
-                                        if (t != 0) { runType = t; runStart = s.Index; runCount = 1; }
-                                        else { w.Write(s.Rec); s.Rec = null; }
-                                    }
-                                    if (s.Kind == 1) zeroChunks++;
-                                    if (s.Kind == 2) freeChunks++;
-                                }
+                                cw.Put(n);
                                 ctx.Report(Math.Min(idx * ChunkSize, size), size);
 #if VERIFYTEST
                                 if (TestHooks.ImageFailAt >= 0 && fs.Position >= TestHooks.ImageFailAt)
                                     throw new IOException("injected", unchecked((int)(0x80070000u | (uint)TestHooks.ImageFailCode)));
 #endif
+                                if (media != null)
+                                {
+                                    // The rest of the backup, from the chunk that failed on, is the rescue part.
+                                    rescue = new BackupRescue(src, spec, ctx, cw, fs, side);
+                                    rescue.Run(idx, media);
+                                    idx = total;
+                                }
                             }
-                            if (runCount > 0) w.Write(w.EncodeRun(runType, runStart, runCount));
-                            w.Finish(total);
+                            cw.Finish(total);
                             fs.Flush(true);
-                            ctx.Log(L.F("log.summary", Fmt.Size(size), Fmt.Size(fs.Length), Fmt.Size((freeChunks + zeroChunks) * ChunkSize)));
+                            ctx.Log(L.F("log.summary", Fmt.Size(size), Fmt.Size(fs.Length), Fmt.Size((cw.FreeChunks + cw.ZeroChunks) * ChunkSize)));
                         }
                     }
                     catch (IOException ex)
                     {
-                        // The file stream is in an unknown state after a failed write, so nothing is retried here.
-                        if (ex is DiskIOException || ex is SnapshotLostException || ex is SourceEndedException) throw;
+                        // The file stream is in an unknown state after a failed write, so nothing is retried here. A problem of the
+                        // source (T24: also a media error, a source gone in rescue mode) is reported as it is, not as a write error.
+                        if (FromSource(ex)) throw;
                         failure = ImageWriteError(ex, imagePath, fs);
                     }
                 }
@@ -456,10 +565,13 @@ namespace DiskDuplicator
                 ok = true;
                 src.ReportFallbacks(ctx);
                 if (src.BadBytes > 0) ctx.Warn(L.F("log.bad", Fmt.Size(src.BadBytes)));
+                if (rescue != null) rescue.Report();
             }
             finally
             {
                 if (!ok) { try { File.Delete(partial); } catch (Exception) { } }
+                if (rescue != null) rescue.Close();
+                DeleteQuietly(side);
             }
         }
 

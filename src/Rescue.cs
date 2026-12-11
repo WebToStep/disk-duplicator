@@ -590,6 +590,56 @@ namespace DiskDuplicator
                          " media errors; left for later: " + Map.Bytes(RState.Unread) + " bytes in " + Map.Count(RState.Unread) + " areas; map: " + Map.Summary());
         }
 
+        /// <summary>
+        /// T24, a backup written straight into the image (no room for the temporary file): pass 1 over the untried parts of
+        /// [lo, hi) only, with no log lines of its own. While time for failed reads is left, a failure skips nothing (the caller
+        /// reads the failed piece again at once with Pass2 / Pass3 on the same window); once it is used up, a failure leaves the
+        /// next skip size unread, as pass 1 does.
+        /// </summary>
+        public void Pass1Range(RescueSink sink, byte[] buf, long lo, long hi)
+        {
+            long a, b, cursor = lo;
+            while (cursor < hi && Map.Next(RState.Untried, cursor, out a, out b) && a < hi)
+            {
+                b = Math.Min(b, hi);
+                long pos = a;
+                while (pos < b)
+                {
+                    ctx.Cancel.ThrowIfCancellationRequested();
+                    int len = (int)Math.Min(Engine.ChunkSize - pos % Engine.ChunkSize, b - pos);
+                    if (CancelAt >= 0 && pos + len > CancelAt)
+                    {
+                        DiagLog.Info("test hook: cancelling at offset " + pos);
+                        throw new OperationCanceledException();
+                    }
+                    bool any;
+                    try { any = src.Read(pos, buf, 0, len); }
+                    catch (MediaErrorException e)
+                    {
+                        Failed1(pos, len, e);
+                        pos += len;
+                        long x, y;
+                        if (!BudgetLeft && Map.Next(RState.Untried, pos, out x, out y) && x == pos) pos += SkipAfter(pos);
+                        continue;
+                    }
+                    if (any) sink(pos, buf, 0, len);
+                    Map.Set(pos, len, any ? RState.Copied : RState.Free);
+                    okRun += len;
+                    if (okRun >= SkipReset && skip != SkipMin)
+                    {
+                        skip = SkipMin;
+                        DiagLog.Info("pass 1: " + (SkipReset >> 20) + " MiB read without errors up to offset " + (pos + len) + "; skip size back to " + (SkipMin >> 20) + " MiB");
+                    }
+                    pos += len;
+                }
+                cursor = b;
+            }
+            Tick();
+        }
+
+        /// <summary>T24: time for failed reads is left (a budget of 0 has none).</summary>
+        public bool BudgetLeft { get { return budgetMs > 0 && spentMs < budgetMs; } }
+
         static string Secs(DateTime t0) { return (DateTime.UtcNow - t0).TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s"; }
 
         /// <summary>True once the time spent in failed reads has reached the budget.</summary>
@@ -631,14 +681,20 @@ namespace DiskDuplicator
         }
 
         /// <summary>Pass 2 (trim) over the unread areas.</summary>
-        public void Pass2(RescueSink sink)
+        public void Pass2(RescueSink sink) { Pass2(sink, 0, size, false); }
+
+        /// <summary>Pass 2 over the unread areas inside [lo, hi); quiet (T24, one window of a backup without the temporary file): no start and end lines.</summary>
+        public void Pass2(RescueSink sink, long lo, long hi, bool quiet)
         {
-            List<long[]> rs = Map.Ranges(RState.Unread, 0, size);
+            List<long[]> rs = Map.Ranges(RState.Unread, lo, hi);
             if (rs.Count == 0 || BudgetZero() || Out()) return;
             DateTime t0 = DateTime.UtcNow;
             long before = Map.Bytes(RState.Unread);
-            DiagLog.Info("pass 2 (trim) started: " + rs.Count + " unread areas, " + before + " bytes; failed-read time so far " + spentMs + " of " + budgetMs + " ms");
-            ctx.Log(L.F("log.rescue.pass2", Fmt.Size(before), rs.Count));
+            if (!quiet)
+            {
+                DiagLog.Info("pass 2 (trim) started: " + rs.Count + " unread areas, " + before + " bytes; failed-read time so far " + spentMs + " of " + budgetMs + " ms");
+                ctx.Log(L.F("log.rescue.pass2", Fmt.Size(before), rs.Count));
+            }
             bool stopped = false;
             foreach (long[] r in rs)
             {
@@ -662,19 +718,26 @@ namespace DiskDuplicator
                 if (stopped) break;
             }
             Tick();
-            DiagLog.Info("pass 2 finished in " + Secs(t0) + ": " + (before - Map.Bytes(RState.Unread)) + " bytes recovered; still unread " + Map.Bytes(RState.Unread) +
-                         " bytes in " + Map.Count(RState.Unread) + " areas; failed-read time " + spentMs + " of " + budgetMs + " ms");
+            if (!quiet)
+                DiagLog.Info("pass 2 finished in " + Secs(t0) + ": " + (before - Map.Bytes(RState.Unread)) + " bytes recovered; still unread " + Map.Bytes(RState.Unread) +
+                             " bytes in " + Map.Count(RState.Unread) + " areas; failed-read time " + spentMs + " of " + budgetMs + " ms");
         }
 
         /// <summary>Pass 3 (scrape) over what is still unread.</summary>
-        public void Pass3(RescueSink sink)
+        public void Pass3(RescueSink sink) { Pass3(sink, 0, size, false); }
+
+        /// <summary>Pass 3 over what is still unread inside [lo, hi); quiet as in Pass2.</summary>
+        public void Pass3(RescueSink sink, long lo, long hi, bool quiet)
         {
-            List<long[]> rs = Map.Ranges(RState.Unread, 0, size);
+            List<long[]> rs = Map.Ranges(RState.Unread, lo, hi);
             if (rs.Count == 0 || BudgetZero() || Out()) return;
             DateTime t0 = DateTime.UtcNow;
             long before = Map.Bytes(RState.Unread), bad0 = Map.Bytes(RState.Bad);
-            DiagLog.Info("pass 3 (scrape) started: " + rs.Count + " unread areas, " + before + " bytes");
-            ctx.Log(L.F("log.rescue.pass3", Fmt.Size(before)));
+            if (!quiet)
+            {
+                DiagLog.Info("pass 3 (scrape) started: " + rs.Count + " unread areas, " + before + " bytes");
+                ctx.Log(L.F("log.rescue.pass3", Fmt.Size(before)));
+            }
             bool stopped = false;
             foreach (long[] r in rs)
             {
@@ -699,8 +762,9 @@ namespace DiskDuplicator
             }
             Tick();
             long badNew = Map.Bytes(RState.Bad) - bad0;
-            DiagLog.Info("pass 3 finished in " + Secs(t0) + ": " + (before - Map.Bytes(RState.Unread) - badNew) + " bytes recovered, " + badNew +
-                         " bytes found bad; still unread " + Map.Bytes(RState.Unread) + " bytes; failed-read time " + spentMs + " of " + budgetMs + " ms");
+            if (!quiet)
+                DiagLog.Info("pass 3 finished in " + Secs(t0) + ": " + (before - Map.Bytes(RState.Unread) - badNew) + " bytes recovered, " + badNew +
+                             " bytes found bad; still unread " + Map.Bytes(RState.Unread) + " bytes; failed-read time " + spentMs + " of " + budgetMs + " ms");
         }
 
         /// <summary>
@@ -1461,7 +1525,7 @@ namespace DiskDuplicator
             if (c1 > c0) map.Set(c0, c1 - c0, RState.Free);
         }
 
-        static RescueJob NewJob(IRescueSource src, RescueMap map, JobSpec spec, JobContext ctx)
+        internal static RescueJob NewJob(IRescueSource src, RescueMap map, JobSpec spec, JobContext ctx)
         {
             RescueJob rj = new RescueJob(src, map, ctx, Math.Max(0, spec.RescueBudget) * 60000L);
 #if VERIFYTEST
@@ -1736,20 +1800,326 @@ namespace DiskDuplicator
         }
 
         /// <summary>The lines after the loss warning: the time-limit part, up to 20 areas with their volumes, the map file.</summary>
-        public static List<string> ReportLines(RescueResult r, Func<long, string> where)
+        public static List<string> ReportLines(RescueResult r, Func<long, string> where) { return ReportLines(r, where, false); }
+
+        /// <summary>As above; image (T24): the lost areas are zeros in an image, and there is no map file.</summary>
+        public static List<string> ReportLines(RescueResult r, Func<long, string> where, bool image)
         {
             List<string> lines = new List<string>();
             if (r.BudgetBytes > 0) lines.Add(L.F("log.rescue.budget", Fmt.Size(r.BudgetBytes)));
-            lines.Add(L.T("log.rescue.list"));
+            lines.Add(L.T(image ? "log.rescue.list.image" : "log.rescue.list"));
             for (int i = 0; i < r.Losses.Count && i < 20; i++)
             {
                 long[] l = r.Losses[i];
                 string w = where != null ? where(l[0]) : "";
                 lines.Add(w.Length > 0 ? L.F("log.rescue.itemvol", l[0], Fmt.Size(l[1]), l[1], w) : L.F("log.rescue.item", l[0], Fmt.Size(l[1]), l[1]));
             }
-            if (r.Losses.Count > 20) lines.Add(L.F("log.rescue.more", r.Losses.Count - 20));
+            if (r.Losses.Count > 20) lines.Add(L.F(image ? "log.rescue.more.image" : "log.rescue.more", r.Losses.Count - 20));
             if (r.MapPath != null) lines.Add(L.F("log.rescue.map", r.MapPath));
             return lines;
+        }
+    }
+
+    /// <summary>
+    /// T24: the rest of a backup (disk to image) from its first media error on. An image is written in chunk order, but passes 2
+    /// and 3 come back to earlier places, so:
+    ///  - The chunks before the failed one are in the image already (read once, as by an ordinary backup). They are never read again.
+    ///  - With room for it, the rest of the disk goes through a sparse temporary file next to the image (&lt;image&gt;.partial.rescue.tmp):
+    ///    pass 1 writes what it reads there (all-zero 64 KiB blocks and free space stay holes), passes 2 and 3 fill in what they
+    ///    recover, lost areas stay holes (zeros). Then the image is written on from that file, chunk after chunk, and the file is
+    ///    deleted. Each area is read from the disk once; only failed areas are read again (by passes 2 and 3). Room needed: the
+    ///    used data of the rest of the disk (allocation bitmaps where known, everything else in full), plus the rest of the image.
+    ///  - Without that room (or when the file cannot be made): one pass in order straight into the image. A failed chunk is
+    ///    trimmed and scraped at once (passes 2 and 3 on that chunk alone) while time for failed reads is left; after that a
+    ///    failure skips ahead as pass 1 does. Lost areas are zeros in the image. The user is warned.
+    /// Snapshots (T23): when rescue mode starts the program removes them and locks the volumes (DiskSource.LeaveSnapshots), as a
+    /// clone does: the lock keeps the re-read live bitmap true while the rest of the volume is read directly. What the image holds
+    /// from before the error stays as read from the snapshot (it cannot be read again); a volume read both ways is rule C (warning,
+    /// may be inconsistent, exit code 3). A snapshot that Windows deleted stops the job (SnapshotLostException) as before.
+    /// The image format is not changed: its metadata record comes first, before the losses are known.
+    /// </summary>
+    internal sealed class BackupRescue
+    {
+        /// <summary>Kept free on the drive of the image beyond the estimate (file system, index, a misjudged estimate).</summary>
+        public const long Margin = 64L << 20;
+
+        readonly DiskSource src;
+        readonly JobSpec spec;
+        readonly JobContext ctx;
+        readonly Engine.ChunkWriter cw;
+        readonly FileStream image;
+        readonly string sidePath;
+        RescueJob rj;
+        FileStream side;
+        long sideBase;
+        // direct mode: the chunk being put together
+        byte[] cur;
+        long curBase;
+        int curLen;
+
+        public BackupRescue(DiskSource src, JobSpec spec, JobContext ctx, Engine.ChunkWriter cw, FileStream image, string sidePath)
+        {
+            this.src = src; this.spec = spec; this.ctx = ctx; this.cw = cw; this.image = image; this.sidePath = sidePath;
+        }
+
+        /// <summary>True when the side file was used (test and log).</summary>
+        public bool UsedSide { get; private set; }
+
+        /// <summary>Writes the chunks [firstIdx, end) of the image; the chunk firstIdx failed with <paramref name="first"/>.</summary>
+        public void Run(long firstIdx, MediaErrorException first)
+        {
+            long size = src.Length, total = (size + Engine.ChunkSize - 1) / Engine.ChunkSize;
+            long off = firstIdx * Engine.ChunkSize;
+            int len = (int)Math.Min(Engine.ChunkSize, size - off);
+            DiagLog.Warn("rescue mode (backup): media error at offset " + off + " (error " + first.Code + ", " + first.ElapsedMs + " ms); the rest of the backup is a rescue copy, budget " +
+                         spec.RescueBudget + " min of failed reads; the image holds the " + firstIdx + " chunks before it");
+            ctx.Log(L.F("log.rescue.start", Fmt.Size(off)));
+            if (spec.RescueBudget == 0) ctx.Log(L.T("log.rescue.budget0"));
+            RescueMap map = new RescueMap(size);
+            if (off > 0) map.Set(0, off, RState.Copied);        // in the image already; nothing there is read again
+            // T23, rule B: the snapshots are removed (they write to the failing disk), the volumes locked, their bitmaps read again
+            // from the live volumes. Nothing is re-queued: the image before the error holds the snapshot's view and cannot change.
+            if (src.LeaveSnapshots(ctx))
+                DiagLog.Info("rescue (backup): the snapshots were removed; the image before offset " + off + " stays as read from them, the rest is read directly with the live bitmaps");
+            rj = RescueRun.NewJob(new DiskRescueSource(src), map, spec, ctx);
+            rj.Failed1(off, len, first);
+            if (OpenSide(off, size))
+            {
+                UsedSide = true;
+                if (off + len < size) rj.SkipAfter(off + len);
+                RescueSink sink = SideWrite;
+                rj.Pass1(sink, new byte[Engine.ChunkSize]);
+                rj.Pass2(sink);
+                rj.Pass3(sink);
+                rj.End();
+                ctx.Log(L.T("log.rescue.toimage"));
+                DiagLog.Info("rescue (backup): writing the image from the temporary file, chunks " + firstIdx + " to " + (total - 1));
+                FromSide(firstIdx, total);
+                DiagLog.Info("rescue (backup): image written from the temporary file");
+            }
+            else
+            {
+                if (!rj.BudgetLeft && off + len < size) rj.SkipAfter(off + len);
+                Direct(firstIdx, total);
+                rj.End();
+            }
+            Close();
+            if (ctx.Phase == 0) ctx.Report(size, size);
+        }
+
+        /// <summary>The free bytes for the temporary file on the drive of the image, or -1 when Windows does not say.</summary>
+        static long FreeBytes(string path)
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(Path.GetFullPath(path));
+                long toCaller, total, totalFree;
+                if (!Native.GetDiskFreeSpaceExW(dir, out toCaller, out total, out totalFree)) return -1;
+                return toCaller;
+            }
+            catch (Exception) { return -1; }
+        }
+
+        /// <summary>
+        /// Creates the sparse temporary file for [off, size) if the drive has room for it and for the rest of the image. Without
+        /// sparse files (exFAT) the file takes its full length. False, with a warning: the backup goes on without it.
+        /// </summary>
+        bool OpenSide(long off, long size)
+        {
+            long used = 0;
+            foreach (long[] u in src.UsedRuns(off, size)) used += u[1] - u[0];
+            // The rest of the image: the data at the rate the image has taken so far (compression), never more than raw.
+            double rate = 1.0;
+            long written = 0;
+            try { written = image.Position; } catch (Exception) { }
+            if (cw.DataBytes >= (16L << 20)) rate = Math.Min(1.0, (double)written / cw.DataBytes * 1.25);
+            long rest = (long)(used * rate);
+            long free = FreeBytes(sidePath);
+#if VERIFYTEST
+            long testFree = RescueTestHooks.Long("DDUP_TEST_SIDE_FREE", -2);
+            if (testFree >= -1) { free = testFree; DiagLog.Info("test hook: free space on the drive of the image taken as " + free); }
+#endif
+            long need = used + rest + Margin;
+            DiagLog.Info("rescue (backup): temporary file needs up to " + used + " bytes (used data from offset " + off + "), the rest of the image about " + rest +
+                         " bytes, margin " + Margin + "; free on the drive of the image " + free);
+            if (free < need)
+            {
+                DiagLog.Warn("rescue (backup): no temporary file (" + (free < 0 ? "free space unknown" : "not enough room") + "); one pass in order straight into the image");
+                ctx.Warn(L.F("warn.rescue.noside", Fmt.Size(need), free < 0 ? "?" : Fmt.Size(free)));
+                return false;
+            }
+            try
+            {
+                side = new FileStream(sidePath, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 1 << 16, FileOptions.DeleteOnClose);
+                bool sparse = Native.Ioctl(side.SafeFileHandle, Native.FSCTL_SET_SPARSE);
+#if VERIFYTEST
+                if (Environment.GetEnvironmentVariable("DDUP_TEST_SIDE_NOSPARSE") == "1") sparse = false;
+#endif
+                if (!sparse)
+                {
+                    // Without sparse files every byte of the file is taken.
+                    long fullNeed = (size - off) + rest + Margin;
+                    DiagLog.Warn("rescue (backup): the drive of the image has no sparse files; the temporary file takes " + (size - off) + " bytes");
+                    if (free < fullNeed)
+                    {
+                        Close();
+                        DiagLog.Warn("rescue (backup): no temporary file (not enough room without sparse files); one pass in order straight into the image");
+                        ctx.Warn(L.F("warn.rescue.noside", Fmt.Size(fullNeed), Fmt.Size(free)));
+                        return false;
+                    }
+                }
+                side.SetLength(size - off);
+                sideBase = off;
+            }
+            catch (Exception ex)
+            {
+                if (!(ex is IOException) && !(ex is UnauthorizedAccessException) && !(ex is NotSupportedException)) throw;
+                Close();
+                DiagLog.Warn("rescue (backup): the temporary file could not be created (" + ex.GetType().Name + ": " + ex.Message + "); one pass in order straight into the image");
+                ctx.Warn(L.F("warn.rescue.noside.create", ex.Message.Trim()));
+                return false;
+            }
+            DiagLog.Info("rescue (backup): temporary file created: " + sidePath + ", " + (size - off) + " bytes from disk offset " + off);
+            ctx.Log(L.F("log.rescue.side", Fmt.Size(used)));
+            return true;
+        }
+
+        /// <summary>The sink of the passes with the temporary file: data blocks are written, all-zero 64 KiB blocks stay holes.</summary>
+        void SideWrite(long o, byte[] b, int bo, int n)
+        {
+            if (o < sideBase) throw new InvalidOperationException("rescue backup: a piece at offset " + o + " lies before the temporary file (" + sideBase + ")");
+            int i = 0;
+            while (i < n)
+            {
+                int m = (int)Math.Min(n - i, RescueJob.Piece - (o + i) % RescueJob.Piece);
+                if (Engine.IsZero(b, bo + i, m)) { i += m; continue; }
+                int j = i + m;
+                while (j < n)
+                {
+                    int m2 = (int)Math.Min(n - j, RescueJob.Piece - (o + j) % RescueJob.Piece);
+                    if (Engine.IsZero(b, bo + j, m2)) break;
+                    j += m2;
+                }
+                side.Seek(o + i - sideBase, SeekOrigin.Begin);
+                side.Write(b, bo + i, j - i);
+                i = j;
+            }
+        }
+
+        bool AllFree(long c0, int len)
+        {
+            long free = 0;
+            foreach (long[] f in rj.Map.Ranges(RState.Free, c0, c0 + len)) free += f[1] - f[0];
+            return free == len;
+        }
+
+        /// <summary>The image from chunk firstIdx on, read back from the temporary file (holes read as zeros).</summary>
+        void FromSide(long firstIdx, long total)
+        {
+            long size = src.Length, idx = firstIdx;
+            side.Flush();
+            while (idx < total)
+            {
+                ctx.Cancel.ThrowIfCancellationRequested();
+                int n = 0;
+                while (n < cw.Capacity && idx < total)
+                {
+                    long c0 = idx * Engine.ChunkSize;
+                    int len = (int)Math.Min(Engine.ChunkSize, size - c0);
+                    int kind = 2;
+                    if (!AllFree(c0, len))
+                    {
+                        byte[] buf = cw.Buffer(n);
+                        side.Seek(c0 - sideBase, SeekOrigin.Begin);
+                        int got = 0;
+                        while (got < len)
+                        {
+                            int k = side.Read(buf, got, len - got);
+                            if (k <= 0) break;
+                            got += k;
+                        }
+                        if (got < len) Array.Clear(buf, got, len - got);
+                        kind = 0;
+                    }
+                    cw.Set(n, idx, len, kind);
+                    n++; idx++;
+                }
+                cw.Put(n);
+            }
+        }
+
+        /// <summary>Direct mode: the chunk being put together receives what the passes read.</summary>
+        void DirectWrite(long o, byte[] b, int bo, int n)
+        {
+            if (o < curBase || o + n > curBase + curLen) throw new InvalidOperationException("rescue backup: a piece at offset " + o + " lies outside the chunk at " + curBase);
+            Buffer.BlockCopy(b, bo, cur, (int)(o - curBase), n);
+        }
+
+        /// <summary>No temporary file: chunk after chunk in order, each one finished (read, trimmed, scraped) before it goes to the image.</summary>
+        void Direct(long firstIdx, long total)
+        {
+            long size = src.Length, idx = firstIdx;
+            byte[] rbuf = new byte[Engine.ChunkSize];
+            RescueSink sink = DirectWrite;
+            DiagLog.Info("rescue (backup): no temporary file; each failed chunk is read again at once while time for failed reads is left, then written to the image");
+            while (idx < total)
+            {
+                ctx.Cancel.ThrowIfCancellationRequested();
+                int n = 0;
+                while (n < cw.Capacity && idx < total)
+                {
+                    long c0 = idx * Engine.ChunkSize;
+                    int len = (int)Math.Min(Engine.ChunkSize, size - c0);
+                    cur = cw.Buffer(n); curBase = c0; curLen = len;
+                    Array.Clear(cur, 0, len);
+                    rj.Pass1Range(sink, rbuf, c0, c0 + len);
+                    rj.Pass2(sink, c0, c0 + len, true);
+                    rj.Pass3(sink, c0, c0 + len, true);
+                    cw.Set(n, idx, len, AllFree(c0, len) ? 2 : 0);
+                    n++; idx++;
+                }
+                cw.Put(n);
+            }
+            cur = null;
+        }
+
+        /// <summary>After the image took its final name: the result, the warnings, the lost areas (the same as a clone's).</summary>
+        public void Report()
+        {
+            if (rj == null) return;
+            RescueResult r = rj.Result();
+            DiagLog.Info("rescue result (backup): unreadable " + r.Lost + " bytes (bad " + r.BadBytes + ", not read because of the time limit " + r.BudgetBytes + ") in " +
+                         r.Areas + " areas, largest " + r.Largest + " bytes; failed-read time " + rj.SpentMs + " ms; temporary file " + (UsedSide ? "used" : "not used"));
+            // T23, rule C: a volume read partly from its snapshot and partly directly may be inconsistent.
+            List<string> mixed = src.MixedVolumes();
+            foreach (string v in mixed)
+            {
+                ctx.Warn(L.F("warn.vss.mixed", v));
+                DiagLog.Warn("result: volume " + v + " was read partly from its snapshot and partly directly from the disk; the image of this volume may be inconsistent");
+            }
+            if (mixed.Count > 0)
+            {
+                r.Inconsistent = true;
+                r.InconsistentWhy = "a volume was read partly from a snapshot and partly directly";
+            }
+            if (r.HasLoss)
+            {
+                ctx.Warn(L.F("warn.rescue.lost.image", Fmt.Size(r.Lost), r.Lost, r.Areas, Fmt.Size(r.Largest)));
+                foreach (string line in RescueRun.ReportLines(r, src.Where, true)) ctx.Log(line);
+                int k = 0;
+                foreach (long[] l in r.Losses) { if (k++ >= 200) break; DiagLog.Warn("unreadable area: offset " + l[0] + ", " + l[1] + " bytes" + (src.Where(l[0]).Length > 0 ? " (volume " + src.Where(l[0]) + ")" : "")); }
+            }
+            else ctx.Log(L.T("log.rescue.allread"));
+            ctx.Rescue = r;
+        }
+
+        /// <summary>Closes and deletes the temporary file. Never throws; safe to call again.</summary>
+        public void Close()
+        {
+            FileStream f = side;
+            side = null;
+            if (f != null) { try { f.Dispose(); } catch (Exception) { } }
+            try { if (File.Exists(sidePath)) File.Delete(sidePath); } catch (Exception) { }
         }
     }
 

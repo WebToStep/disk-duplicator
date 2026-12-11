@@ -24,6 +24,7 @@ namespace DiskDuplicator
         public const uint FSCTL_GET_VOLUME_BITMAP = 0x0009006F;
         public const uint FSCTL_ALLOW_EXTENDED_DASD_IO = 0x00090083;
         public const uint FSCTL_QUERY_USN_JOURNAL = 0x000900F4;     // T22: change markers of a source volume (read-only)
+        public const uint FSCTL_SET_SPARSE = 0x000900C4;            // T24: the temporary file of a backup in rescue mode
         public const uint IOCTL_DISK_GET_DRIVE_GEOMETRY_EX = 0x000700A0;
         public const uint IOCTL_DISK_GET_LENGTH_INFO = 0x0007405C;
         public const uint IOCTL_DISK_UPDATE_PROPERTIES = 0x00070140;
@@ -178,6 +179,22 @@ namespace DiskDuplicator
 
         [DllImport("virtdisk.dll", CharSet = CharSet.Unicode)]
         public static extern int GetStorageDependencyInformation(SafeFileHandle h, int flags, int infoSize, IntPtr info, out int sizeUsed);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern uint GetCompressedFileSizeW(string path, out uint high);
+
+        /// <summary>T24: the bytes a (sparse) file really takes on its drive; 0 when Windows does not say.</summary>
+        public static long AllocatedSize(string path)
+        {
+            try
+            {
+                uint hi;
+                uint lo = GetCompressedFileSizeW(path, out hi);
+                if (lo == 0xFFFFFFFFu && Marshal.GetLastWin32Error() != 0) return 0;
+                return ((long)hi << 32) | lo;
+            }
+            catch (Exception) { return 0; }
+        }
     }
 
     /// <summary>What a Win32 error of a disk read or write says about the device (DeviceErrors.Classify).</summary>
