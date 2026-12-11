@@ -4,6 +4,8 @@ $exe = Join-Path $PSScriptRoot 'DiskDuplicator.test.exe'
 function Run([string[]]$a) { $p = Start-Process $exe -ArgumentList $a -Wait -PassThru -WindowStyle Hidden; $p.ExitCode }
 function Hash($f) { (Get-FileHash $f -Algorithm SHA256).Hash }
 $fail = 0
+# T20: the test build writes its diagnostic logs here instead of next to the exe (DDUP_TEST_LOGDIR, VERIFYTEST only).
+$env:DDUP_TEST_LOGDIR = "$Dir\diag"
 function Check($name, $cond) { if ($cond) { "PASS  $name" } else { "FAIL  $name"; $script:fail++ } }
 
 # source "disk": 67 MiB + 1536 bytes: random, zeros, compressible text, random
@@ -512,6 +514,84 @@ foreach ($it in @(2000001, 2147483647)) {
     $ms = $sw.ElapsedMilliseconds
     Check "T13 header with $it iterations: refused fast ($ms ms) with a clear message" (($rc -eq 1) -and ($ms -lt 5000) -and (LogHas "$Dir\k11.log" 'damaged or not supported'))
 }
+
+# --- T20 diagnostic log ---
+function DiagFiles($d) { if (Test-Path $d) { @(Get-ChildItem $d -Filter '*.log' | Where-Object { $_.Name -match '^\d{8}-\d{6}-[a-z]+(-\d{1,2})?\.log$' } | Sort-Object Name) } else { @() } }
+function DiagText($f) { if ($f -and (Test-Path $f)) { [IO.File]::ReadAllText($f, [Text.Encoding]::UTF8) } else { '' } }
+function LastLineOf($t) { @($t -split "`r?`n" | Where-Object { $_.Trim() -ne '' })[-1] }
+$pwMark = 'Zx9-T20-Pwd-Marker'
+$pdir = Join-Path $env:USERPROFILE 'ddup-t20-test'          # under the profile, so a leaked profile path would show
+New-Item -ItemType Directory -Force $pdir | Out-Null
+try {
+    $small = "$pdir\small.img"
+    $rb = New-Object byte[] (3MB); (New-Object Random 7).NextBytes($rb); [IO.File]::WriteAllBytes($small, $rb)
+
+    # a successful job: file name, last line, [shown] marks, the password never written, the profile folder cut out
+    $env:DDUP_TEST_LOGDIR = "$Dir\t20a"
+    $env:DDUP_T20_PWD = $pwMark
+    Check 'T20 diag: backup with a password from the environment' ((Run @('backup',"`"$small`"","`"$pdir\small.ddup`"",'--password-env','DDUP_T20_PWD','--lang','en','--log',"`"$Dir\t20a.log`"")) -eq 0)
+    $dl = DiagFiles "$Dir\t20a"
+    $dt = if ($dl.Count -eq 1) { DiagText $dl[0].FullName } else { '' }
+    Check 'T20 diag: one file named yyyyMMdd-HHmmss-backup.log' ($dl.Count -eq 1 -and $dl[0].Name -match '^\d{8}-\d{6}-backup\.log$')
+    Check 'T20 diag: last line is RESULT: ok' ((LastLineOf $dt) -match ' RESULT: ok; total time ')
+    Check 'T20 diag: header has version, os, mode, options' ($dt.Contains('diagnostic log') -and $dt.Contains('os: ') -and $dt.Contains('mode: backup') -and $dt.Contains('options: compress yes'))
+    Check 'T20 diag: lines shown to the user are marked [shown]' ($dt.Contains('[shown] ') -and $dt.Contains('[shown] Encryption: AES-256-GCM'))
+    Check 'T20 diag: password only as yes + where from' ($dt.Contains('password: yes (from environment)') -and -not $dt.Contains($pwMark))
+    Check 'T20 diag: user profile path is not in the log' (($dt.IndexOf($env:USERPROFILE, [StringComparison]::OrdinalIgnoreCase) -lt 0) -and $dt.Contains('%USERPROFILE%'))
+    Check 'T20 diag: CLI prints the log path as the last line' ((LastLineOf (DiagText "$Dir\t20a.log")) -eq ('Diagnostic log: ' + $dl[0].FullName))
+
+    # the password given the other two ways: argument and stdin
+    $env:DDUP_TEST_LOGDIR = "$Dir\t20b"
+    Check 'T20 diag: backup with --password' ((Run @('backup',"`"$small`"","`"$pdir\small2.ddup`"",'--password',$pwMark,'--lang','en')) -eq 0)
+    [IO.File]::WriteAllText("$Dir\t20pw.txt", "$pwMark`r`n")
+    Check 'T20 diag: verify with --password-stdin' ((RunIn @('verify',"`"$pdir\small.ddup`"",'--password-stdin','--lang','en') "$Dir\t20pw.txt") -eq 0)
+    $dl = DiagFiles "$Dir\t20b"
+    $all = ($dl | ForEach-Object { DiagText $_.FullName }) -join "`n"
+    Check 'T20 diag: two logs (backup, verify); password in none of them' ($dl.Count -eq 2 -and -not $all.Contains($pwMark) -and $all.Contains('password: yes (from argument)') -and $all.Contains('password: yes (from stdin)'))
+
+    # a failed job
+    $env:DDUP_TEST_LOGDIR = "$Dir\t20c"
+    Check 'T20 diag: failed clone exits 1' ((Run @('clone',"`"$pdir\missing.img`"","`"$pdir\h.out`"",'--lang','en','--log',"`"$Dir\t20c.log`"")) -eq 1)
+    $dl = DiagFiles "$Dir\t20c"
+    $dt = if ($dl.Count -eq 1) { DiagText $dl[0].FullName } else { '' }
+    Check 'T20 diag: failed job has an ERROR line with the exception' ($dt -match ' ERROR exception: System\.')
+    Check 'T20 diag: last line is RESULT: failed with the exception type' ((LastLineOf $dt) -match ' ERROR RESULT: failed: System\.\w+\S*(, Win32 error \d+)?, ')
+    Check 'T20 diag: failed job: the profile path is cut out too' ($dt.IndexOf($env:USERPROFILE, [StringComparison]::OrdinalIgnoreCase) -lt 0)
+    Check 'T20 diag: failed job: CLI prints the log path last' ($dl.Count -eq 1 -and (LastLineOf (DiagText "$Dir\t20c.log")) -eq ('Diagnostic log: ' + $dl[0].FullName))
+} finally {
+    Remove-Item Env:\DDUP_T20_PWD -ErrorAction SilentlyContinue
+    Remove-Item $pdir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# rotation: the newest 20 log files stay; other files are never touched
+New-Item -ItemType Directory -Force "$Dir\t20d" | Out-Null
+for ($i = 10; $i -lt 35; $i++) { Set-Content "$Dir\t20d\20000101-0000$i-backup.log" 'old' }
+Set-Content "$Dir\t20d\notes.txt" 'x'; Set-Content "$Dir\t20d\keep-me.log" 'x'
+$env:DDUP_TEST_LOGDIR = "$Dir\t20d"
+Check 'T20 diag rotation: a job runs' ((Run @('verify',"`"$Dir\b.ddup`"")) -eq 0)
+$dl = DiagFiles "$Dir\t20d"
+Check 'T20 diag rotation: 20 newest kept' ($dl.Count -eq 20 -and $dl[0].Name -eq '20000101-000016-backup.log' -and $dl[-1].Name -match 'verify\.log$')
+Check 'T20 diag rotation: other files untouched' ((Test-Path "$Dir\t20d\notes.txt") -and (Test-Path "$Dir\t20d\keep-me.log"))
+
+# without the test override the log goes to DiskDuplicator-logs next to the exe
+Remove-Item Env:\DDUP_TEST_LOGDIR
+$exeLogs = Join-Path $PSScriptRoot 'DiskDuplicator-logs'
+$before = @(DiagFiles $exeLogs | ForEach-Object { $_.Name })
+Check 'T20 diag: default folder next to the exe' (((Run @('verify',"`"$Dir\b.ddup`"")) -eq 0) -and @(DiagFiles $exeLogs | Where-Object { $before -notcontains $_.Name }).Count -eq 1)
+DiagFiles $exeLogs | Where-Object { $before -notcontains $_.Name } | Remove-Item
+if ((Test-Path $exeLogs) -and @(Get-ChildItem $exeLogs).Count -eq 0) { Remove-Item $exeLogs }
+$env:DDUP_TEST_LOGDIR = "$Dir\diag"
+
+# folder choice: reject rule, exe on the source disk, unwritable folder; cleaning; Windows error codes
+New-Item -ItemType Directory -Force "$Dir\t20e" | Out-Null
+Check 'T20 diag self-test: folder rules, cleaning, result line' (((Run @('diaglog-selftest',"`"$Dir\t20e`"",'--log',"`"$Dir\t20e.log`"")) -eq 0) -and (LogHas "$Dir\t20e.log" 'selftest OK') -and -not (LogHas "$Dir\t20e.log" 'FAIL'))
+
+# the release exe has no test hooks
+$rel = Join-Path (Split-Path $PSScriptRoot) 'dist\DiskDuplicator.exe'
+if (-not (Test-Path $rel)) { $rel = Join-Path $PSScriptRoot 'DiskDuplicator.exe' }
+$rb2 = [IO.File]::ReadAllBytes($rel)
+Check 'T20 release exe contains no DDUP_TEST strings' (-not ([Text.Encoding]::ASCII.GetString($rb2).Contains('DDUP_TEST')) -and -not ([Text.Encoding]::Unicode.GetString($rb2).Contains('DDUP_TEST')))
+# --- end T20 ---
 
 "--- log of first backup ---"; Get-Content "$Dir\a.log"
 "FAILED: $fail"
