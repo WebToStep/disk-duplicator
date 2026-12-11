@@ -439,6 +439,7 @@ namespace DiskDuplicator
                 if (cmd == "backuprescue-selftest" && pos.Count == 2) return T24SelfTest.Run(pos[1], log);     // T24
                 if (cmd == "part-selftest") return PartLayoutTests.Run(log);       // T15: partition layout parser on synthetic images
                 if (cmd == "plan-selftest") return PartPlanTests.Run(log);         // T16: capabilities, planner, Dry Run, Safety on synthetic layouts
+                if (cmd == "pipeline-selftest" && pos.Count == 2) return P2SelfTest.Run(pos[1], log);     // P2
                 if (cmd == "where" && pos.Count == 2)
                 {
                     FileLocation.Where w = FileLocation.DisksOf(pos[1]);
