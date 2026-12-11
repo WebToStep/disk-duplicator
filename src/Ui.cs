@@ -568,7 +568,7 @@ namespace DiskDuplicator
             for (int i = 0; i < models.Length; i++)
             {
                 DiskInfo d = new DiskInfo();
-                d.Number = i; d.Model = models[i]; d.Size = sizes[i]; d.Bus = bus[i]; d.IsSystem = i == 0;
+                d.Number = i; d.Model = models[i]; d.Size = sizes[i]; d.Bus = bus[i]; d.IsSystem = i == 0; d.ProtectionKnown = true;
                 VolumeInfo v = new VolumeInfo(); v.Letters = letters[i]; v.DiskNumber = i;
                 d.Volumes.Add(v);
                 list.Add(d);
@@ -1454,7 +1454,6 @@ namespace DiskDuplicator
             }
         }
 
-        /// <summary>Renders the window to a PNG and exits. Used by the build's self-test.</summary>
         /// <summary>A brush that draws the element at its layout size, from its own top-left corner (a plain VisualBrush starts at the drawn bounds).</summary>
         static Brush ExactBrush(FrameworkElement e)
         {
@@ -1466,6 +1465,7 @@ namespace DiskDuplicator
             return b;
         }
 
+        /// <summary>Renders the window to a PNG and exits. Used by the build's self-test.</summary>
         public void ScreenshotAndExit(string path, bool demoRun)
         {
             Window.Loaded += delegate

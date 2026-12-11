@@ -52,6 +52,8 @@ namespace DiskDuplicator
         public string Code;
         public CheckState State;
         public string Text;
+        /// <summary>The code the UI translates the text by, when it differs from Code (a more specific reason); null: Code.</summary>
+        public string TextCode;
         public bool Passed { get { return State == CheckState.Passed; } }
 
         public PlanCheck(string code, CheckState state, string text) { Code = code; State = state; Text = text; }
@@ -397,11 +399,17 @@ namespace DiskDuplicator
             return s + ":";
         }
 
+        /// <summary>
+        /// The drive letters in a volume's mount list ("C:", "C: D:\Mount\Data"). Only tokens that are exactly a letter and a colon
+        /// ("X:", or the root "X:\") count: a folder mount point is not a drive letter, and the pieces of a folder path that contains
+        /// spaces ("D:\My x") must not turn into letters (T18, L8). A colon cannot occur in a folder name, so "X:" never comes from a path.
+        /// </summary>
         public static List<string> SplitLetters(string letters)
         {
             List<string> r = new List<string>();
             foreach (string x in (letters ?? "").Split(new char[] { ' ', ',', ';' }, StringSplitOptions.RemoveEmptyEntries))
             {
+                if (!(x.Length == 2 && x[1] == ':') && !(x.Length == 3 && x[1] == ':' && x[2] == '\\')) continue;
                 string n = NormLetter(x);
                 if (n.Length > 0 && !r.Contains(n)) r.Add(n);
             }
@@ -421,9 +429,35 @@ namespace DiskDuplicator
         public string SystemLetter = "";    // drive of the Windows folder ("C:")
         public string ProgramLetter = "";   // drive of this program
         public List<string> LettersInUse = new List<string>();     // all drive letters of the machine, for SetLetter
+        /// <summary>GPT disk GUIDs and MBR signatures (SignatureOf) of every OTHER attached disk, for the duplicate check in Safety.
+        /// Null: not known (some other disk could not be read), and Safety cannot check it (T18, H1).</summary>
+        public List<string> OtherSignatures;
 
         public bool IsDynamic { get { return HasKind(PartKind.Dynamic); } }
         public bool IsStorageSpaces { get { return HasKind(PartKind.StorageSpaces); } }
+
+        /// <summary>The disk holds LVM or software RAID members, or a BitLocker / LUKS container (in a partition or over the whole disk).
+        /// Such a disk is read-only as a whole: a change to one part can break the container that spans the rest (T18, M1).</summary>
+        public bool HasForeignContainer
+        {
+            get
+            {
+                if (Layout == null) return false;
+                if (Layout.WholeDiskFs == FsKind.BitLocker || Layout.WholeDiskFs == FsKind.Luks) return true;
+                foreach (PartEntry p in Layout.Partitions)
+                    if (p.Kind == PartKind.LinuxLvm || p.Kind == PartKind.LinuxRaid || p.Fs == FsKind.BitLocker || p.Fs == FsKind.Luks) return true;
+                return false;
+            }
+        }
+
+        /// <summary>"GPT:{guid}" or "MBR:XXXXXXXX" of a layout; null when it has none (no table, an all-zero GUID or signature).</summary>
+        public static string SignatureOf(DiskLayout l)
+        {
+            if (l == null) return null;
+            if (l.Style == TableStyle.Gpt) return l.DiskGuid != Guid.Empty ? "GPT:" + l.DiskGuid.ToString("D").ToUpperInvariant() : null;
+            if (l.Style == TableStyle.Mbr) return l.MbrSignature != 0 ? "MBR:" + l.MbrSignature.ToString("X8") : null;
+            return null;
+        }
 
         bool HasKind(PartKind k)
         {
@@ -463,32 +497,82 @@ namespace DiskDuplicator
             return false;
         }
 
+        /// <summary>A Valid partition of the layout starts at the offset (a volume can be matched to it).</summary>
+        bool PartitionStartsAt(long offset)
+        {
+            if (Layout == null || offset <= 0) return false;
+            foreach (PartEntry q in Layout.Partitions) if (q.Valid && !q.IsExtended && q.Start == offset) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// The drive letters on this disk that the running Windows or this program needs: the system drive, the drives with a page
+        /// file, the program's drive (each when the disk is flagged for it or a volume of this disk has the letter).
+        /// </summary>
+        List<string> NeededLetters()
+        {
+            List<string> r = new List<string>();
+            string sl = FsRules.NormLetter(SystemLetter);
+            if (sl.Length > 0 && (Disk.IsSystem || AnyVolumeHas(sl))) r.Add(sl);
+            foreach (string pf in Disk.PageFiles) { string pl = DriveOf(pf); if (pl.Length > 0 && !r.Contains(pl)) r.Add(pl); }
+            string gl = FsRules.NormLetter(ProgramLetter);
+            if (gl.Length > 0 && (Disk.HoldsProgram || AnyVolumeHas(gl)) && !r.Contains(gl)) r.Add(gl);
+            return r;
+        }
+
         /// <summary>
         /// Why the running Windows needs this partition (volume.system, volume.boot, volume.pagefile, volume.program), or null.
         /// When the disk is known to hold one of them but the volume cannot be told (no matching letter on this disk), every
-        /// partition of the disk counts as protected. Null also when Disk is unknown: Safety treats that as "cannot check".
+        /// partition of the disk counts as protected. Also every partition when the protection of the disk is not known
+        /// (volume.protection-unknown, T18 H2), or when a needed letter is on a volume of this disk that no partition starts at
+        /// (volume.protected-unmatched, T18 H3). Null also when Disk is unknown (tests only): Safety treats that as "cannot check".
         /// </summary>
         public string ProtectedReason(PartEntry p)
         {
             if (Disk == null || p == null || !p.Valid) return null;
-            VolumeInfo v = VolumeAt(p.Start);
-            List<string> letters = v != null ? FsRules.SplitLetters(v.Letters) : new List<string>();
+            if (!Disk.ProtectionKnown) return "volume.protection-unknown";
+
+            // A needed letter that sits on a volume of this disk, but the volume cannot be placed on a partition of the table.
+            List<string> needed = NeededLetters();
+            foreach (VolumeInfo v in Disk.Volumes)
+            {
+                List<string> vl = FsRules.SplitLetters(v.Letters);
+                foreach (string n in needed)
+                    if (vl.Contains(n) && !PartitionStartsAt(v.Offset)) return "volume.protected-unmatched";
+            }
+            // The boot partition cannot be told on this disk: no EFI system partition, and on MBR no active partition.
+            if (Disk.IsBoot && Layout != null)
+            {
+                bool candidate = false;
+                foreach (PartEntry q in Layout.Partitions)
+                    if (q.Valid && (q.Kind == PartKind.Efi || (Layout.Style == TableStyle.Mbr && q.Active))) candidate = true;
+                if (!candidate) return "volume.protected-unmatched";
+            }
+
+            VolumeInfo own = VolumeAt(p.Start);
+            List<string> letters = own != null ? FsRules.SplitLetters(own.Letters) : new List<string>();
             if (Disk.IsBoot && (p.Kind == PartKind.Efi || (Layout != null && Layout.Style == TableStyle.Mbr && p.Active))) return "volume.boot";
             if (Disk.IsSystem)
             {
                 string sl = FsRules.NormLetter(SystemLetter);
                 if (sl.Length == 0 || !AnyVolumeHas(sl) || letters.Contains(sl)) return "volume.system";
             }
+            else
+            {
+                string sl = FsRules.NormLetter(SystemLetter);
+                if (sl.Length > 0 && letters.Contains(sl)) return "volume.system";
+            }
             foreach (string pf in Disk.PageFiles)
             {
                 string pl = DriveOf(pf);
                 if (pl.Length == 0 || !AnyVolumeHas(pl) || letters.Contains(pl)) return "volume.pagefile";
             }
+            string gl = FsRules.NormLetter(ProgramLetter);
             if (Disk.HoldsProgram)
             {
-                string gl = FsRules.NormLetter(ProgramLetter);
                 if (gl.Length == 0 || !AnyVolumeHas(gl) || letters.Contains(gl)) return "volume.program";
             }
+            else if (gl.Length > 0 && letters.Contains(gl)) return "volume.program";
             return null;
         }
     }
@@ -551,7 +635,7 @@ namespace DiskDuplicator
     {
         public const long MiB = PartSize.MiB;
         public const ulong MbrMaxSectors = 1UL << 32;
-        public const ulong GptHidden = 0x4000000000000000UL;        // GPT basic data attribute bit 62: no drive letter by default
+        public const ulong GptHidden = 0x4000000000000000UL;        // GPT basic data attribute bit 62: hidden (bit 63 is "no drive letter", bit 60 read-only)
 
         /// <summary>Recomputes l.Free exactly as PartLayout does after parsing (same usable range, extended container, 1 MiB alignment).</summary>
         public static void ComputeFree(DiskLayout l)
@@ -815,6 +899,15 @@ namespace DiskDuplicator
             DiskLayout b = ctx.Layout, l = st.Layout;
             int S = l.LogicalSector > 0 ? l.LogicalSector : 512;
 
+            // ---- initialising: only a disk that was read completely and holds nothing (T18, H4)
+            if (op.Kind == OpKind.InitializeDisk)
+            {
+                if (!r.Need("init.read-failed", !b.ReadFailed && !b.Has("read.failed") && !b.Has("read.mbr") && !b.Has("read.open-failed"),
+                    "Every sector the check needs must have been read; a disk with read errors is not initialised.")) return No(op, r);
+                if (!r.Need("init.has-data", b.WholeDiskFs == FsKind.Unknown && !b.HasUnknownData,
+                    "The disk must hold no data: a file system, a container or unknown data was found on it although it has no partition table.")) return No(op, r);
+            }
+
             // ---- the disk
             if (!r.Need("disk.read-only", !ctx.ReadOnly, "The disk must not be read-only.")) return No(op, r);
             if (!r.Need("disk.offline", !ctx.Offline, "The disk must be online.")) return No(op, r);
@@ -823,6 +916,8 @@ namespace DiskDuplicator
             if (!r.Need("disk.dynamic", !ctx.IsDynamic, "Dynamic disks (LDM) are read-only.")) return No(op, r);
             if (!r.Need("disk.storage-spaces", !ctx.IsStorageSpaces, "Storage Spaces members are read-only.")) return No(op, r);
             if (!r.Need("disk.hybrid-mbr", !b.HybridMbr, "Disks with a hybrid MBR are read-only.")) return No(op, r);
+            if (!r.Need("disk.foreign-container", !ctx.HasForeignContainer,
+                "Disks with LVM or RAID members or a BitLocker or LUKS container are read-only as a whole.")) return No(op, r);
             if (!r.Need("disk.style-unknown", l.Style != TableStyle.Unknown, "The partition style must be known (MBR, GPT or not initialised).")) return No(op, r);
             if (!r.Need("disk.superfloppy", !(l.Style == TableStyle.Raw && l.WholeDiskFs != FsKind.Unknown),
                 "A disk with a file system over the whole disk and no partition table is read-only.")) return No(op, r);
@@ -848,6 +943,7 @@ namespace DiskDuplicator
             if (!r.Need("part.foreign-kind", k == PartKind.BasicData,
                 "Only Windows basic data partitions can be changed; Linux, Apple and unknown partition types are read-only.")) return No(op, r);
             if (!r.Need("fs.read-only", !FsRules.IsReadOnlyFs(p.Fs), "Linux file systems, swap, BitLocker and LUKS are recognised only and are read-only.")) return No(op, r);
+            // UnknownData (written, not recognised) is not refused here: it may be deleted or formatted, both Critical (section 3, "RAW / unknown").
             if (!r.Need("fs.unknown", p.Fs != FsKind.Unknown, "The partition's contents must have been examined.")) return No(op, r);
             if (op.Kind != OpKind.SetLabel)
             {
@@ -915,7 +1011,7 @@ namespace DiskDuplicator
 
                 case OpKind.SetLetter:
                 {
-                    if (!r.Need("letter.fs-unsupported", FsRules.IsWindowsFs(p.Fs) || p.Fs == FsKind.Raw, "Only Windows volumes get a drive letter.")) return No(op, r);
+                    if (!r.Need("letter.fs-unsupported", FsRules.IsWindowsFs(p.Fs) || p.Fs == FsKind.Raw || p.Fs == FsKind.UnknownData, "Only Windows volumes get a drive letter.")) return No(op, r);
                     if (generic) return Yes(op, Risk.Low, r);
                     string want = FsRules.NormLetter(op.Letter);
                     if (!r.Need("letter.invalid", want.Length > 0, "The drive letter must be one of C to Z.")) return No(op, r);
@@ -927,7 +1023,7 @@ namespace DiskDuplicator
 
                 case OpKind.RemoveLetter:
                 {
-                    if (!r.Need("letter.fs-unsupported", FsRules.IsWindowsFs(p.Fs) || p.Fs == FsKind.Raw, "Only Windows volumes have a drive letter.")) return No(op, r);
+                    if (!r.Need("letter.fs-unsupported", FsRules.IsWindowsFs(p.Fs) || p.Fs == FsKind.Raw || p.Fs == FsKind.UnknownData, "Only Windows volumes have a drive letter.")) return No(op, r);
                     string cur = st.LetterOf(p);
                     if (!r.Need("letter.none", cur == null || cur.Length > 0, "The volume has no drive letter.")) return No(op, r);
                     return Yes(op, Risk.Low, r);
@@ -971,6 +1067,8 @@ namespace DiskDuplicator
         static OpCheck Initialize(DiskContext ctx, DiskLayout l, PartOp op, bool generic, Rules r)
         {
             if (!r.Need("init.not-raw", l.Style == TableStyle.Raw && l.Partitions.Count == 0, "Only a disk without a partition table can be initialised.")) return No(op, r);
+            if (!r.Need("volume.protection-unknown", ctx.Disk == null || ctx.Disk.ProtectionKnown,
+                "Whether the running Windows needs this disk must be known; it could not be determined.")) return No(op, r);
             if (!r.Need("init.protected-disk", ctx.Disk == null || !ctx.Disk.Protected, "The disk must not be needed by the running Windows.")) return No(op, r);
             if (!generic)
             {
@@ -1083,6 +1181,8 @@ namespace DiskDuplicator
                     long start = op.TargetStart, len = op.TargetLength, end;
                     if (start < 0 || len <= 0 || !PartSize.TryAdd(start, len, out end) || start % S != 0 || len % S != 0) return false;
                     if (l.Style != TableStyle.Gpt && l.Style != TableStyle.Mbr) return false;
+                    // Labels, letters and the "created" mark are kept by start offset: a new partition can never start where one exists (T18, L7).
+                    foreach (PartEntry q in l.Partitions) if (q.Valid && q.Start == start) return false;
                     PartEntry e = new PartEntry();
                     e.FirstLba = (ulong)(start / S); e.SectorCount = (ulong)(len / S);
                     e.Start = start; e.Length = len; e.Valid = true; e.InsideDisk = end <= diskBytes;
@@ -1199,6 +1299,7 @@ namespace DiskDuplicator
         readonly List<PartOp> ops = new List<PartOp>();
         readonly List<PartOp> redo = new List<PartOp>();     // last undone at the end
         PlanState after;
+        int version;
 
         /// <summary>Set by the caller once a verified image of the whole disk exists on another physical disk. Nothing sets it in this version.</summary>
         public bool BackupConfirmed;
@@ -1224,6 +1325,30 @@ namespace DiskDuplicator
         public bool CanUndo { get { return ops.Count > 0; } }
         public bool CanRedo { get { return redo.Count > 0; } }
         public int RedoCount { get { return redo.Count; } }
+        /// <summary>Goes up by one on every change of the queue (add, undo, redo, undo all). A result computed for an older version is stale.</summary>
+        public int Version { get { return version; } }
+
+        /// <summary>Any change of the plan voids the backup confirmation and the typed confirmation text (T18, M6).</summary>
+        void Changed()
+        {
+            version++;
+            BackupConfirmed = false;
+            ConfirmationEntered = "";
+        }
+
+        /// <summary>
+        /// A frozen copy for a background check (T18, H5): same disk, identity and base fingerprint, a private copy of the queue, the same
+        /// confirmations and version. The UI keeps changing the original; nothing changes the copy.
+        /// </summary>
+        public PartPlan Snapshot()
+        {
+            PartPlan c = new PartPlan(context, identity);
+            foreach (PartOp o in ops) c.ops.Add(o != null ? o.Clone() : null);
+            c.BackupConfirmed = BackupConfirmed;
+            c.ConfirmationEntered = ConfirmationEntered;
+            c.version = version;
+            return c;
+        }
 
         /// <summary>The virtual state after all queued operations (a copy; changing it does not change the plan).</summary>
         public PlanState After { get { return Current().Copy(); } }
@@ -1268,6 +1393,7 @@ namespace DiskDuplicator
             ops.Add(n);
             redo.Clear();
             after = next;
+            Changed();
             return c;
         }
 
@@ -1277,6 +1403,7 @@ namespace DiskDuplicator
             redo.Add(ops[ops.Count - 1]);
             ops.RemoveAt(ops.Count - 1);
             after = null;
+            Changed();
             return true;
         }
 
@@ -1292,6 +1419,7 @@ namespace DiskDuplicator
             redo.RemoveAt(redo.Count - 1);
             ops.Add(op);
             after = next;
+            Changed();
             return true;
         }
 
@@ -1301,6 +1429,7 @@ namespace DiskDuplicator
             ops.Clear();
             redo.Clear();
             after = null;
+            Changed();
         }
 
         /// <summary>Highest risk of the queued operations (Info for an empty plan).</summary>
@@ -1327,6 +1456,7 @@ namespace DiskDuplicator
             ops.Add(op);
             redo.Clear();
             after = null;
+            Changed();
         }
 #endif
     }
@@ -1540,7 +1670,7 @@ namespace DiskDuplicator
             {
                 p.Add(new Precondition("pre.backup", "A verified image of the whole disk on another physical disk is required."));
                 string t = Safety.ExpectedConfirmation(ctx);
-                p.Add(new Precondition("pre.confirm-text", t != null ? "The confirmation text must be typed by hand: " + t : "The confirmation text must be typed by hand (it needs the disk's number and model)."));
+                p.Add(new Precondition("pre.confirm-text", t != null ? "The confirmation text must be typed by hand: " + t : "The confirmation text must be typed by hand (it needs the disk's number, model and size)."));
             }
             else if (rep.TotalRisk == Risk.Elevated)
                 p.Add(new Precondition("pre.backup-recommended", "An image of the disk on another physical disk is recommended."));
@@ -1599,12 +1729,15 @@ namespace DiskDuplicator
     /// </summary>
     internal static class Safety
     {
-        /// <summary>What the user must type for a Critical plan: "DISK &lt;number&gt; &lt;model&gt;"; null when the disk is unknown.</summary>
+        /// <summary>What the user must type for a Critical plan: "DISK &lt;number&gt; &lt;model&gt; &lt;size in bytes&gt;" (the model left out when
+        /// unknown), so the text is never just "DISK 3"; null when the disk or its size is unknown.</summary>
         public static string ExpectedConfirmation(DiskContext ctx)
         {
             if (ctx == null || ctx.Disk == null) return null;
+            long size = ctx.Disk.Size > 0 ? ctx.Disk.Size : ctx.Layout != null ? ctx.Layout.DiskSize : 0;
+            if (size <= 0) return null;
             string m = (ctx.Disk.Model ?? "").Trim();
-            return "DISK " + ctx.Disk.Number.ToString(CultureInfo.InvariantCulture) + (m.Length > 0 ? " " + m : "");
+            return "DISK " + ctx.Disk.Number.ToString(CultureInfo.InvariantCulture) + (m.Length > 0 ? " " + m : "") + " " + size.ToString(CultureInfo.InvariantCulture);
         }
 
         static void Add(SafetyReport r, string code, CheckState st, string text) { r.Checks.Add(new PlanCheck(code, st, text)); }
@@ -1620,7 +1753,19 @@ namespace DiskDuplicator
             // Identity: the same physical disk.
             if (plan.Identity == null || nowIdentity == null)
                 Add(r, "safety.identity", CheckState.CannotCheck, "The disk's identity (serial number, model, size, bus) must match the one the plan was made for; it is not known.");
+            else if ((plan.Identity.Serial ?? "").Trim().Length == 0 || (nowIdentity.Serial ?? "").Trim().Length == 0)
+            {
+                Add(r, "safety.identity", CheckState.CannotCheck, "The disk reports no serial number; it cannot be told apart from an identical disk.");
+                r.Checks[r.Checks.Count - 1].TextCode = "safety.identity-noserial";
+            }
             else Add(r, "safety.identity", Of(DiskIdentity.Matches(plan.Identity, nowIdentity)), "The disk's identity (serial number, model, size, bus) must match the one the plan was made for.");
+
+            // No other attached disk may carry the same GPT disk GUID / MBR signature (a clone could be taken for this disk).
+            string sig = DiskContext.SignatureOf(plan.Base);
+            if (now == null || now.OtherSignatures == null)
+                Add(r, "safety.duplicate-signature", CheckState.CannotCheck, "No other disk may have the same disk signature (GPT disk GUID or MBR signature); the other disks are not known.");
+            else if (sig == null) Add(r, "safety.duplicate-signature", CheckState.Passed, "No other disk may have the same disk signature; this disk has none.");
+            else Add(r, "safety.duplicate-signature", Of(!now.OtherSignatures.Contains(sig)), "No other disk may have the same disk signature (" + sig + "); a disk with the same one could be a clone and taken for this one.");
 
             DiskLayout cur = now != null ? now.Layout : null;
             if (cur == null || string.IsNullOrEmpty(cur.Fingerprint) || string.IsNullOrEmpty(plan.BaseFingerprint))
@@ -1642,7 +1787,8 @@ namespace DiskDuplicator
             }
             else
             {
-                Add(r, "safety.disk-type", Of(!now.IsDynamic && !now.IsStorageSpaces), "The disk must be a basic disk (not dynamic, not a Storage Spaces member).");
+                Add(r, "safety.disk-type", Of(!now.IsDynamic && !now.IsStorageSpaces && !now.HasForeignContainer),
+                    "The disk must be a basic disk (not dynamic, not a Storage Spaces member, no LVM, RAID, BitLocker or LUKS container).");
                 if (!now.StateKnown) Add(r, "safety.disk-state", CheckState.CannotCheck, "The disk must be online and writable; its state was not read.");
                 else Add(r, "safety.disk-state", Of(!now.ReadOnly && !now.Offline), "The disk must be online and writable.");
                 Add(r, "safety.job", Of(!now.JobRunning), "No backup, restore or clone may be running.");
@@ -1651,6 +1797,11 @@ namespace DiskDuplicator
             // Protected targets, on the state each operation meets.
             if (now == null || now.Disk == null || cur == null)
                 Add(r, "safety.protected", CheckState.CannotCheck, "No operation may touch a volume the running Windows needs; the disk's volumes are not known.");
+            else if (!now.Disk.ProtectionKnown)
+            {
+                Add(r, "safety.protected", CheckState.CannotCheck, "No operation may touch a volume the running Windows needs; which volumes it needs could not be determined.");
+                r.Checks[r.Checks.Count - 1].TextCode = "safety.protected-unknown";
+            }
             else
             {
                 string hit = null;

@@ -151,6 +151,7 @@ namespace DiskDuplicator
         {
             DiskInfo d = new DiskInfo();
             d.Number = number; d.Model = model; d.Bus = bus; d.Size = size; d.Serial = serial; d.SectorSize = 512;
+            d.ProtectionKnown = true;       // the sample flags are complete by definition
             return d;
         }
 
@@ -161,10 +162,28 @@ namespace DiskDuplicator
             return h;
         }
 
+        /// <summary>An MBR disk with primary partitions { type, startLba, sectorCount }.</summary>
+        static Img Mbr(long size, uint signature, params long[][] parts)
+        {
+            Img m = new Img(size);
+            byte[] mbr = new byte[512];
+            W32(mbr, 440, signature);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                int o = 446 + i * 16;
+                mbr[o + 4] = (byte)parts[i][0]; W32(mbr, o + 8, (uint)parts[i][1]); W32(mbr, o + 12, (uint)parts[i][2]);
+            }
+            mbr[510] = 0x55; mbr[511] = 0xAA;
+            m.Write(0, mbr);
+            return m;
+        }
+
         /// <summary>
-        /// Disk 0: NVMe 1 TB, GPT, EFI + MSR + C: (system) + D: + free space + recovery at the end.
-        /// Disk 1: USB flash drive 64 GB, MBR, one exFAT partition.
-        /// Disk 2: 2 TB hard disk, new and empty (RAW).
+        /// The same three disks as the other screens (MainUi.DemoDisks: number, model, size, bus, letter):
+        /// Disk 0: Samsung 990 PRO 1 TB NVMe, GPT, EFI + MSR + C: (system) + recovery at the end.
+        /// Disk 1: WDC WD20EZBX 2 TB SATA, MBR, D: (data) and unallocated space after it.
+        /// Disk 2: SanDisk Extreme 55AE 500 GB USB, MBR, one exFAT partition E:.
+        /// The health scores are set by the caller from the same sample reports as the disk list.
         /// </summary>
         public static List<PartDemoDisk> Disks()
         {
@@ -172,50 +191,45 @@ namespace DiskDuplicator
 
             long size0 = 1000204886016;
             long totalMiB = size0 / MiB;                      // 953,869 whole MiB
-            long cMiB = 300 * 1024, dMiB = 450 * 1024, recMiB = 1025;
-            long cStart = 117, dStart = cStart + cMiB, recStart = totalMiB - recMiB;
+            long recMiB = 1025, cStart = 117, recStart = totalMiB - recMiB, cMiB = recStart - cStart;
             List<Gp> ps = new List<Gp>();
             ps.Add(new Gp(PartLayout.GuidEfi, 1, 100, "EFI system partition", 1, 0));
             ps.Add(new Gp(PartLayout.GuidMsr, 101, 16, "Microsoft reserved partition", 2, 0));
             ps.Add(new Gp(PartLayout.GuidBasicData, cStart, cMiB, "Basic data partition", 3, 0));
-            ps.Add(new Gp(PartLayout.GuidBasicData, dStart, dMiB, "Basic data partition", 4, 0));
-            ps.Add(new Gp(PartLayout.GuidRecovery, recStart, recMiB, "", 5, 0x8000000000000001UL));
+            ps.Add(new Gp(PartLayout.GuidRecovery, recStart, recMiB, "", 4, 0x8000000000000001UL));
             Img m0 = Gpt(size0, ps);
             PutFs(m0, 1 * MiB, FsKind.Fat32);
             PutFs(m0, cStart * MiB, FsKind.Ntfs);
-            PutFs(m0, dStart * MiB, FsKind.Ntfs);
             PutFs(m0, recStart * MiB, FsKind.Ntfs);
             PartDemoDisk a = new PartDemoDisk();
             a.Disk = Info(0, "Samsung SSD 990 PRO 1TB", "NVMe", size0, "S7DEMO0000000001");
             a.Disk.IsSystem = true; a.Disk.IsBoot = true;
             a.Disk.Volumes.Add(Vol(0, 1 * MiB, 100 * MiB, "", "FAT32", ""));
             a.Disk.Volumes.Add(Vol(0, cStart * MiB, cMiB * MiB, "C:", "NTFS", "Windows"));
-            a.Disk.Volumes.Add(Vol(0, dStart * MiB, dMiB * MiB, "D:", "NTFS", "Data"));
             a.Disk.Volumes.Add(Vol(0, recStart * MiB, recMiB * MiB, "", "NTFS", "Recovery"));
             a.Layout = m0.Parse();
             a.Health = Healthy(a.Disk, 98);
             list.Add(a);
 
-            long size1 = 64023257088;
-            Img m1 = new Img(size1);
-            byte[] mbr = new byte[512];
-            W32(mbr, 440, 0x1C2D3E4F);
-            long sectors1 = size1 / Img.S;
-            mbr[446 + 4] = 0x07; W32(mbr, 446 + 8, 2048); W32(mbr, 446 + 12, (uint)(sectors1 - 2048));
-            mbr[510] = 0x55; mbr[511] = 0xAA;
-            m1.Write(0, mbr);
-            PutFs(m1, 2048L * Img.S, FsKind.ExFat);
+            long size1 = 2000398934016;
+            long dSectors = 1400L * GiB / Img.S;
+            Img m1 = Mbr(size1, 0x1C2D3E4F, new long[] { 0x07, 2048, dSectors });
+            PutFs(m1, 2048L * Img.S, FsKind.Ntfs);
             PartDemoDisk b = new PartDemoDisk();
-            b.Disk = Info(1, "SanDisk Extreme 55AE", "USB", size1, "DEMO-USB-0002");
-            b.Disk.Volumes.Add(Vol(1, 2048L * Img.S, size1 - 2048L * Img.S, "E:", "exFAT", "Flash"));
+            b.Disk = Info(1, "WDC WD20EZBX-00AYRA0", "SATA", size1, "WD-DEMO00000002");
+            b.Disk.Volumes.Add(Vol(1, 2048L * Img.S, dSectors * Img.S, "D:", "NTFS", "Data"));
             b.Layout = m1.Parse();
-            b.Health = null;
+            b.Health = Healthy(b.Disk, 90);
             list.Add(b);
 
-            long size2 = 2000398934016;
+            long size2 = 500107862016;
+            long eSectors = size2 / Img.S - 2048;
+            Img m2 = Mbr(size2, 0x5A4D3C2B, new long[] { 0x07, 2048, eSectors });
+            PutFs(m2, 2048L * Img.S, FsKind.ExFat);
             PartDemoDisk c = new PartDemoDisk();
-            c.Disk = Info(2, "WDC WD20EZBX-00AYRA0", "SATA", size2, "WD-DEMO00000003");
-            c.Layout = new Img(size2).Parse();
+            c.Disk = Info(2, "SanDisk Extreme 55AE", "USB", size2, "DEMO-USB-0003");
+            c.Disk.Volumes.Add(Vol(2, 2048L * Img.S, eSectors * Img.S, "E:", "exFAT", "SanDisk"));
+            c.Layout = m2.Parse();
             c.Health = Healthy(c.Disk, 100);
             list.Add(c);
             return list;

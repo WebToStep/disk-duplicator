@@ -305,6 +305,7 @@ namespace DiskDuplicator
             FreeSpans();
             Fingerprints();
             Odd();
+            T18();
             Expect("every read the parser made was whole sectors", unalignedReads == 0);
             Fuzz();
 
@@ -656,7 +657,8 @@ namespace DiskDuplicator
             Img m = Windows(8L * 1024 * MiB, 512);
             m.FailLba = 1;
             DiskLayout l = Parse(m);
-            Expect("unreadable LBA 1: read.failed issue, backup used, no exception", l.Has("read.failed") && l.UsedBackupGpt && l.Partitions.Count == 4 && !l.Has("parse.internal"), l);
+            Expect("unreadable LBA 1: read.failed issue (an Error since T18), backup used, no exception", l.Has("read.failed") && l.UsedBackupGpt && l.Partitions.Count == 4 &&
+                !l.Has("parse.internal") && l.ReadFailed && l.HasErrors && Severity(l, "read.failed") == IssueSeverity.Error, l);
             m = Windows(8L * 1024 * MiB, 512);
             m.FailLba = 0;
             l = Parse(m);
@@ -678,6 +680,67 @@ namespace DiskDuplicator
             Expect("disk smaller than a sector: issue", l.Has("disk.too-small"));
             l = Parse(new Img(64 * MiB, 512), long.MaxValue, 512, 512);
             Expect("disk size long.MaxValue: no exception", !l.Has("parse.internal") && l.Style == TableStyle.Raw, l);
+        }
+
+        static IssueSeverity Severity(DiskLayout l, string code)
+        {
+            foreach (LayoutIssue i in l.Issues) if (i.Code == code) return i.Severity;
+            return (IssueSeverity)(-1);
+        }
+
+        /// <summary>T18: whole-disk file systems and containers, unknown data on a disk without a table, read failures, unknown
+        /// partition contents, BitLocker To Go.</summary>
+        static void T18()
+        {
+            foreach (FsKind k in new FsKind[] { FsKind.Ext4, FsKind.Ext2, FsKind.Luks, FsKind.Xfs, FsKind.Btrfs, FsKind.Swap, FsKind.BitLocker, FsKind.Ntfs })
+            {
+                Img m = new Img(64 * MiB, 512);
+                PutFs(m, 0, k);
+                DiskLayout l = Parse(m);
+                Expect("T18 whole-disk " + k + ": Raw, WholeDiskFs " + k + ", superfloppy note, no free space", l.Style == TableStyle.Raw && l.WholeDiskFs == k &&
+                    l.Has("disk.superfloppy") && l.Free.Count == 0 && !l.HasUnknownData, l);
+            }
+
+            Img u = new Img(64 * MiB, 512);
+            u.Poke(4096 + 17, 0x5A);
+            DiskLayout ul = Parse(u);
+            Expect("T18 unknown data in the first MiB: Raw, HasUnknownData, disk.unknown-data warning", ul.Style == TableStyle.Raw && ul.HasUnknownData &&
+                ul.WholeDiskFs == FsKind.Unknown && Severity(ul, "disk.unknown-data") == IssueSeverity.Warning && !ul.HasErrors, ul);
+            Img e = new Img(64 * MiB, 512);
+            e.Poke(e.Size - 100, 0x01);
+            DiskLayout el = Parse(e);
+            Expect("T18 unknown data in the last MiB: HasUnknownData", el.Style == TableStyle.Raw && el.HasUnknownData && el.Has("disk.unknown-data"), el);
+            Img mid = new Img(64 * MiB, 512);
+            mid.Poke(32 * MiB, 0x01);
+            DiskLayout ml = Parse(mid);
+            Expect("T18 a byte in the middle only (not looked at): still an empty RAW disk", ml.Style == TableStyle.Raw && !ml.HasUnknownData && ml.Issues.Count == 0, ml);
+            Expect("T18 unknown data changes the fingerprint", ul.Fingerprint != Parse(new Img(64 * MiB, 512)).Fingerprint);
+
+            Img f = new Img(64 * MiB, 512);
+            f.FailLba = f.Sectors - 3;
+            DiskLayout fl = Parse(f);
+            Expect("T18 read failure while checking a RAW disk: read.failed is an Error, ReadFailed set", fl.ReadFailed && Severity(fl, "read.failed") == IssueSeverity.Error && fl.HasErrors, fl);
+
+            // Partition contents: zeros = Raw (blank), anything else unrecognised = UnknownData.
+            List<GP> ps = new List<GP>();
+            ps.Add(new GP(PartLayout.GuidBasicData, 2048, 4095, "blank", 1));
+            ps.Add(new GP(PartLayout.GuidBasicData, 4096, 6143, "junk", 2));
+            ps.Add(new GP(PartLayout.GuidBasicData, 6144, 8191, "junk at 64K", 3));
+            ps.Add(new GP(PartLayout.GuidBasicData, 8192, 10239, "bitlocker to go", 4));
+            Img g = Gpt(64 * MiB, 512, ps);
+            g.Poke(4096L * 512 + 300, 0x77);
+            g.Poke(6144L * 512 + 65536 + 3, 0x01);
+            PutFs(g, 8192L * 512, FsKind.Fat32);
+            byte[] guid = PartLayout.GuidBitLocker.ToByteArray();
+            g.Write(8192L * 512 + 160, guid);
+            DiskLayout gl = Parse(g);
+            Expect("T18 partition contents: blank -> Raw, written but unknown -> UnknownData (also data at 64 KiB)",
+                gl.Partitions.Count == 4 && gl.Partitions[0].Fs == FsKind.Raw && gl.Partitions[1].Fs == FsKind.UnknownData && gl.Partitions[2].Fs == FsKind.UnknownData, gl);
+            Expect("T18 BitLocker To Go: FAT boot sector with the BitLocker identifier GUID -> BitLocker", gl.Partitions[3].Fs == FsKind.BitLocker, gl);
+            byte[] fat = new byte[512];
+            Img plain = new Img(64 * MiB, 512); PutFs(plain, 0, FsKind.Fat32);
+            Buffer.BlockCopy(plain.ReadAt(0, 512), 0, fat, 0, 512);
+            Expect("T18 plain FAT32 boot sector is not BitLocker", PartLayout.BootSectorFs(fat) == FsKind.Fat32 && !PartLayout.HasBitLockerGuid(fat));
         }
 
         // ------------------------------------------------ fuzz

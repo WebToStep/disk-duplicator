@@ -41,6 +41,7 @@ namespace DiskDuplicator
         {
             DiskInfo d = new DiskInfo();
             d.Number = number; d.Model = "Test Disk"; d.Serial = serial; d.Bus = "USB"; d.Size = l.DiskSize; d.SectorSize = l.LogicalSector;
+            d.ProtectionKnown = true;       // T18: every query behind the protection flags succeeded
             return d;
         }
 
@@ -61,6 +62,7 @@ namespace DiskDuplicator
             c.Health = new HealthReport();
             c.Health.Status = 0; c.Health.Score = 100;
             c.StateKnown = true;
+            c.OtherSignatures = new List<string>();       // T18: the other disks are known, none has the same signature
             return c;
         }
 
@@ -143,6 +145,7 @@ namespace DiskDuplicator
                 DryRunCases();
                 SafetyCases();
                 StageOps();
+                T18();
             }
             catch (Exception e)
             {
@@ -173,7 +176,7 @@ namespace DiskDuplicator
                     DiskLayout l = baseL.Clone();
                     l.Partitions[0].Kind = k; l.Partitions[0].Fs = f;
                     List<OpCheck> caps = Capabilities.For(Ctx(l), l.Partitions[0]);
-                    bool w = k == PartKind.BasicData && (FsRules.IsWindowsFs(f) || f == FsKind.Raw);
+                    bool w = k == PartKind.BasicData && (FsRules.IsWindowsFs(f) || f == FsKind.Raw || f == FsKind.UnknownData);
                     Dictionary<OpKind, bool> want = new Dictionary<OpKind, bool>();
                     want[OpKind.DeletePartition] = w;
                     want[OpKind.Format] = w;
@@ -222,19 +225,23 @@ namespace DiskDuplicator
             List<GP> ps = new List<GP>();
             ps.Add(new GP(PartLayout.GuidLinuxData, 2048, 101 * 2048 - 1, "linux", 1));
             ps.Add(new GP(PartLayout.GuidBasicData, 101 * 2048, 201 * 2048 - 1, "ext4 in basic data", 2));
-            ps.Add(new GP(PartLayout.GuidBasicData, 201 * 2048, 301 * 2048 - 1, "bitlocker", 3));
             Img m = PartLayoutTests.Gpt(GiB, 512, ps);
             PartLayoutTests.PutFs(m, 2048L * 512, FsKind.Ext4);
             PartLayoutTests.PutFs(m, 101L * 2048 * 512, FsKind.Ext4);
-            PartLayoutTests.PutFs(m, 201L * 2048 * 512, FsKind.BitLocker);
             DiskLayout x = Parse(m);
             bool allLinux = true, allExt = true, allBl = true;
             foreach (OpCheck c in Capabilities.For(Ctx(x), x.Partitions[0])) if (c.Allowed) allLinux = false;
             foreach (OpCheck c in Capabilities.For(Ctx(x), x.Partitions[1])) if (c.Allowed || (c.Code != "fs.read-only" && c.Code != "stage.not-available")) allExt = false;
-            foreach (OpCheck c in Capabilities.For(Ctx(x), x.Partitions[2])) if (c.Allowed || (c.Code != "fs.read-only" && c.Code != "stage.not-available")) allBl = false;
             Expect("ext4 on a Linux partition: every operation refused", x.Partitions[0].Fs == FsKind.Ext4 && allLinux);
             Expect("ext4 in a basic data partition: every operation refused (fs.read-only)", x.Partitions[1].Fs == FsKind.Ext4 && allExt);
-            Expect("BitLocker: every operation refused (fs.read-only)", x.Partitions[2].Fs == FsKind.BitLocker && allBl);
+            // T18 (M1): a BitLocker partition makes the whole disk read-only, so the code is now disk.foreign-container (was fs.read-only).
+            List<GP> bps = new List<GP>();
+            bps.Add(new GP(PartLayout.GuidBasicData, 2048, 101 * 2048 - 1, "bitlocker", 1));
+            Img bm = PartLayoutTests.Gpt(GiB, 512, bps);
+            PartLayoutTests.PutFs(bm, 2048L * 512, FsKind.BitLocker);
+            DiskLayout bx = Parse(bm);
+            foreach (OpCheck c in Capabilities.For(Ctx(bx), bx.Partitions[0])) if (c.Allowed || (c.Code != "disk.foreign-container" && c.Code != "stage.not-available")) allBl = false;
+            Expect("BitLocker: every operation refused (disk.foreign-container since T18)", bx.Partitions[0].Fs == FsKind.BitLocker && allBl);
 
             List<GP> dyn = new List<GP>();
             dyn.Add(new GP(PartLayout.GuidLdmMeta, 2048, 4095, "", 1));
@@ -364,7 +371,8 @@ namespace DiskDuplicator
             Img sf = new Img(64 * MiB, 512);
             PartLayoutTests.PutFs(sf, 0, FsKind.Ntfs);
             DiskLayout super = Parse(sf);
-            Expect("superfloppy: initialise refused (disk.superfloppy)", Refused(Find(Capabilities.ForDisk(Ctx(super)), OpKind.InitializeDisk), "disk.superfloppy"));
+            Expect("superfloppy: initialise refused (init.has-data since T18; was disk.superfloppy)", Refused(Find(Capabilities.ForDisk(Ctx(super)), OpKind.InitializeDisk), "init.has-data"));
+            Expect("superfloppy: create refused (disk.superfloppy)", Refused(Capabilities.Check(Ctx(super), null, PartOp.Create(MiB, MiB)), "disk.superfloppy"));
             DiskLayout tb3 = Parse(new Img(3000L * 1000 * 1000 * 1000, 512));
             PartPlan p3 = new PartPlan(Ctx(tb3));
             Expect("RAW 3 TB: MBR refused (init.mbr-too-large), GPT allowed", Refused(p3.Add(PartOp.Initialize(TableStyle.Mbr)), "init.mbr-too-large") &&
@@ -674,7 +682,7 @@ namespace DiskDuplicator
             DiskContext c = Ctx(l);
             PartEntry p1 = l.Partitions[0];
             List<PartOp> forged = new List<PartOp>();
-            forged.Add(PartOp.Create(p1.Start, 10 * MiB));
+            forged.Add(PartOp.Create(p1.Start + MiB, 10 * MiB));      // T18: inside p1, not at its start (a create AT a start is not applied at all)
             DryRunReport r = DryRun.Run(c, forged);
             Expect("dry run, forged create over a partition: step refused (create.not-free), result overlap found",
                 !r.Ok && !r.Steps[0].Allowed && r.Steps[0].Applied && r.Has("create.not-free", CheckState.Failed) && r.Has("result.overlap", CheckState.Failed) &&
@@ -817,13 +825,17 @@ namespace DiskDuplicator
             PartPlan crit = new PartPlan(c);
             crit.Add(PartOp.Delete(l.Partitions[0]));
             r = Safety.Check(crit, c, id);
-            Expect("safety: Critical without backup and confirmation fails", r.Verdict == SafetyVerdict.Failed && Only(r, "safety.backup", "safety.confirm", "safety.feature") &&
-                r.ExpectedConfirmation == "DISK 3 Test Disk", r.Text());
+            Expect("safety: Critical without backup and confirmation fails; the text holds number, model and size in bytes",
+                r.Verdict == SafetyVerdict.Failed && Only(r, "safety.backup", "safety.confirm", "safety.feature") &&
+                r.ExpectedConfirmation == "DISK 3 Test Disk " + l.DiskSize, r.Text());
             crit.BackupConfirmed = true;
-            crit.ConfirmationEntered = "disk 3 test disk";
+            crit.ConfirmationEntered = "disk 3 test disk " + l.DiskSize;
             r = Safety.Check(crit, c, id);
             Expect("safety: confirmation text must match exactly", r.Verdict == SafetyVerdict.Failed && Only(r, "safety.confirm", "safety.feature"), r.Text());
             crit.ConfirmationEntered = "DISK 3 Test Disk";
+            r = Safety.Check(crit, c, id);
+            Expect("safety: \"DISK 3 Test Disk\" without the size is not enough (T18)", r.Get("safety.confirm").State == CheckState.Failed, r.Text());
+            crit.ConfirmationEntered = "DISK 3 Test Disk " + l.DiskSize;
             r = Safety.Check(crit, c, id);
             Expect("safety: Critical with backup and confirmation still blocked (not enabled)", r.Verdict == SafetyVerdict.NotEnabled && !r.CanExecute && Only(r, "safety.feature"), r.Text());
 
@@ -894,6 +906,212 @@ namespace DiskDuplicator
                 if (!Refused(a, "stage.not-available") || !Refused(b, "stage.not-available") || PartFeatures.Enabled(k)) { bad++; if (first == null) first = Show(a) + " / " + Show(b); }
             }
             Expect("stage 7/8 operations (move, merge, split, copy, extend from neighbour, MBR<->GPT): all refused, none queued", bad == 0 && plan.Ops.Count == 0, first);
+        }
+
+        // ------------------------------------------------ T18: findings of the security audit
+
+        static bool AllRefused(List<OpCheck> list, string code, out string first)
+        {
+            first = null;
+            foreach (OpCheck c in list)
+                if (c.Allowed || (c.Code != code && c.Code != "stage.not-available")) { if (first == null) first = c.ToString(); }
+            return first == null;
+        }
+
+        static void T18()
+        {
+            string first;
+
+            // H4: a disk without a table that holds a file system, a container or unknown data cannot be initialised; nor after a read error.
+            foreach (FsKind k in new FsKind[] { FsKind.Ext4, FsKind.Luks, FsKind.Xfs, FsKind.Btrfs, FsKind.Swap })
+            {
+                Img m = new Img(256 * MiB, 512);
+                PartLayoutTests.PutFs(m, 0, k);
+                DiskLayout l = Parse(m);
+                OpCheck init = Find(Capabilities.ForDisk(Ctx(l)), OpKind.InitializeDisk);
+                Expect("T18 whole-disk " + k + ": not initializable (init.has-data)", l.WholeDiskFs == k && Refused(init, "init.has-data"), Show(init) + "\n" + l.Summary());
+            }
+            Img ud = new Img(256 * MiB, 512);
+            ud.Poke(512 * 7 + 3, 0xC3);
+            DiskLayout udl = Parse(ud);
+            PartPlan up = new PartPlan(Ctx(udl));
+            Expect("T18 unknown non-zero data, no table: not initializable (init.has-data), planner queues nothing",
+                udl.HasUnknownData && Refused(Find(Capabilities.ForDisk(Ctx(udl)), OpKind.InitializeDisk), "init.has-data") &&
+                Refused(up.Add(PartOp.Initialize(TableStyle.Gpt)), "init.has-data") && up.Ops.Count == 0, udl.Summary());
+            Img rf = new Img(256 * MiB, 512);
+            rf.FailLba = rf.Sectors - 1;
+            DiskLayout rfl = Parse(rf);
+            Expect("T18 read failure: an Error in the layout, init refused (init.read-failed)", rfl.HasErrors &&
+                Refused(Find(Capabilities.ForDisk(Ctx(rfl)), OpKind.InitializeDisk), "init.read-failed"), rfl.Summary());
+            Img gpt = PartLayoutTests.Windows(8 * GiB, 512);
+            gpt.FailLba = 1;
+            DiskLayout gfl = Parse(gpt);
+            Expect("T18 read failure while parsing a GPT: every operation refused (table.damaged)",
+                AllRefused(Capabilities.For(Ctx(gfl), gfl.Partitions[2]), "table.damaged", out first), first);
+            DiskLayout empty = Parse(new Img(256 * MiB, 512));
+            Expect("T18 an all-zero disk is still initializable (Critical)", Allowed(Find(Capabilities.ForDisk(Ctx(empty)), OpKind.InitializeDisk), Risk.Critical));
+
+            // H1: identity without serial numbers; duplicate disk signatures.
+            DiskLayout l2 = Parse(GptTwoImg(100, FsKind.Ntfs));
+            DiskContext a = Full(l2);
+            a.Disk.Serial = "";
+            PartPlan pa = new PartPlan(a);
+            pa.Add(PartOp.CreateIn(l2.Free[0], 10 * MiB));
+            DiskInfo twin = Disk(l2, 4, "");
+            SafetyReport sr = Safety.Check(pa, a, DiskIdentity.Of(twin));
+            Expect("T18 two serial-less disks with the same model, size and fingerprint: identity cannot be checked -> Safety fails",
+                sr.Verdict == SafetyVerdict.Failed && sr.Get("safety.identity").State == CheckState.CannotCheck && sr.Get("safety.identity").TextCode == "safety.identity-noserial" &&
+                sr.Get("safety.fingerprint").State == CheckState.Passed, sr.Text());
+            DiskContext b = Full(l2);
+            PartPlan pb = new PartPlan(b);
+            pb.Add(PartOp.CreateIn(l2.Free[0], 10 * MiB));
+            DiskIdentity bid = DiskIdentity.Of(b.Disk);
+            string sig = DiskContext.SignatureOf(l2);
+            b.OtherSignatures = new List<string>(new string[] { "MBR:12345678", sig });
+            sr = Safety.Check(pb, b, bid);
+            Expect("T18 the same GPT disk GUID on another disk: safety.duplicate-signature fails", sig != null && sig.StartsWith("GPT:", StringComparison.Ordinal) &&
+                sr.Verdict == SafetyVerdict.Failed && Only(sr, "safety.duplicate-signature", "safety.feature"), sr.Text());
+            b.OtherSignatures = null;
+            sr = Safety.Check(pb, b, bid);
+            Expect("T18 signatures of the other disks unknown: cannot check -> Safety fails", sr.Verdict == SafetyVerdict.Failed &&
+                sr.Get("safety.duplicate-signature").State == CheckState.CannotCheck && Only(sr, "safety.duplicate-signature", "safety.feature"), sr.Text());
+            b.OtherSignatures = new List<string>(new string[] { "MBR:12345678" });
+            Expect("T18 other disks with other signatures: passes", Safety.Check(pb, b, bid).Verdict == SafetyVerdict.NotEnabled);
+            DiskLayout mbrl = Parse(MbrPrimaries(2));
+            Expect("T18 MBR signature string", DiskContext.SignatureOf(mbrl) == "MBR:A1B2C3D4" && DiskContext.SignatureOf(Parse(new Img(64 * MiB, 512))) == null);
+
+            // H2: protection not known.
+            DiskContext pu = Full(l2);
+            pu.Disk.ProtectionKnown = false;
+            bool allProt = true;
+            foreach (PartEntry p in l2.Partitions)
+                foreach (OpKind k in new OpKind[] { OpKind.DeletePartition, OpKind.Format, OpKind.Shrink, OpKind.SetLetter, OpKind.RemoveLetter, OpKind.Hide })
+                    if (!Refused(Find(Capabilities.For(pu, p), k), "volume.protection-unknown")) allProt = false;
+            Expect("T18 ProtectionKnown = false: every partition protected (volume.protection-unknown)", allProt && pu.ProtectedReason(l2.Partitions[0]) == "volume.protection-unknown");
+            PartPlan ppu = new PartPlan(pu);
+            ppu.Add(PartOp.CreateIn(l2.Free[0], 10 * MiB));
+            sr = Safety.Check(ppu, pu, DiskIdentity.Of(pu.Disk));
+            Expect("T18 ProtectionKnown = false: safety.protected cannot be checked -> Safety fails", sr.Verdict == SafetyVerdict.Failed &&
+                sr.Get("safety.protected").State == CheckState.CannotCheck && Only(sr, "safety.protected", "safety.feature"), sr.Text());
+            DiskLayout rawl = Parse(new Img(GiB, 512));
+            DiskContext rawc = Full(rawl);
+            rawc.Disk.ProtectionKnown = false;
+            Expect("T18 ProtectionKnown = false: initialise refused", Refused(Find(Capabilities.ForDisk(rawc), OpKind.InitializeDisk), "volume.protection-unknown"));
+
+            // H3: a needed letter on this disk on a volume that starts where no partition starts.
+            DiskContext un = Full(l2);
+            un.Disk.IsSystem = true;
+            un.Disk.Volumes[0].Letters = "D:";
+            VolumeInfo stray = Vol(l2.Partitions[0], "C:", "NTFS", "Windows");
+            stray.Offset = l2.Partitions[1].End + 5 * MiB;
+            un.Disk.Volumes.Add(stray);
+            bool allUn = true;
+            foreach (PartEntry p in l2.Partitions) if (!Refused(Find(Capabilities.For(un, p), OpKind.DeletePartition), "volume.protected-unmatched")) allUn = false;
+            Expect("T18 system letter on a volume of this disk that matches no partition: every partition protected (volume.protected-unmatched)", allUn);
+            un.Disk.Volumes.Remove(stray);
+            stray.Offset = 0;
+            un.Disk.Volumes.Add(stray);
+            Expect("T18 ... also when the volume's offset is 0 / unknown", Refused(Find(Capabilities.For(un, l2.Partitions[1]), OpKind.Format), "volume.protected-unmatched"));
+            DiskContext pg = Full(l2);
+            pg.Disk.Volumes[1].Letters = "E:";
+            pg.Disk.PageFiles.Add(@"E:\pagefile.sys");
+            Expect("T18 page file letter matched to its partition: only that one protected", Refused(Find(Capabilities.For(pg, l2.Partitions[1]), OpKind.DeletePartition), "volume.pagefile") &&
+                Allowed(Find(Capabilities.For(pg, l2.Partitions[0]), OpKind.DeletePartition), Risk.Critical));
+            pg.Disk.Volumes[1].Offset = l2.Partitions[1].Start + MiB;
+            Expect("T18 page file letter on a volume that no partition starts at: every partition protected",
+                Refused(Find(Capabilities.For(pg, l2.Partitions[0]), OpKind.DeletePartition), "volume.protected-unmatched"));
+
+            // M1: LVM, RAID, BitLocker, LUKS make the whole disk read-only.
+            object[][] foreign = {
+                new object[] { "LVM", PartLayout.GuidLinuxLvm, FsKind.Unknown }, new object[] { "RAID", PartLayout.GuidLinuxRaid, FsKind.Unknown },
+                new object[] { "BitLocker", PartLayout.GuidBasicData, FsKind.BitLocker }, new object[] { "LUKS", PartLayout.GuidLinuxData, FsKind.Luks } };
+            foreach (object[] fo in foreign)
+            {
+                List<GP> ps = new List<GP>();
+                ps.Add(new GP(PartLayout.GuidBasicData, 2048, 101 * 2048 - 1, "ntfs", 1));
+                ps.Add(new GP((Guid)fo[1], 101 * 2048, 201 * 2048 - 1, "foreign", 2));
+                Img m = PartLayoutTests.Gpt(GiB, 512, ps);
+                PartLayoutTests.PutFs(m, 2048L * 512, FsKind.Ntfs);
+                if ((FsKind)fo[2] != FsKind.Unknown) PartLayoutTests.PutFs(m, 101L * 2048 * 512, (FsKind)fo[2]);
+                DiskLayout l = Parse(m);
+                DiskContext fc = Full(l);
+                List<OpCheck> all = new List<OpCheck>();
+                all.AddRange(Capabilities.For(fc, l.Partitions[0]));
+                all.AddRange(Capabilities.For(fc, l.Free[0]));
+                Expect("T18 disk with " + fo[0] + ": every write refused, also on the NTFS partition and the free space (disk.foreign-container)",
+                    fc.HasForeignContainer && AllRefused(all, "disk.foreign-container", out first), first);
+                PartPlan fp = new PartPlan(fc);
+                fp.InjectUncheckedForTest(PartOp.CreateIn(l.Free[0], 10 * MiB));
+                sr = Safety.Check(fp, fc, DiskIdentity.Of(fc.Disk));
+                Expect("T18 disk with " + fo[0] + ": safety.disk-type fails", sr.Verdict == SafetyVerdict.Failed && sr.Get("safety.disk-type").State == CheckState.Failed, sr.Text());
+            }
+            Img lw = new Img(GiB, 512);
+            PartLayoutTests.PutFs(lw, 0, FsKind.Luks);
+            DiskContext lwc = Full(Parse(lw));
+            Expect("T18 LUKS over the whole disk: a foreign container, initialise refused", lwc.HasForeignContainer &&
+                !Find(Capabilities.ForDisk(lwc), OpKind.InitializeDisk).Allowed);
+
+            // M3: unknown contents are labelled UnknownData and stay formattable (Critical).
+            List<GP> ups = new List<GP>();
+            ups.Add(new GP(PartLayout.GuidBasicData, 2048, 101 * 2048 - 1, "junk", 1));
+            Img um = PartLayoutTests.Gpt(GiB, 512, ups);
+            um.Poke(2048L * 512 + 9, 0x42);
+            DiskLayout ul = Parse(um);
+            List<OpCheck> uc = Capabilities.For(Ctx(ul), ul.Partitions[0]);
+            Expect("T18 unknown contents: UnknownData; format and delete allowed as Critical, label refused, shrink refused",
+                ul.Partitions[0].Fs == FsKind.UnknownData && Allowed(Find(uc, OpKind.Format), Risk.Critical) && Allowed(Find(uc, OpKind.DeletePartition), Risk.Critical) &&
+                Refused(Find(uc, OpKind.SetLabel), "label.fs-unsupported") && Refused(Find(uc, OpKind.Shrink), "fs.shrink-unsupported") &&
+                Allowed(Capabilities.Check(Ctx(ul), null, PartOp.FormatAs(ul.Partitions[0], FsKind.Ntfs, 0, "X")), Risk.Critical), ShowAll(uc));
+
+            // M6: any change of the plan voids the backup confirmation and the typed text; the version goes up.
+            DiskContext mc = Full(l2);
+            PartPlan mp = new PartPlan(mc);
+            int v0 = mp.Version;
+            Func<bool> armed = delegate { mp.BackupConfirmed = true; mp.ConfirmationEntered = Safety.ExpectedConfirmation(mc); return true; };
+            armed();
+            mp.Add(PartOp.Delete(l2.Partitions[1]));
+            bool afterAdd = !mp.BackupConfirmed && mp.ConfirmationEntered == "" && mp.Version == v0 + 1;
+            armed(); mp.Undo();
+            bool afterUndo = !mp.BackupConfirmed && mp.ConfirmationEntered == "" && mp.Version == v0 + 2;
+            armed(); mp.Redo();
+            bool afterRedo = !mp.BackupConfirmed && mp.ConfirmationEntered == "" && mp.Version == v0 + 3;
+            armed(); mp.UndoAll();
+            bool afterAll = !mp.BackupConfirmed && mp.ConfirmationEntered == "" && mp.Version == v0 + 4;
+            armed();
+            bool refused = !mp.Add(PartOp.Shrink(l2.Partitions[0], 0)).Allowed;
+            bool keptOnRefusal = mp.BackupConfirmed && mp.Version == v0 + 4;
+            Expect("T18 backup/confirmation reset and version up after Add, Undo, Redo, Undo all; kept when an op is refused",
+                afterAdd && afterUndo && afterRedo && afterAll && refused && keptOnRefusal,
+                afterAdd + " " + afterUndo + " " + afterRedo + " " + afterAll + " " + refused + " " + keptOnRefusal + " v" + mp.Version);
+            string conf = Safety.ExpectedConfirmation(mc);
+            Expect("T18 confirmation text holds the size in bytes", conf == "DISK 3 Test Disk " + l2.DiskSize && conf != "DISK 3");
+            DiskContext nm = Full(l2);
+            nm.Disk.Model = "";
+            Expect("T18 confirmation text without a model is still more than the number", Safety.ExpectedConfirmation(nm) == "DISK 3 " + l2.DiskSize);
+
+            // H5: the snapshot for a background check is independent of later changes.
+            PartPlan sp = new PartPlan(mc);
+            sp.Add(PartOp.Delete(l2.Partitions[1]));
+            PartPlan frozen = sp.Snapshot();
+            sp.Add(PartOp.Extend(l2.Partitions[0], 400 * MiB));
+            sp.Undo(); sp.Undo();
+            Expect("T18 snapshot keeps its own queue and version while the plan changes", frozen.Ops.Count == 1 && frozen.Ops[0].Kind == OpKind.DeletePartition &&
+                frozen.Version == 1 && sp.Version == 4 && sp.Ops.Count == 0 && frozen.BaseFingerprint == sp.BaseFingerprint);
+
+            // L7: a create at a start where a partition exists is never applied.
+            PlanState st = PlanState.From(Ctx(l2));
+            int before = st.Layout.Partitions.Count;
+            bool applied = PlanApply.Apply(st, PartOp.Create(l2.Partitions[1].Start, 10 * MiB));
+            DryRunReport dr = DryRun.Run(Ctx(l2), new List<PartOp>(new PartOp[] { PartOp.Create(l2.Partitions[0].Start, MiB) }));
+            Expect("T18 create at the start of an existing partition: apply fails, dry run step not applied",
+                !applied && st.Layout.Partitions.Count == before && !dr.Steps[0].Applied && !dr.Ok, dr.Text());
+
+            // L8: folder mount paths are not drive letters.
+            List<string> sl = FsRules.SplitLetters(@"D: E:\Mount x F:\ G:\My Folder\H y");
+            Expect("T18 SplitLetters takes only X: and X:\\ tokens (folder mount paths ignored)", sl.Count == 2 && sl[0] == "D:" && sl[1] == "F:", string.Join(",", sl.ToArray()));
+            DiskContext lc = Full(l2);
+            lc.Disk.Volumes[0].Letters = @"E:\Mounts\x y";
+            Expect("T18 a volume mounted only in a folder has no letter in the plan", PlanState.From(lc).LetterOf(l2.Partitions[0]) == "");
         }
     }
 }
