@@ -34,6 +34,7 @@ namespace DiskDuplicator
             set { cancel = value; RawDevice.CancelToken = value; }
         }
         public Action<string> Log;
+        public volatile int Stage;      // 0 a single pass; 1 and 2 while a restore with a check first runs its two passes
         public volatile int Phase;      // 0 copying, 1 reading the target back; Report restarts from 0 in phase 1
         long done, total;
         public long Done { get { return Volatile.Read(ref done); } }
@@ -234,8 +235,10 @@ namespace DiskDuplicator
                         // T11: the target is erased as soon as it is opened, so a damaged or incomplete image must be found before
                         // that. A disk that can never be written is refused first, not after the whole image has been read.
                         if (IsDisk(spec.Target)) CheckTargetDisk(spec);
+                        ctx.Stage = 1;
                         ctx.Log(L.T("log.stage1"));
                         Engine.Restore(spec.Source, spec.Password, null, ctx);      // stops here on any damage or on cancel: nothing opened
+                        ctx.Stage = 2;
                         ctx.Log(L.T("log.stage2"));
                     }
                     Engine.Restore(spec.Source, spec.Password, delegate(long size)

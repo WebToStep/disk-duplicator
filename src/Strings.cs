@@ -185,6 +185,8 @@ namespace DiskDuplicator
             A("run.verify", "Verifying image", "Проверка образа");
             A("run.preparing", "Preparing…", "Подготовка…");
             A("run.working", "In progress", "Выполняется");
+            A("run.stage1", "Stage 1 of 2: checking the image", "Этап 1 из 2: проверка образа");
+            A("run.stage2", "Stage 2 of 2: writing", "Этап 2 из 2: запись");
             A("run.stopping", "Stopping…", "Остановка…");
             A("run.done", "Completed", "Завершено");
             A("run.failed", "Failed", "Ошибка");
