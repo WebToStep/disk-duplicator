@@ -305,7 +305,8 @@ namespace DiskDuplicator
                                      "Компьютер не выключен: задание завершилось с предупреждениями. Сначала проверьте их.");
             A("log.restored", "The disk has been written. Image integrity confirmed.", "Диск записан. Целостность образа подтверждена.");
             A("log.verified", "The image is intact.", "Образ цел.");
-            A("perf.line", "Time by stage: {0}; total {1} s, {2}/s", "Время по этапам: {0}; всего {1} с, {2}/с");
+            A("perf.line", "Time by stage: {0}; total {1} s, {2}/s (the stages run at the same time; each % is the stage's busy share of the total)",
+                           "Время по этапам: {0}; всего {1} с, {2}/с (этапы идут одновременно; % — доля общего времени, когда этап был занят)");
             A("perf.read", "reading {0} s ({1} %)", "чтение {0} с ({1} %)");
             A("perf.read.sp", "reading {0} s ({1} %, {2}/s)", "чтение {0} с ({1} %, {2}/с)");
             A("perf.imageread", "reading the image {0} s ({1} %)", "чтение образа {0} с ({1} %)");

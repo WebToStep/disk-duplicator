@@ -33,19 +33,130 @@ Check 'backup plain uncompressed' ((Run @('backup',"`"$src`"","`"$Dir\b.ddup`"",
 Check 'restore plain' ((Run @('restore',"`"$Dir\b.ddup`"","`"$Dir\b.out`"")) -eq 0)
 Check 'plain data identical' ((Hash "$Dir\b.out") -eq $h)
 
-# P1: the log of a finished job has one "time by stage" line; the stage percentages are of the wall time of the job (so each is 0..100 and together at most about 100).
+# P1: the log of a finished job has one "time by stage" line; each stage percentage is its busy share of the wall time of the job,
+# so each is 0..100. P2: the stages run at the same time (a pipeline), so together they may exceed 100.
 function StageLine($f, $re) {
     if (-not (Test-Path $f)) { return $false }
     $m = [regex]::Match((Get-Content $f -Raw), $re)
     if (-not $m.Success) { return $false }
-    $sum = 0
-    for ($k = 1; $k -lt $m.Groups.Count; $k++) { $v = [int]$m.Groups[$k].Value; if ($v -lt 0 -or $v -gt 100) { return $false }; $sum += $v }
-    $sum -le 103
+    for ($k = 1; $k -lt $m.Groups.Count; $k++) { $v = [int]$m.Groups[$k].Value; if ($v -lt 0 -or $v -gt 100) { return $false } }
+    $true
 }
 $num = '[0-9]+[.,]?[0-9]*'
 Check 'P1 backup: log has the time-by-stage line with sane percentages' (((Run @('backup',"`"$src`"","`"$Dir\p1.ddup`"",'--password','"s3cret pass"','--lang','en','--log',"`"$Dir\p1b.log`"")) -eq 0) -and (StageLine "$Dir\p1b.log" "Time by stage: reading $num s \((\d+) %, [^)]*/s\), encoding [^\r\n]*? $num s \((\d+) %\), writing $num s \((\d+) %, [^)]*/s\); total $num s, [^\r\n]*/s"))
 Check 'P1 restore: log has the time-by-stage line with sane percentages' (((Run @('restore',"`"$Dir\p1.ddup`"","`"$Dir\p1.out`"",'--password','"s3cret pass"','--lang','en','--log',"`"$Dir\p1r.log`"")) -eq 0) -and (StageLine "$Dir\p1r.log" "Time by stage: reading the image $num s \((\d+) %, [^)]*/s\), decoding $num s \((\d+) %\), writing $num s \((\d+) %, [^)]*/s\); total $num s, [^\r\n]*/s") -and ((Hash "$Dir\p1.out") -eq $h))
 Remove-Item "$Dir\p1.ddup","$Dir\p1.out" -ErrorAction SilentlyContinue
+
+# P2: backup, clone, restore and verify run as pipelines: the source (or the image) is read, chunks are encoded (decoded) and
+# the target (or the image) is written at the same time, in chunk order. The self-test runs the jobs in this process: items in
+# order, errors of every stage passed on as the same exception (the first in chunk order wins), cancel, progress, no deadlock
+# when a stage dies, no thread or open file left after a job.
+function P2Has($f, $s) { (Test-Path $f) -and (Get-Content $f -Raw).Contains($s) }
+Check 'P2 pipeline self-test: order, errors, cancel, progress, no deadlock, nothing left behind' (((Run @('pipeline-selftest',"`"$Dir`"",'--log',"`"$Dir\p2s.log`"")) -eq 0) -and (P2Has "$Dir\p2s.log" 'selftest OK'))
+# Overlap, measured with slow devices: DDUP_TEST_READ_DELAY_MS / DDUP_TEST_WRITE_DELAY_MS make every read of the source or the
+# image and every write of the target or of a chunk's records take that long more. One after the other, K chunks with a read and
+# a write of d ms each take 2*K*d; overlapped about (K+1)*d. The job time is the "total" of the time-by-stage line.
+$K = 20; $d = 50
+$ov = "$Dir\ov.bin"
+$fs = [IO.File]::Create($ov); $rnd2 = New-Object Random 5
+for ($i = 0; $i -lt $K; $i++) { $rnd2.NextBytes($b); $fs.Write($b, 0, $b.Length) }
+$fs.Close()
+$hov = Hash $ov
+function JobSeconds($f) {
+    if (-not (Test-Path $f)) { return -1 }
+    $m = [regex]::Match((Get-Content $f -Raw), 'Time by stage: .*; total ([0-9]+[.,]?[0-9]*) s,')
+    if (-not $m.Success) { return -1 }
+    [double]::Parse($m.Groups[1].Value.Replace(',', '.'), [Globalization.CultureInfo]::InvariantCulture)
+}
+$lo = $K * $d / 1000.0 * 0.95; $hi = 1.5 * $K * $d / 1000.0
+try {
+    Check 'P2 overlap: image for the restore made (no delays)' ((Run @('backup',"`"$ov`"","`"$Dir\ov.ddup`"")) -eq 0)
+    $env:DDUP_TEST_READ_DELAY_MS = "$d"; $env:DDUP_TEST_WRITE_DELAY_MS = "$d"
+    $null = Run @('backup',"`"$ov`"","`"$Dir\ov2.ddup`"",'--lang','en','--log',"`"$Dir\ov1.log`"")
+    $t1 = JobSeconds "$Dir\ov1.log"
+    Check "P2 overlap: backup of $K chunks, read and write $d ms each: $t1 s (one after the other: $(2 * $K * $d / 1000.0) s; limit $hi s)" (($t1 -ge $lo) -and ($t1 -lt $hi))
+    $null = Run @('clone',"`"$ov`"","`"$Dir\ov.out`"",'--lang','en','--log',"`"$Dir\ov2.log`"")
+    $t2 = JobSeconds "$Dir\ov2.log"
+    Check "P2 overlap: clone of $K chunks, read and write $d ms each: $t2 s (limit $hi s)" (($t2 -ge $lo) -and ($t2 -lt $hi) -and ((Hash "$Dir\ov.out") -eq $hov))
+    $null = Run @('restore',"`"$Dir\ov.ddup`"","`"$Dir\ov3.out`"",'--lang','en','--log',"`"$Dir\ov3.log`"")
+    $t3 = JobSeconds "$Dir\ov3.log"
+    Check "P2 overlap: restore of $K chunks, read and write $d ms each: $t3 s (limit $hi s)" (($t3 -ge $lo) -and ($t3 -lt $hi) -and ((Hash "$Dir\ov3.out") -eq $hov))
+} finally { Remove-Item Env:\DDUP_TEST_READ_DELAY_MS, Env:\DDUP_TEST_WRITE_DELAY_MS -ErrorAction SilentlyContinue }
+Check 'P2 overlap: the image made with delays restores identical' (((Run @('restore',"`"$Dir\ov2.ddup`"","`"$Dir\ov4.out`"")) -eq 0) -and ((Hash "$Dir\ov4.out") -eq $hov))
+Remove-Item "$Dir\ov*" -ErrorAction SilentlyContinue
+
+# Records of an unencrypted, uncompressed image against what the format prescribes for the source (worked out here from the
+# source bytes, not by the program): one RAW record per chunk that is not all zeros, its payload the chunk itself; maximal runs
+# of zero chunks as one ZERO record and of free chunks as one FREE record, at their first chunk with their count; END with the
+# number of chunks. $free: free areas of the source (offset, length; DDUP_TEST_VSS_OLDFREE), read as zeros and skipped.
+function ImageRecords($f) {
+    $bytes = [IO.File]::ReadAllBytes($f); $p = 128; $l = New-Object Collections.ArrayList
+    $sha = [Security.Cryptography.SHA256]::Create()
+    while ($p -lt $bytes.Length) {
+        $t = $bytes[$p]; $i = [BitConverter]::ToInt64($bytes, $p + 1); $n = [BitConverter]::ToInt32($bytes, $p + 9)
+        if ($t -eq 1) { [void]$l.Add("RAW $i $n " + [BitConverter]::ToString($sha.ComputeHash($bytes, $p + 13, $n))) }
+        elseif ($t -eq 3 -or $t -eq 4) { [void]$l.Add($(if ($t -eq 3) { 'ZERO' } else { 'FREE' }) + " $i " + [BitConverter]::ToInt64($bytes, $p + 13)) }
+        elseif ($t -eq 0x7F) { [void]$l.Add("END " + [BitConverter]::ToInt64($bytes, $p + 13)) }
+        elseif ($t -ne 0x10) { [void]$l.Add("TYPE $t") }
+        $p += 13 + $n + 16
+    }
+    if ($p -ne $bytes.Length) { [void]$l.Add('BAD LENGTH') }
+    , $l
+}
+function ExpectedRecords($f, $free) {
+    $bytes = [IO.File]::ReadAllBytes($f); $C = 1MB; $total = [long][Math]::Ceiling($bytes.Length / $C)
+    $sha = [Security.Cryptography.SHA256]::Create(); $l = New-Object Collections.ArrayList
+    $runT = ''; $runS = 0; $runN = 0
+    for ($c = 0; $c -lt $total; $c++) {
+        $off = $c * $C; $len = [int][Math]::Min($C, $bytes.Length - $off)
+        $chunk = New-Object byte[] $len; [Array]::Copy($bytes, $off, $chunk, 0, $len)
+        $freeBytes = 0
+        foreach ($a in $free) {
+            $s0 = [Math]::Max($off, $a[0]); $e0 = [Math]::Min($off + $len, $a[0] + $a[1])
+            if ($e0 -gt $s0) { [Array]::Clear($chunk, [int]($s0 - $off), [int]($e0 - $s0)); $freeBytes += $e0 - $s0 }
+        }
+        $zero = [BitConverter]::ToString($sha.ComputeHash($chunk)) -eq [BitConverter]::ToString($sha.ComputeHash((New-Object byte[] $len)))
+        $kind = if ($freeBytes -eq $len) { 'FREE' } elseif ($zero) { 'ZERO' } else { 'RAW' }
+        if ($kind -ne 'RAW' -and $runN -gt 0 -and $runT -eq $kind) { $runN++; continue }
+        if ($runN -gt 0) { [void]$l.Add("$runT $runS $runN"); $runN = 0 }
+        if ($kind -ne 'RAW') { $runT = $kind; $runS = $c; $runN = 1 }
+        else { [void]$l.Add("RAW $c $len " + [BitConverter]::ToString($sha.ComputeHash($chunk))) }
+    }
+    if ($runN -gt 0) { [void]$l.Add("$runT $runS $runN") }
+    [void]$l.Add("END $total")
+    , $l
+}
+function SameList($a, $b) { ($a.Count -eq $b.Count) -and (-not (Compare-Object @($a) @($b) -SyncWindow 0)) }
+Check 'P2 records: uncompressed image of the test source is exactly as the format prescribes' (((Run @('backup',"`"$src`"","`"$Dir\q1.ddup`"",'--no-compress')) -eq 0) -and (SameList (ImageRecords "$Dir\q1.ddup") (ExpectedRecords $src @())))
+try {
+    # Free areas: whole chunks (2-4 MiB: a FREE run), part of a chunk (9 MiB + 4 KiB for 5 MiB: chunk 9 is data with zeros, then 10-13 free) and inside the zero area.
+    $env:DDUP_TEST_VSS = '1'; $env:DDUP_TEST_VSS_OLDFREE = "$(2 * 1MB):$(3 * 1MB),$(9 * 1MB + 4096):$(5 * 1MB),$(20 * 1MB):$(4 * 1MB)"
+    Check 'P2 records: with free areas, FREE and ZERO runs in their places' (((Run @('backup',"`"$src`"","`"$Dir\q2.ddup`"",'--no-compress')) -eq 0) -and (SameList (ImageRecords "$Dir\q2.ddup") (ExpectedRecords $src @(@((2 * 1MB), (3 * 1MB)), @((9 * 1MB + 4096), (5 * 1MB)), @((20 * 1MB), (4 * 1MB))))))
+} finally { Remove-Item Env:\DDUP_TEST_VSS, Env:\DDUP_TEST_VSS_OLDFREE -ErrorAction SilentlyContinue }
+Remove-Item "$Dir\q1.ddup", "$Dir\q2.ddup" -ErrorAction SilentlyContinue
+
+# Round trips at sizes that are not a multiple of the chunk or of the number of chunks in flight: backup -> restore and clone
+# give the source back byte for byte; one chunk, less than a sector, one byte short of two chunks, 16 chunks, 36 chunks and a byte.
+$rtOk = $true; $rtWhat = @()
+foreach ($sz in @(1000, 1MB, (2MB - 1), 16MB, (35MB + 1))) {
+    $f = "$Dir\rt.bin"; $fs = [IO.File]::Create($f); $left = $sz; $rnd3 = New-Object Random ([int]($sz % 1000))
+    while ($left -gt 0) { $n = [int][Math]::Min(1MB, $left); $rnd3.NextBytes($b); if ((($sz - $left) / 1MB) % 3 -eq 1) { [Array]::Clear($b, 0, $n) }; $fs.Write($b, 0, $n); $left -= $n }
+    $fs.Close(); $hr = Hash $f
+    $ok = ((Run @('backup',"`"$f`"","`"$Dir\rt.ddup`"")) -eq 0) -and ((Run @('restore',"`"$Dir\rt.ddup`"","`"$Dir\rt1.out`"")) -eq 0) -and ((Hash "$Dir\rt1.out") -eq $hr) -and
+           ((Run @('clone',"`"$f`"","`"$Dir\rt2.out`"")) -eq 0) -and ((Hash "$Dir\rt2.out") -eq $hr)
+    if (-not $ok) { $rtOk = $false; $rtWhat += $sz }
+    Remove-Item "$Dir\rt.bin", "$Dir\rt.ddup", "$Dir\rt1.out", "$Dir\rt2.out" -ErrorAction SilentlyContinue
+}
+Check "P2 round trips at 1000 B, 1 MiB, 2 MiB - 1, 16 MiB, 35 MiB + 1: backup-restore and clone identical $rtWhat" $rtOk
+
+# An encode or decode failing mid-way (DDUP_TEST_WORK_FAIL = chunk index) stops the job with that error; no image is left.
+try {
+    $env:DDUP_TEST_WORK_FAIL = '30'
+    Check 'P2 backup, encoding fails at chunk 30: exit 1, its message, no image, no .partial' (((Run @('backup',"`"$src`"","`"$Dir\wf.ddup`"",'--lang','en','--log',"`"$Dir\wf1.log`"")) -eq 1) -and (P2Has "$Dir\wf1.log" 'injected work failure at chunk 30') -and -not (Test-Path "$Dir\wf.ddup") -and -not (Test-Path "$Dir\wf.ddup.partial"))
+    Check 'P2 restore, decoding fails at chunk 30: exit 1, its message' (((Run @('restore',"`"$Dir\b.ddup`"","`"$Dir\wf.out`"",'--lang','en','--log',"`"$Dir\wf2.log`"")) -eq 1) -and (P2Has "$Dir\wf2.log" 'injected work failure at chunk 30'))
+    Check 'P2 verify, decoding fails at chunk 30: exit 1, its message' (((Run @('verify',"`"$Dir\b.ddup`"",'--lang','en','--log',"`"$Dir\wf3.log`"")) -eq 1) -and (P2Has "$Dir\wf3.log" 'injected work failure at chunk 30'))
+} finally { Remove-Item Env:\DDUP_TEST_WORK_FAIL -ErrorAction SilentlyContinue }
+Remove-Item "$Dir\wf.out" -ErrorAction SilentlyContinue
 
 # image must not contain plaintext when encrypted
 $img = [IO.File]::ReadAllBytes("$Dir\a.ddup")

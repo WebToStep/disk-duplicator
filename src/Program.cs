@@ -434,6 +434,7 @@ namespace DiskDuplicator
                 if (cmd == "rescue-selftest") return T22SelfTest.Run(pos.Count == 2 ? pos[1] : null, log);     // T22
                 if (cmd == "vss-selftest" && pos.Count == 2) return T23SelfTest.Run(pos[1], log);     // T23
                 if (cmd == "backuprescue-selftest" && pos.Count == 2) return T24SelfTest.Run(pos[1], log);     // T24
+                if (cmd == "pipeline-selftest" && pos.Count == 2) return P2SelfTest.Run(pos[1], log);     // P2
                 if (cmd == "where" && pos.Count == 2)
                 {
                     FileLocation.Where w = FileLocation.DisksOf(pos[1]);

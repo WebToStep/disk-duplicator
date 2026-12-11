@@ -356,10 +356,19 @@ namespace DiskDuplicator
             public int Len;
             public int Kind;            // 0 data, 1 zero, 2 free
             public byte[] Rec;
-            public RawRecord Raw;
         }
 
         static int Workers { get { return Math.Max(2, Math.Min(Environment.ProcessorCount, 16)); } }
+
+        /// <summary>
+        /// P2: items (1 MiB chunks) of the backup and restore pipelines. Workers are encoding or decoding, one is being written, one
+        /// read; the rest lets the reader run ahead while a slow chunk holds up the ordered writer. At 16 workers: 34 MiB of
+        /// buffers, plus up to as much again in the records they carry (encoded records in a backup, stored ones in a restore).
+        /// </summary>
+        static int Depth { get { return 2 * Workers + 2; } }
+
+        /// <summary>P2: chunks a clone reads ahead of the one being written (16 MiB); enough to smooth out uneven reads and writes.</summary>
+        const int CloneDepth = 16;
 
         static Slot[] MakeSlots()
         {
@@ -415,13 +424,14 @@ namespace DiskDuplicator
         public static string SidePath(string imagePath) { return PartialPath(imagePath) + ".rescue.tmp"; }
 
         /// <summary>
-        /// The records of an image in chunk order: chunks are encoded in parallel in batches, runs of zero and free chunks merged.
-        /// The ordinary backup and (T24) the rescue part of a backup write through the same object, so the records are the same.
+        /// The records of an image in chunk order, runs of zero and free chunks merged. The ordinary backup (P2: its pipeline,
+        /// through WriteRecord) and (T24) the rescue part of a backup (batches encoded in parallel: Buffer, Set, Put) write through
+        /// the same object, so the records are the same.
         /// </summary>
         internal sealed class ChunkWriter
         {
             readonly ImageWriter w;
-            readonly Slot[] slots = MakeSlots();
+            Slot[] slots;       // made when first used: the pipelined backup does not use them, rescue mode does
             long runStart, runCount;
             byte runType;
             public long FreeChunks, ZeroChunks, DataBytes;
@@ -430,16 +440,18 @@ namespace DiskDuplicator
 
             public ChunkWriter(ImageWriter w) { this.w = w; }
 
+            Slot[] Slots { get { if (slots == null) slots = MakeSlots(); return slots; } }
+
             /// <summary>How many chunks one batch holds.</summary>
-            public int Capacity { get { return slots.Length; } }
+            public int Capacity { get { return Workers; } }
 
             /// <summary>The buffer of slot i (one chunk).</summary>
-            public byte[] Buffer(int i) { return slots[i].Buf; }
+            public byte[] Buffer(int i) { return Slots[i].Buf; }
 
             /// <summary>Slot i holds chunk index, len bytes; kind 0 data (zero or not, decided here), 2 free space.</summary>
             public void Set(int i, long index, int len, int kind)
             {
-                Slot s = slots[i];
+                Slot s = Slots[i];
                 s.Index = index; s.Len = len; s.Kind = kind;
             }
 
@@ -447,6 +459,7 @@ namespace DiskDuplicator
             public void Put(int n)
             {
                 if (n <= 0) return;
+                Slot[] slots = Slots;
                 long t0 = StageTimes.Now();
                 Each(n, delegate(int i)
                 {
@@ -463,18 +476,31 @@ namespace DiskDuplicator
                 for (int i = 0; i < n; i++)
                 {
                     Slot s = slots[i];
-                    byte t = s.Kind == 1 ? Rec.Zero : s.Kind == 2 ? Rec.Free : (byte)0;
-                    if (t != 0 && runCount > 0 && runType == t) { runCount++; }
-                    else
-                    {
-                        if (runCount > 0) { byte[] rr = w.EncodeRun(runType, runStart, runCount); w.Write(rr); written += rr.Length; runCount = 0; }
-                        if (t != 0) { runType = t; runStart = s.Index; runCount = 1; }
-                        else { w.Write(s.Rec); written += s.Rec.Length; s.Rec = null; DataBytes += s.Len; }
-                    }
-                    if (s.Kind == 1) ZeroChunks++;
-                    if (s.Kind == 2) FreeChunks++;
+                    written += WriteRecord(s.Index, s.Len, s.Kind, s.Rec);
+                    s.Rec = null;
                 }
                 if (Perf != null) Perf.Add(StageTimes.Write, t0, written);
+            }
+
+            /// <summary>
+            /// The records of one chunk, the next in order: kind 0 data (rec: its encoded record), 1 zero, 2 free. Runs of zero and
+            /// free chunks are merged into one record, written when the run ends. Returns the bytes written to the image. One
+            /// thread at a time (the writer): the run state and the counters live here.
+            /// </summary>
+            internal long WriteRecord(long index, int len, int kind, byte[] rec)
+            {
+                long written = 0;
+                byte t = kind == 1 ? Rec.Zero : kind == 2 ? Rec.Free : (byte)0;
+                if (t != 0 && runCount > 0 && runType == t) { runCount++; }
+                else
+                {
+                    if (runCount > 0) { byte[] rr = w.EncodeRun(runType, runStart, runCount); w.Write(rr); written += rr.Length; runCount = 0; }
+                    if (t != 0) { runType = t; runStart = index; runCount = 1; }
+                    else { w.Write(rec); written += rec.Length; DataBytes += len; }
+                }
+                if (kind == 1) ZeroChunks++;
+                if (kind == 2) FreeChunks++;
+                return written;
             }
 
             public void Finish(long total)
@@ -547,38 +573,14 @@ namespace DiskDuplicator
                         {
                             ChunkWriter cw = new ChunkWriter(w);
                             cw.Perf = ctx.Perf;
-                            long idx = 0;
-                            while (idx < total)
+                            MediaErrorException media;
+                            long idx = BackupPipe(src, w, cw, fs, size, total, ctx, out media);
+                            if (media != null)
                             {
-                                ctx.Cancel.ThrowIfCancellationRequested();
-                                int n = 0;
-                                MediaErrorException media = null;
-                                while (n < cw.Capacity && idx < total)
-                                {
-                                    long off = idx * ChunkSize;
-                                    int len = (int)Math.Min(ChunkSize, size - off);
-                                    bool data;
-                                    // Only a RescueCapable source read with StopAtMedia throws this: the first media error of a physical disk.
-                                    long tr = StageTimes.Now();
-                                    try { data = src.ReadChunk(off, cw.Buffer(n), len); }
-                                    catch (MediaErrorException me) { media = me; break; }
-                                    ctx.Perf.Add(StageTimes.Read, tr, data ? len : 0);
-                                    cw.Set(n, idx, len, data ? 0 : 2);
-                                    n++; idx++;
-                                }
-                                cw.Put(n);
-                                ctx.Report(Math.Min(idx * ChunkSize, size), size);
-#if VERIFYTEST
-                                if (TestHooks.ImageFailAt >= 0 && fs.Position >= TestHooks.ImageFailAt)
-                                    throw new IOException("injected", unchecked((int)(0x80070000u | (uint)TestHooks.ImageFailCode)));
-#endif
-                                if (media != null)
-                                {
-                                    // The rest of the backup, from the chunk that failed on, is the rescue part.
-                                    rescue = new BackupRescue(src, spec, ctx, cw, fs, side);
-                                    rescue.Run(idx, media);
-                                    idx = total;
-                                }
+                                // The rest of the backup, from the chunk that failed on, is the rescue part. The pipeline has ended and
+                                // its reader is joined: every chunk before this one is in the image, and only this thread uses the source.
+                                rescue = new BackupRescue(src, spec, ctx, cw, fs, side);
+                                rescue.Run(idx, media);
                             }
                             cw.Finish(total);
                             fs.Flush(true);
@@ -622,6 +624,87 @@ namespace DiskDuplicator
                 if (rescue != null) rescue.Close();
                 DeleteQuietly(side);
             }
+        }
+
+        /// <summary>
+        /// P2: the backup as a pipeline, up to its end or up to the first media error of a RescueCapable source (returned in
+        /// <paramref name="media"/>; the result is then the index of its chunk). The reader thread reads the chunks in order,
+        /// the workers find zero chunks and encode the rest, this thread writes the records strictly in chunk order through cw
+        /// (which keeps the merging of zero and free runs and the counters). Everything before the failing chunk is written; the
+        /// pipeline has ended (its threads joined) when this returns or throws.
+        /// </summary>
+        static long BackupPipe(DiskSource src, ImageWriter w, ChunkWriter cw, FileStream fs, long size, long total, JobContext ctx, out MediaErrorException media)
+        {
+            media = null;
+            StageTimes perf = ctx.Perf;
+            long idx = 0;
+            using (Pipeline p = new Pipeline(Depth, ChunkSize, ctx.Cancel))
+            {
+                p.Start("backup", delegate
+                {
+                    for (long i = 0; i < total; i++)
+                    {
+                        PipeItem it = p.Rent();
+                        if (it == null) return;
+                        long off = i * ChunkSize;
+                        int len = (int)Math.Min(ChunkSize, size - off);
+                        // Only a RescueCapable source read with StopAtMedia throws MediaErrorException: the first media error of a physical disk.
+                        long tr = StageTimes.Now();
+#if VERIFYTEST
+                        PipeHooks.Read(i);
+#endif
+                        bool data = src.ReadChunk(off, it.Buf, len);
+#if VERIFYTEST
+                        PipeHooks.ReadDelay();
+#endif
+                        perf.Add(StageTimes.Read, tr, data ? len : 0);
+                        it.Index = i; it.Len = len; it.Kind = data ? 0 : 2;
+                        p.Post(it, data);
+                    }
+                }, Workers, delegate(PipeItem it)
+                {
+                    perf.Enter(StageTimes.Encode);
+                    try
+                    {
+#if VERIFYTEST
+                        PipeHooks.Work(it.Index);
+#endif
+                        if (IsZero(it.Buf, it.Len)) it.Kind = 1;
+                        else it.Rec = w.EncodeData(it.Index, it.Buf, it.Len);
+                    }
+                    finally { perf.Leave(StageTimes.Encode, it.Len); }
+                });
+                while (idx < total)
+                {
+                    ctx.Cancel.ThrowIfCancellationRequested();
+                    PipeItem it = p.Next();
+                    if (it == null) throw new InvalidOperationException("backup: the reader ended before the last chunk");      // never: it posts every chunk or an error
+                    if (it.Error != null)
+                    {
+                        media = it.Error as MediaErrorException;
+                        if (media != null) break;
+                        throw Pipeline.Rethrow(it.Error);
+                    }
+                    long t0 = StageTimes.Now();
+#if VERIFYTEST
+                    PipeHooks.Write(it.Index);
+#endif
+                    long n = cw.WriteRecord(it.Index, it.Len, it.Kind, it.Rec);
+#if VERIFYTEST
+                    PipeHooks.WriteDelay();
+#endif
+                    perf.Add(StageTimes.Write, t0, n);
+                    p.Return(it);
+                    idx++;
+                    ctx.Report(Math.Min(idx * ChunkSize, size), size);
+#if VERIFYTEST
+                    if (TestHooks.ImageFailAt >= 0 && fs.Position >= TestHooks.ImageFailAt)
+                        throw new IOException("injected", unchecked((int)(0x80070000u | (uint)TestHooks.ImageFailCode)));
+                    PipeHooks.Written(idx - 1);
+#endif
+                }
+            }
+            return idx;
         }
 
         /// <summary>
@@ -682,55 +765,110 @@ namespace DiskDuplicator
         {
             long size = src.Length;
             long total = (size + ChunkSize - 1) / ChunkSize;
-            byte[] buf = new byte[ChunkSize];
             long skipped = 0, reached = 0;      // reached: chunks done at least once (a reconnect goes back)
             int reconnects = 0;
             bool canRescue = spec != null && src.RescueCapable;
             byte[] head = null;                 // the first chunk as read, kept for rescue mode
             if (canRescue) src.StopAtMedia = true;
-            ctx.Perf.Begin();
+            StageTimes perf = ctx.Perf;
+            perf.Begin();
             ctx.Report(0, size);
             foreach (string w in src.OpenWarnings) ctx.Remember(w);
             ctx.LogLeftovers();
-            for (long idx = 0; idx < total; idx++)
+            // P2: a reader thread reads ahead (CloneDepth chunks) while this thread writes, in order. A pipeline runs from idx to
+            // the end, or until a media error (rescue mode) or a lost target (reconnect); it has ended, its reader joined, before
+            // either is handled, so what was read ahead past that point is dropped and only this thread touches the source.
+            long idx = 0;
+            while (true)
             {
-                if ((idx & 15) == 0) ctx.Cancel.ThrowIfCancellationRequested();
-                long off = idx * ChunkSize;
-                int len = (int)Math.Min(ChunkSize, size - off);
-                bool data;
-                long tr = StageTimes.Now();
-                try { data = src.ReadChunk(off, buf, len); }
-                catch (MediaErrorException me)
+                MediaErrorException media = null;
+                DiskIOException lost = null;
+                using (Pipeline p = new Pipeline(CloneDepth, ChunkSize, ctx.Cancel))
                 {
-                    // The first media error of a physical source: the rest of the job is the rescue copy.
-                    RescueRun.FromClone(src, dst, spec, ctx, off, me, idx == 0 ? null : head, reconnects);
-                    return;
-                }
-                ctx.Perf.Add(StageTimes.Read, tr, data ? len : 0);
-                if (canRescue && idx == 0)
-                {
-                    head = new byte[len];
-                    if (data) Buffer.BlockCopy(buf, 0, head, 0, len);     // free space: zeros
-                }
-                if (data)
-                {
-                    long tw = StageTimes.Now();
-                    try { dst.Write(off, buf, len); ctx.Perf.Add(StageTimes.Write, tw, len); }
-                    catch (DiskIOException ex)
+                    long from = idx;
+                    p.Start("clone", delegate
                     {
-                        // The target dropped off the bus: wait for the same disk to come back and repeat the last writes.
-                        if (!ex.Target || !ex.Gone || !dst.CanReconnect) throw;
-                        if (reconnects == DiskTarget.MaxReconnects) throw ex.With(L.F("err.gone.limit", reconnects));
-                        reconnects++;
-                        long resume = dst.Reconnect(ex, reconnects, ctx);
-                        src.Rewind(resume);         // what is read again must not be counted as unreadable twice
-                        idx = resume / ChunkSize - 1;
-                        continue;
+                        for (long i = from; i < total; i++)
+                        {
+                            PipeItem it = p.Rent();
+                            if (it == null) return;
+                            long off = i * ChunkSize;
+                            int len = (int)Math.Min(ChunkSize, size - off);
+                            long tr = StageTimes.Now();
+#if VERIFYTEST
+                            PipeHooks.Read(i);
+#endif
+                            bool data = src.ReadChunk(off, it.Buf, len);
+#if VERIFYTEST
+                            PipeHooks.ReadDelay();
+#endif
+                            perf.Add(StageTimes.Read, tr, data ? len : 0);
+                            it.Index = i; it.Len = len; it.Kind = data ? 0 : 2;
+                            p.Post(it, false);
+                        }
+                    }, 0, null);
+                    for (; idx < total; idx++)
+                    {
+                        if ((idx & 15) == 0) ctx.Cancel.ThrowIfCancellationRequested();
+                        PipeItem it = p.Next();
+                        if (it == null) throw new InvalidOperationException("clone: the reader ended before the last chunk");      // never
+                        if (it.Error != null)
+                        {
+                            // The first media error of a physical source: the rest of the job is the rescue copy.
+                            media = it.Error as MediaErrorException;
+                            if (media != null) break;
+                            throw Pipeline.Rethrow(it.Error);
+                        }
+                        long off = idx * ChunkSize;
+                        int len = it.Len;
+                        bool data = it.Kind == 0;
+                        if (canRescue && idx == 0)
+                        {
+                            head = new byte[len];
+                            if (data) Buffer.BlockCopy(it.Buf, 0, head, 0, len);     // free space: zeros
+                        }
+                        if (data)
+                        {
+                            long tw = StageTimes.Now();
+                            try
+                            {
+#if VERIFYTEST
+                                PipeHooks.WriteTarget(idx, off);
+#endif
+                                dst.Write(off, it.Buf, len);
+#if VERIFYTEST
+                                PipeHooks.WriteDelay();
+#endif
+                                perf.Add(StageTimes.Write, tw, len);
+                            }
+                            catch (DiskIOException ex)
+                            {
+                                // The target dropped off the bus: wait for the same disk to come back and repeat the last writes.
+                                if (!ex.Target || !ex.Gone || !dst.CanReconnect) throw;
+                                if (reconnects == DiskTarget.MaxReconnects) throw ex.With(L.F("err.gone.limit", reconnects));
+                                lost = ex;
+                                break;
+                            }
+                        }
+                        else if (idx >= reached) skipped += len;
+                        if (idx >= reached) reached = idx + 1;
+                        if ((idx & 15) == 15) ctx.Report(off + len, size);
+                        p.Return(it);
+#if VERIFYTEST
+                        PipeHooks.Written(idx);
+#endif
                     }
                 }
-                else if (idx >= reached) skipped += len;
-                if (idx >= reached) reached = idx + 1;
-                if ((idx & 15) == 15) ctx.Report(off + len, size);
+                if (media != null)
+                {
+                    RescueRun.FromClone(src, dst, spec, ctx, idx * ChunkSize, media, idx == 0 ? null : head, reconnects);
+                    return;
+                }
+                if (lost == null) break;
+                reconnects++;
+                long resume = dst.Reconnect(lost, reconnects, ctx);
+                src.Rewind(resume);         // what is read again must not be counted as unreadable twice
+                idx = resume / ChunkSize;
             }
             long tf = StageTimes.Now();
             dst.Finish(ctx);
@@ -783,59 +921,7 @@ namespace DiskDuplicator
                 DiskTarget dst = openTarget != null ? openTarget(size) : null;
                 try
                 {
-                    List<Slot> batch = new List<Slot>();
-                    Slot[] slots = new Slot[Workers];
-                    long next = 0;
-                    bool finished = false;
-                    while (!finished)
-                    {
-                        ctx.Cancel.ThrowIfCancellationRequested();
-                        long tn = StageTimes.Now();
-                        RawRecord rec = r.Next();
-                        ctx.Perf.Add(StageTimes.ImageRead, tn, Rec.HeadSize + rec.Len + 16);
-                        if (rec.Type == Rec.Raw || rec.Type == Rec.Deflate)
-                        {
-                            if (rec.Index != next || next >= total) throw new ImageException(L.T("err.corrupt"));
-                            int k = batch.Count;
-                            if (slots[k] == null) { slots[k] = new Slot(); if (cs > ChunkSize) slots[k].Buf = new byte[cs]; }
-                            Slot s = slots[k];
-                            s.Raw = rec; s.Index = next;
-                            s.Len = (int)Math.Min(cs, size - next * cs);
-                            batch.Add(s);
-                            next++;
-                            if (batch.Count == slots.Length) Flush(r, dst, batch, cs, size, ctx);
-                            continue;
-                        }
-                        Flush(r, dst, batch, cs, size, ctx);
-                        if (rec.Type == Rec.Zero || rec.Type == Rec.Free)
-                        {
-                            long count = r.DecodeRun(rec);
-                            if (rec.Index != next || count <= 0 || count > total - next) throw new ImageException(L.T("err.corrupt"));
-                            long off = next * cs;
-                            long len = Math.Min(count * cs, size - off);
-                            if (dst != null && rec.Type == Rec.Zero)
-                            {
-                                // Zeros are real data and must be written; free space is simply skipped.
-                                for (long o = 0; o < len; o += 64L << 20)
-                                {
-                                    ctx.Cancel.ThrowIfCancellationRequested();
-                                    long n = Math.Min(64L << 20, len - o);
-                                    long tz = StageTimes.Now();
-                                    dst.WriteZeros(off + o, n);
-                                    ctx.Perf.Add(StageTimes.Write, tz, n);
-                                    ctx.Report(off + o + n, size);
-                                }
-                            }
-                            next += count;
-                            ctx.Report(Math.Min(next * cs, size), size);
-                        }
-                        else if (rec.Type == Rec.End)
-                        {
-                            r.VerifyEnd(rec, next);
-                            finished = true;
-                        }
-                        else throw new ImageException(L.T("err.corrupt"));
-                    }
+                    RestorePipe(r, dst, size, cs, total, ctx);
                     if (dst != null)
                     {
                         long tf = StageTimes.Now();
@@ -855,28 +941,125 @@ namespace DiskDuplicator
             }
         }
 
-        static void Flush(ImageReader r, DiskTarget dst, List<Slot> batch, int cs, long size, JobContext ctx)
+        /// <summary>
+        /// P2: restore and verify as a pipeline. The reader thread reads the records in order and checks their place (zero and free
+        /// runs keep theirs; the END record is checked there too), the workers decode the data records, this thread writes the
+        /// chunks to the target (none when verifying) strictly in order. An error is thrown when its turn in the order comes, so
+        /// everything before it is written first. The pipeline has ended (its threads joined) when this returns or throws.
+        /// </summary>
+        static void RestorePipe(ImageReader r, DiskTarget dst, long size, int cs, long total, JobContext ctx)
         {
-            if (batch.Count == 0) return;
-            long t0 = StageTimes.Now();
-            Each(batch.Count, delegate(int i)
+            StageTimes perf = ctx.Perf;
+            // Images of this program have 1 MiB chunks; one with bigger chunks gets as many items as before P2 had slots, plus two.
+            int depth = cs > ChunkSize ? Workers + 2 : Depth;
+            using (Pipeline p = new Pipeline(depth, Math.Max(cs, ChunkSize), ctx.Cancel))
             {
-                Slot s = batch[i];
-                r.DecodeData(s.Raw, s.Buf, s.Len);
-                s.Raw = null;
-            });
-            long decoded = 0;
-            foreach (Slot s in batch) decoded += s.Len;
-            ctx.Perf.Add(StageTimes.Decode, t0, decoded);
-            if (dst != null)
-            {
-                t0 = StageTimes.Now();
-                foreach (Slot s in batch) dst.Write(s.Index * cs, s.Buf, s.Len);
-                ctx.Perf.Add(StageTimes.Write, t0, decoded);
+                p.Start("restore", delegate
+                {
+                    long next = 0, records = 0;
+                    while (true)
+                    {
+                        PipeItem it = p.Rent();
+                        if (it == null) return;
+                        long tn = StageTimes.Now();
+#if VERIFYTEST
+                        PipeHooks.Read(records);
+#endif
+                        records++;
+                        RawRecord rec = r.Next();
+#if VERIFYTEST
+                        PipeHooks.ReadDelay();
+#endif
+                        perf.Add(StageTimes.ImageRead, tn, Rec.HeadSize + rec.Len + 16);
+                        if (rec.Type == Rec.Raw || rec.Type == Rec.Deflate)
+                        {
+                            if (rec.Index != next || next >= total) throw new ImageException(L.T("err.corrupt"));
+                            it.Raw = rec; it.Index = next; it.Kind = 0;
+                            it.Len = (int)Math.Min(cs, size - next * cs);
+                            next++;
+                            p.Post(it, true);
+                        }
+                        else if (rec.Type == Rec.Zero || rec.Type == Rec.Free)
+                        {
+                            long count = r.DecodeRun(rec);
+                            if (rec.Index != next || count <= 0 || count > total - next) throw new ImageException(L.T("err.corrupt"));
+                            it.Index = next; it.Count = count; it.Kind = rec.Type == Rec.Zero ? 1 : 2;
+                            next += count;
+                            p.Post(it, false);
+                        }
+                        else if (rec.Type == Rec.End)
+                        {
+                            r.VerifyEnd(rec, next);
+                            it.Kind = 3;
+                            p.Post(it, false);
+                            return;
+                        }
+                        else throw new ImageException(L.T("err.corrupt"));
+                    }
+                }, Workers, delegate(PipeItem it)
+                {
+                    perf.Enter(StageTimes.Decode);
+                    try
+                    {
+#if VERIFYTEST
+                        PipeHooks.Work(it.Index);
+#endif
+                        r.DecodeData(it.Raw, it.Buf, it.Len);
+                        it.Raw = null;
+                    }
+                    finally { perf.Leave(StageTimes.Decode, it.Len); }
+                });
+                while (true)
+                {
+                    ctx.Cancel.ThrowIfCancellationRequested();
+                    PipeItem it = p.Next();
+                    if (it == null) throw new InvalidOperationException("restore: the reader ended before the end record");      // never
+                    if (it.Error != null) throw Pipeline.Rethrow(it.Error);
+                    if (it.Kind == 3) break;
+#if VERIFYTEST
+                    if (dst != null) PipeHooks.WriteTarget(it.Index, it.Index * cs);
+#endif
+                    if (it.Kind == 0)
+                    {
+                        if (dst != null)
+                        {
+                            long t0 = StageTimes.Now();
+                            dst.Write(it.Index * cs, it.Buf, it.Len);
+#if VERIFYTEST
+                            PipeHooks.WriteDelay();
+#endif
+                            perf.Add(StageTimes.Write, t0, it.Len);
+                        }
+                        ctx.Report(Math.Min((it.Index + 1) * cs, size), size);
+                    }
+                    else
+                    {
+                        long off = it.Index * cs;
+                        long len = Math.Min(it.Count * cs, size - off);
+                        if (dst != null && it.Kind == 1)
+                        {
+                            // Zeros are real data and must be written; free space is simply skipped.
+                            for (long o = 0; o < len; o += 64L << 20)
+                            {
+                                ctx.Cancel.ThrowIfCancellationRequested();
+                                long n = Math.Min(64L << 20, len - o);
+                                long tz = StageTimes.Now();
+                                dst.WriteZeros(off + o, n);
+#if VERIFYTEST
+                                PipeHooks.WriteDelay();
+#endif
+                                perf.Add(StageTimes.Write, tz, n);
+                                ctx.Report(off + o + n, size);
+                            }
+                        }
+                        ctx.Report(Math.Min((it.Index + it.Count) * cs, size), size);
+                    }
+#if VERIFYTEST
+                    PipeHooks.Written(it.Index);
+#endif
+                    p.Return(it);
+                }
             }
-            Slot last = batch[batch.Count - 1];
-            ctx.Report(Math.Min((last.Index + 1) * cs, size), size);
-            batch.Clear();
         }
     }
 
