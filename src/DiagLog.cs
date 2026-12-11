@@ -138,6 +138,12 @@ namespace DiskDuplicator
         /// </summary>
         public static string RescueFolder(int sourceDisk)
         {
+            return PickFolder(RescueFolders(), RejectOnDisk(sourceDisk));
+        }
+
+        /// <summary>T26: every folder RescueFolder may choose (for any source), whether or not it exists.</summary>
+        public static List<string> RescueFolders()
+        {
             List<string> dirs = new List<string>();
 #if VERIFYTEST
             string t = Environment.GetEnvironmentVariable("DDUP_TEST_MAPDIR");
@@ -147,7 +153,7 @@ namespace DiskDuplicator
             if (!string.IsNullOrEmpty(exe)) dirs.Add(Path.Combine(exe, "DiskDuplicator-rescue"));
             try { dirs.Add(Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DiskDuplicator"), "rescue")); }
             catch (Exception) { }
-            return PickFolder(dirs, RejectOnDisk(sourceDisk));
+            return dirs;
         }
 
         /// <summary>A reject rule for PickFolder: the folder is on the given disk, or its disks are not known. -1: rejects nothing.</summary>

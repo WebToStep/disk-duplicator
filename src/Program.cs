@@ -228,10 +228,20 @@ namespace DiskDuplicator
         /// health: no snapshots" (T23, rule D) and the space needed by rescue mode could not apply there. Before a backup or a clone
         /// of a physical disk the health is now read once, as the window reads it (Health.ReadAll), for at most a few seconds; a
         /// failure or a timeout only means it stays unknown (behaviour as before). Never throws.
+        /// T26 (F11): read only when it can change the job: snapshots are on and would be made (not --no-vss, not a resumed clone,
+        /// which never makes them), and the source is a physical disk. Health.ReadAll is the only public way to read it (it reads
+        /// every disk; Health has no call for one disk). It runs on a thread of its own; after the 5 s cap that thread is aborted
+        /// instead of waited for: waiting could hang the job behind a drive that does not answer, while an abort takes effect at the
+        /// latest when the pending request returns, so no further SMART query is started while the job runs.
         /// </summary>
         static void ReadSourceHealth(JobSpec spec)
         {
             if (spec.Mode != JobMode.Backup && spec.Mode != JobMode.Clone) return;
+            if (!spec.Vss || (spec.Mode == JobMode.Clone && spec.Resume))
+            {
+                DiagLog.Info("health of the source disk: not read for the command line (" + (!spec.Vss ? "snapshots are off" : "a resumed clone makes no snapshots") + ")");
+                return;
+            }
             try
             {
 #if VERIFYTEST
@@ -254,16 +264,25 @@ namespace DiskDuplicator
                 int n;
                 if (!int.TryParse(spec.Source.Substring(5), out n)) return;
                 System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
-                System.Threading.Tasks.Task<List<HealthReport>> task = System.Threading.Tasks.Task.Factory.StartNew<List<HealthReport>>(delegate { return Health.ReadAll(); });
-                bool done;
-                try { done = task.Wait(HealthWaitMs); }
-                catch (AggregateException ae) { DiagLog.Warn("health of the source disk could not be read: " + ae.GetBaseException().Message + "; it stays unknown"); return; }
-                if (!done)
+                List<HealthReport> result = null;
+                Exception error = null;
+                Thread reader = new Thread(delegate()
                 {
-                    DiagLog.Warn("health of the source disk: no answer within " + HealthWaitMs + " ms; the job goes on with health unknown");
+                    try { result = Health.ReadAll(); }
+                    catch (ThreadAbortException) { }
+                    catch (Exception ex) { error = ex; }
+                });
+                reader.IsBackground = true;
+                reader.Start();
+                if (!reader.Join(HealthWaitMs))
+                {
+                    try { reader.Abort(); } catch (Exception) { }
+                    DiagLog.Warn("health of the source disk: no answer within " + HealthWaitMs + " ms; the reading is stopped and the job goes on with health unknown");
                     return;
                 }
-                foreach (HealthReport r in task.Result)
+                if (error != null) { DiagLog.Warn("health of the source disk could not be read: " + error.Message + "; it stays unknown"); return; }
+                if (result == null) return;
+                foreach (HealthReport r in result)
                 {
                     if (r.Disk == null || r.Disk.Number != n) continue;
                     DiagLog.NoteHealth(n, r.Status, r.Score);
@@ -419,6 +438,7 @@ namespace DiskDuplicator
                 spec.Password = password; spec.Compress = compress; spec.Vss = vss; spec.Smart = smart; spec.Grow = growDisk; spec.VerifyWrite = verifyWrite;
                 spec.CheckFirst = checkFirst;
                 spec.Resume = resume; spec.ResumeChanged = resumeChanged; spec.RescueBudget = rescueBudget;
+                spec.FromCli = true;        // T26
                 if (cmd == "backup" && pos.Count == 3) { spec.Mode = JobMode.Backup; spec.Source = pos[1]; spec.Target = pos[2]; }
                 else if (cmd == "restore" && pos.Count == 3) { spec.Mode = JobMode.Restore; spec.Source = pos[1]; spec.Target = pos[2]; }
                 else if (cmd == "clone" && pos.Count == 3) { spec.Mode = JobMode.Clone; spec.Source = pos[1]; spec.Target = pos[2]; }

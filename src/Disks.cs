@@ -655,12 +655,15 @@ namespace DiskDuplicator
     }
 
     /// <summary>
-    /// T23, rule D: how a job treats snapshots of this source. Avoid: none are made (a failing disk is not written to, and
-    /// making a snapshot writes); Lock: the volumes of a clone are locked instead; Why: the log line that tells the user.
+    /// T23, rule D (T26: refined, see the comment block at the top of Rescue.cs): how a job treats snapshots of this source.
+    /// Avoid: each NTFS volume is locked instead of getting a snapshot (a failing disk is not written to, and a snapshot
+    /// writes); Lock: always set with Avoid; Fallback: a volume that cannot be locked gets a snapshot as in 2.3.3 (bad health,
+    /// clone and backup), otherwise it is read live with a warning and the result may be inconsistent (resume); Why: the log
+    /// line that tells the user.
     /// </summary>
     internal sealed class SnapshotPlan
     {
-        public bool Avoid, Lock;
+        public bool Avoid, Lock, Fallback;
         public string Why = "";
 
         /// <summary>Whether the health of a disk is bad: status bad, or a score in the red band. Unknown health is not bad.</summary>
@@ -685,14 +688,17 @@ namespace DiskDuplicator
 #endif
             if (clone && spec.Resume)
             {
-                // A resumed copy is rescue mode from its first read: no snapshot is worth the writes to the failing disk.
+                // A resumed copy is rescue mode from its first read: no snapshot is worth the writes to the failing disk. A volume
+                // that cannot be locked is read live (warning, may be inconsistent).
                 p.Avoid = true; p.Lock = true; p.Why = "log.vss.resume";
             }
             else if (known && HealthBad(st, sc))
             {
-                p.Avoid = true; p.Lock = clone; p.Why = clone ? "log.vss.badclone" : "log.vss.badbackup";
+                // T26: clone and backup alike: a lock instead of a snapshot; a volume that cannot be locked gets its snapshot.
+                p.Avoid = true; p.Lock = true; p.Fallback = true; p.Why = "log.vss.bad";
             }
-            if (p.Avoid) DiagLog.Warn("snapshots: none are made for this source (" + (known ? "health status " + st + ", score " + sc : "resume") + "); " + (p.Lock ? "its volumes are locked instead" : "the volumes are read as they are"));
+            if (p.Avoid) DiagLog.Warn("snapshots: the volumes of this source are locked instead (" + (known && !(clone && spec.Resume) ? "health status " + st + ", score " + sc : "resume") + "); " +
+                                      (p.Fallback ? "a volume that cannot be locked gets a snapshot" : "a volume that cannot be locked is read live"));
             return p;
         }
     }
@@ -771,6 +777,9 @@ namespace DiskDuplicator
             public VolumeLock Lock;     // held until the source is disposed; null when not locked
             public long SnapBytes;      // read from the snapshot
             public long DirectBytes;    // read directly from the disk after the snapshot was removed
+            // T26: names. Label: as in the messages of 2.3.3 (letter, else label, else size); Name: letter, else the offset on the
+            // disk (messages of rescue mode, the map file); LogName: the same in English for the diagnostic log (never a label).
+            public string Label = "", LogName = "";
         }
 
         RawDevice disk;
@@ -792,11 +801,28 @@ namespace DiskDuplicator
         readonly List<VolumeLock> locks = new List<VolumeLock>();
         bool smartBitmaps;
         string testVolumePath;      // test builds: the file that stands for the volume
+        // T26: volumes read live with neither a lock nor a snapshot (diagnostic names). unguarded: always "may be inconsistent"
+        // (a lock that failed where it was to replace the snapshot, a snapshot that failed on a disk in bad health);
+        // unguardedPlain: the 2.3.3 cases (a snapshot that failed on a healthy disk, a mounted non-NTFS volume), which make the
+        // result "may be inconsistent" only in rescue mode.
+        readonly List<string> unguarded = new List<string>(), unguardedPlain = new List<string>();
 
         void OpenWarn(Action<string> log, string line)
         {
             log(line);
             OpenWarnings.Add(line);
+        }
+
+        /// <summary>
+        /// T26: why the copy may be inconsistent because a volume was read live with neither a lock nor a snapshot; null when
+        /// none was. rescue: the job is in rescue mode (then the 2.3.3 cases count too).
+        /// </summary>
+        public string UnguardedWhy(bool rescue)
+        {
+            List<string> v = new List<string>(unguarded);
+            if (rescue) foreach (string x in unguardedPlain) if (!v.Contains(x)) v.Add(x);
+            if (v.Count == 0) return null;
+            return (v.Count == 1 ? "volume " : "volumes ") + string.Join(", ", v.ToArray()) + " read live with neither a lock nor a snapshot";
         }
 
         public long BadBytes
@@ -831,7 +857,7 @@ namespace DiskDuplicator
                 // The whole file stands in for one snapshotted volume: the "snapshot" is a second handle to the same file.
                 Region r = new Region();
                 r.Dev = RawDevice.OpenRead(path);
-                r.Start = 0; r.Length = s.Length; r.Name = "T:";
+                r.Start = 0; r.Length = s.Length; r.Name = r.Label = r.LogName = "T:";
                 s.regions.Add(r);
             }
             if (VssTestHooks.Enabled) s.TestVolume(plan ?? new SnapshotPlan(), log ?? delegate(string line) { });
@@ -854,30 +880,29 @@ namespace DiskDuplicator
             smartBitmaps = true;
             testVolumePath = Title;
             Region r = new Region();
-            r.Name = "T:"; r.VolName = @"\\?\Volume{00000000-0000-0000-0000-000000000023}\";
+            // T26: DDUP_TEST_VSS_LABEL = text: the volume has no letter but this label (the diagnostic log must not show it).
+            string label = Environment.GetEnvironmentVariable("DDUP_TEST_VSS_LABEL");
+            if (string.IsNullOrEmpty(label)) r.Name = r.Label = r.LogName = "T:";
+            else { r.Label = label; r.Name = L.F("vol.at", Fmt.Size(0)); r.LogName = "at disk offset 0"; }
+            r.VolName = @"\\?\Volume{00000000-0000-0000-0000-000000000023}\";
             r.Start = 0; r.Length = Length;
-            if (!plan.Avoid)
+            Guard(r, plan, log, delegate(Region x)
             {
-                log(L.F("log.vss", r.Name));
+                log(L.F("log.vss", x.Label));
+                // T26: DDUP_TEST_VSS_SNAPFAIL=1: the snapshot cannot be made.
+                if (Environment.GetEnvironmentVariable("DDUP_TEST_VSS_SNAPFAIL") == "1") throw new IOException("VSS error 0x8004230F (test hook)");
                 string snap = Environment.GetEnvironmentVariable("DDUP_TEST_VSS_SNAPFILE");
-                r.Dev = RawDevice.OpenRead(string.IsNullOrEmpty(snap) ? Title : snap);
-                r.WasSnapshot = true;
-                r.Bitmap = VssTestHooks.Bitmap("DDUP_TEST_VSS_OLDFREE", Length, out r.ClusterSize, out r.ClusterCount);
-                DiagLog.Info("test hook: snapshot of volume " + r.Name + " created");
-                regions.Add(r);
-            }
-            else if (plan.Lock)
-            {
-                LockRegion(r, log, delegate(string line) { OpenWarn(log, line); });
-                regions.Add(r);
-            }
+                x.Dev = RawDevice.OpenRead(string.IsNullOrEmpty(snap) ? Title : snap);
+                x.Bitmap = VssTestHooks.Bitmap("DDUP_TEST_VSS_OLDFREE", Length, out x.ClusterSize, out x.ClusterCount);
+                DiagLog.Info("test hook: snapshot of volume " + x.LogName + " created");
+            });
         }
 
         /// <summary>Test builds only: the whole file becomes one volume whose clusters alternate between used and free.</summary>
         internal void TestBitmap(long clusterSize, int usedRun, int freeRun)
         {
             Region r = new Region();
-            r.Start = 0; r.Length = Length; r.Name = "T:";
+            r.Start = 0; r.Length = Length; r.Name = r.Label = r.LogName = "T:";
             r.ClusterSize = clusterSize; r.ClusterCount = Length / clusterSize;
             r.Bitmap = new byte[(r.ClusterCount + 7) / 8];
             for (long c = 0; c < r.ClusterCount; c++)
@@ -896,11 +921,10 @@ namespace DiskDuplicator
             return OpenDisk(d, useVss, smart, log, null);
         }
 
-        /// <summary>plan (T23, rule D): null or not Avoid = as before; Avoid = no snapshots, and with Lock the NTFS volumes are locked instead.</summary>
+        /// <summary>plan (T23, rule D; T26): null or not Avoid = as before; Avoid = the NTFS volumes are locked instead (see Guard).</summary>
         public static DiskSource OpenDisk(DiskInfo d, bool useVss, bool smart, Action<string> log, SnapshotPlan plan)
         {
             DiskSource s = new DiskSource();
-            bool avoid = plan != null && plan.Avoid;
             s.smartBitmaps = smart;
             try
             {
@@ -925,50 +949,37 @@ namespace DiskDuplicator
                     bool snap = false;
                     // Snapshots are made of NTFS volumes only; a mounted volume of another file system is read while it may be changing.
                     if (useVss && v.Letters.Length > 0 && v.FileSystem.Length > 0 && v.FileSystem != "NTFS")
+                    {
                         s.OpenWarn(log, L.F("warn.nonntfs", VolLabel(v), v.FileSystem));
-                    if (useVss && avoid && plan.Lock && v.SingleExtent && v.FileSystem == "NTFS" && v.Offset + v.Length <= s.Length)
-                    {
-                        // T23: no snapshot (it would write to the failing disk): the volume is locked and read directly.
-                        Region r = new Region();
-                        r.Name = VolLabel(v); r.VolName = v.Name;
-                        r.Start = v.Offset; r.Length = v.Length;
-                        s.LockRegion(r, log, delegate(string line) { s.OpenWarn(log, line); });
-                        s.regions.Add(r);
+                        s.unguardedPlain.Add(VolLogName(v));        // T26: counts in rescue mode
                     }
-                    if (useVss && !avoid && v.SingleExtent && v.FileSystem == "NTFS" && v.Offset + v.Length <= s.Length)
+                    if (useVss && v.SingleExtent && v.FileSystem == "NTFS" && v.Offset + v.Length <= s.Length)
                     {
                         Region r = new Region();
-                        r.Name = VolLabel(v); r.VolName = v.Name;
-                        try
+                        r.Name = VolName(v); r.Label = VolLabel(v); r.LogName = VolLogName(v); r.VolName = v.Name;
+                        r.Start = v.Offset; r.Length = v.Length;
+                        VolumeInfo vol = v;
+                        snap = s.Guard(r, plan, log, delegate(Region x)
                         {
-                            log(L.F("log.vss", VolLabel(v)));
-                            r.Shadow = ShadowCopy.Create(v.Name);
-                            r.Dev = RawDevice.OpenRead(r.Shadow.DevicePath);
+                            log(L.F("log.vss", VolLabel(vol)));
+                            x.Shadow = ShadowCopy.Create(vol.Name);
+                            x.Dev = RawDevice.OpenRead(x.Shadow.DevicePath);
                             // Lets reads reach the sectors after the last cluster (the NTFS backup boot sector).
-                            Native.Ioctl(r.Dev.Handle, Native.FSCTL_ALLOW_EXTENDED_DASD_IO);
-                            r.Start = v.Offset;
-                            r.Length = Math.Min(v.Length, r.Dev.Length);
+                            Native.Ioctl(x.Dev.Handle, Native.FSCTL_ALLOW_EXTENDED_DASD_IO);
+                            x.Start = vol.Offset;
+                            x.Length = Math.Min(vol.Length, x.Dev.Length);
                             if (smart)
                             {
-                                r.Bitmap = GetBitmap(r.Dev, out r.ClusterSize, out r.ClusterCount);
-                                if (r.Bitmap != null)
+                                x.Bitmap = GetBitmap(x.Dev, out x.ClusterSize, out x.ClusterCount);
+                                if (x.Bitmap != null)
                                 {
                                     long used = 0;
-                                    for (long c = 0; c < r.ClusterCount; c++)
-                                        if ((r.Bitmap[c >> 3] & (1 << (int)(c & 7))) != 0) used++;
-                                    log(L.F("log.used", VolLabel(v), Fmt.Size(used * r.ClusterSize), Fmt.Size(r.Length)));
+                                    for (long c = 0; c < x.ClusterCount; c++)
+                                        if ((x.Bitmap[c >> 3] & (1 << (int)(c & 7))) != 0) used++;
+                                    log(L.F("log.used", VolLabel(vol), Fmt.Size(used * x.ClusterSize), Fmt.Size(x.Length)));
                                 }
                             }
-                            r.WasSnapshot = true;
-                            s.regions.Add(r);
-                            snap = true;
-                        }
-                        catch (Exception ex)
-                        {
-                            if (r.Dev != null) r.Dev.Dispose();
-                            if (r.Shadow != null) r.Shadow.Dispose();
-                            s.OpenWarn(log, L.F("log.vssfail", VolLabel(v), ex.Message));
-                        }
+                        });
                     }
                     meta.Append("volume=").Append(v.Letters).Append('|').Append(v.FileSystem).Append('|').Append(v.Label.Replace('|', ' ').Replace('\n', ' '))
                         .Append('|').Append(v.Offset).Append('|').Append(v.Length).Append('|').Append(snap ? "vss" : "raw").Append('\n');
@@ -983,6 +994,70 @@ namespace DiskDuplicator
         static string VolLabel(VolumeInfo v)
         {
             return v.Letters.Length > 0 ? v.Letters : (v.Label.Length > 0 ? v.Label : Fmt.Size(v.Length));
+        }
+
+        /// <summary>T26: a volume in the messages of rescue mode and in the map file: its letter, else its offset on the disk (never its label).</summary>
+        static string VolName(VolumeInfo v)
+        {
+            return v.Letters.Length > 0 ? v.Letters : L.F("vol.at", Fmt.Size(v.Offset));
+        }
+
+        /// <summary>T26: a volume in the diagnostic log: its letter, else its offset on the disk in bytes.</summary>
+        internal static string VolLogName(VolumeInfo v)
+        {
+            return v.Letters.Length > 0 ? v.Letters : "at disk offset " + v.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>
+        /// T26: one NTFS volume of the source when the job opens it. With a plan that avoids snapshots the volume is locked first
+        /// (rule D); a volume that cannot be locked gets a snapshot when the plan falls back to one (bad health), otherwise it is
+        /// read live with a warning and the result may be inconsistent (resume). Without such a plan: a snapshot, as in 2.3.3.
+        /// A snapshot that cannot be made: the 2.3.3 warning, and the volume is read live in full (no region); on a disk in bad
+        /// health the result may be inconsistent. snapshot: makes the snapshot of the region (throws on failure). Returns whether
+        /// the volume is read from a snapshot.
+        /// </summary>
+        bool Guard(Region r, SnapshotPlan plan, Action<string> log, Action<Region> snapshot)
+        {
+            bool tryLock = plan != null && plan.Avoid;
+            if (tryLock)
+            {
+                VolumeLock l = VolumeLock.Take(r.VolName, r.LogName, testVolumePath);
+                if (l.Locked) { AdoptLock(r, l, log); regions.Add(r); return false; }
+                if (!plan.Fallback)
+                {
+                    OpenWarn(log, L.F("warn.vss.nolock", r.Name));
+                    DiagLog.Warn("volume " + r.LogName + " - not locked; it is read while Windows may be writing to it");
+                    LiveBitmap(r, l);
+                    l.Dispose();
+                    unguarded.Add(r.LogName);
+                    regions.Add(r);
+                    return false;
+                }
+                l.Dispose();
+                log(L.F("log.vss.nolocksnap", r.Name));
+                DiagLog.Warn("volume " + r.LogName + " - not locked (in use): a snapshot is made of it instead, as on a healthy disk");
+            }
+            try
+            {
+                snapshot(r);
+                r.WasSnapshot = true;
+                regions.Add(r);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (r.Dev != null) { r.Dev.Dispose(); r.Dev = null; }
+                if (r.Shadow != null) { r.Shadow.Dispose(); r.Shadow = null; }
+                r.Bitmap = null;
+                OpenWarn(log, L.F("log.vssfail", r.Label, ex.Message));
+                if (tryLock)
+                {
+                    unguarded.Add(r.LogName);
+                    DiagLog.Warn("volume " + r.LogName + " - neither locked nor in a snapshot: it is read live in full; the copy of this volume may be inconsistent");
+                }
+                else unguardedPlain.Add(r.LogName);
+                return false;
+            }
         }
 
         string DetectStyle()
@@ -1203,8 +1278,8 @@ namespace DiskDuplicator
             SnapshotError kind = Classify(ex, readEnd >= r.Length);
             if (kind == SnapshotError.Other && SnapshotAlive(r)) return kind;
             if (kind != SnapshotError.Lost && kind != SnapshotError.Other) return kind;
-            DiagLog.Error("SnapshotLost: the snapshot of volume " + r.Name + " is gone (error kind " + kind + ": " + ex.GetType().Name + ": " + ex.Message + ")");
-            throw new SnapshotLostException(L.F("err.snapgone", r.Name), ex);
+            DiagLog.Error("SnapshotLost: the snapshot of volume " + r.LogName + " is gone (error kind " + kind + ": " + ex.GetType().Name + ": " + ex.Message + ")");
+            throw new SnapshotLostException(L.F("err.snapgone", r.Label), ex);
         }
 
         static bool SnapshotAlive(Region r)
@@ -1227,8 +1302,8 @@ namespace DiskDuplicator
         {
             foreach (Region r in regions)
             {
-                if (r.TailBytes > 0) ctx.Log(L.F("log.snaptail", r.Name, Fmt.Size(r.TailBytes)));
-                if (r.LiveBytes > 0) ctx.Warn(L.F("warn.snaplive", r.Name, Fmt.Size(r.LiveBytes)));
+                if (r.TailBytes > 0) ctx.Log(L.F("log.snaptail", r.Label, Fmt.Size(r.TailBytes)));
+                if (r.LiveBytes > 0) ctx.Warn(L.F("warn.snaplive", r.Label, Fmt.Size(r.LiveBytes)));
             }
         }
 
@@ -1270,7 +1345,7 @@ namespace DiskDuplicator
         public string Where(long offset)
         {
             foreach (VolumeInfo v in vols)
-                if (offset >= v.Offset && offset < v.Offset + v.Length) return VolLabel(v) + (v.FileSystem.Length > 0 ? " " + v.FileSystem : "");
+                if (offset >= v.Offset && offset < v.Offset + v.Length) return VolName(v) + (v.FileSystem.Length > 0 ? " " + v.FileSystem : "");     // T26: never the label
             return "";
         }
 
@@ -1305,10 +1380,13 @@ namespace DiskDuplicator
         }
 
         /// <summary>
-        /// Rule B: rescue mode starts. Every snapshot is deleted by the program (it would keep writing to the failing disk), the
-        /// volume is locked until the source is disposed, and its cluster bitmap is read again from the live volume. A volume that
-        /// cannot be locked is read live without it (warning). Returns whether any snapshot was removed; the caller then sends the
-        /// areas that the old bitmaps called free back through the map (RescueRun.Requeue). Never throws.
+        /// Rule B (T26: refined): rescue mode starts. Each volume read from a snapshot is locked first, while its snapshot still
+        /// exists; once the lock holds, the program deletes the snapshot (it would keep writing to the failing disk), the lock stays
+        /// until the source is disposed, and the cluster bitmap is read again from the live volume. A volume that cannot be locked
+        /// (in use, the system volume) keeps its snapshot and is still read from it, as in 2.3.3 (consistent; a media error under
+        /// it goes through the snapshot-to-disk fallback); one log line says so. This order never leaves a volume with neither.
+        /// Returns whether any snapshot was removed; the caller then sends the areas that the old bitmaps called free back through
+        /// the map (RescueRun.Requeue). Never throws.
         /// </summary>
         public bool LeaveSnapshots(JobContext ctx)
         {
@@ -1316,50 +1394,50 @@ namespace DiskDuplicator
             foreach (Region r in regions)
             {
                 if (!r.WasSnapshot || r.Dev == null) continue;
+                VolumeLock l = VolumeLock.Take(r.VolName, r.LogName, testVolumePath);
+                if (!l.Locked)
+                {
+                    l.Dispose();
+                    ctx.Log(L.F("log.vss.kept", r.Name));
+                    DiagLog.Warn("rescue: volume " + r.LogName + " cannot be locked (in use): its snapshot is kept and the volume is still read from it (" + r.SnapBytes +
+                                 " bytes so far); the snapshot keeps writing to the disk");
+                    continue;
+                }
                 any = true;
-                DiagLog.Info("rescue: the program removes the snapshot of volume " + r.Name + " itself (" + r.SnapBytes + " bytes were read from it); the volume is read directly from now on");
+                DiagLog.Info("rescue: volume " + r.LogName + " is locked; the program removes its snapshot itself (" + r.SnapBytes + " bytes were read from it); the volume is read directly from now on");
                 try { r.Dev.Dispose(); } catch (Exception) { }
                 ShadowCopy sh = r.Shadow;
                 r.Dev = null; r.Shadow = null;
                 try { if (sh != null) sh.Dispose(); } catch (Exception) { }
                 ctx.Log(L.F("log.vss.dropped", r.Name));
-                LockRegion(r, ctx.Log, ctx.Warn);
+                AdoptLock(r, l, ctx.Log);
             }
             return any;
         }
 
-        /// <summary>
-        /// Locks the volume of the region (rule B and D) and reads its bitmap again from the live volume. info: a log line (the lock was
-        /// taken); warn: a warning (it could not be). Without the lock the volume is read live anyway; its bitmap is read all the same.
-        /// </summary>
-        void LockRegion(Region r, Action<string> info, Action<string> warn)
+        /// <summary>A lock that was taken (rule B and D) is kept until the source is disposed; the bitmap is read again from the locked live volume.</summary>
+        void AdoptLock(Region r, VolumeLock l, Action<string> info)
         {
-            VolumeLock l = VolumeLock.Take(r.VolName, r.Name, testVolumePath);
-            if (l.Locked)
-            {
-                locks.Add(l); r.Lock = l;
-                info(L.F("log.vss.locked", r.Name));
-                DiagLog.Info("volume " + r.Name + " - locked until the job ends (other programs cannot use it)");
-            }
-            else
-            {
-                warn(L.F("warn.vss.nolock", r.Name));
-                DiagLog.Warn("volume " + r.Name + " - not locked; it is read while Windows may be writing to it");
-            }
-            if (smartBitmaps)
-            {
-                long cs = 0, cc = 0;
-                byte[] bm;
+            locks.Add(l); r.Lock = l;
+            info(L.F("log.vss.locked", r.Name));
+            DiagLog.Info("volume " + r.LogName + " - locked until the job ends (other programs cannot use it)");
+            LiveBitmap(r, l);
+        }
+
+        /// <summary>The cluster bitmap of the region, read again from the live volume (through the lock handle when there is one).</summary>
+        void LiveBitmap(Region r, VolumeLock l)
+        {
+            if (!smartBitmaps) return;
+            long cs = 0, cc = 0;
+            byte[] bm;
 #if VERIFYTEST
-                if (testVolumePath != null) bm = VssTestHooks.Bitmap("DDUP_TEST_VSS_NEWFREE", r.Length, out cs, out cc);
-                else
+            if (testVolumePath != null) bm = VssTestHooks.Bitmap("DDUP_TEST_VSS_NEWFREE", r.Length, out cs, out cc);
+            else
 #endif
-                bm = GetBitmap(l.Handle, out cs, out cc);
-                r.Bitmap = bm;
-                if (bm != null) { r.ClusterSize = cs; r.ClusterCount = cc; }
-                DiagLog.Info("volume " + r.Name + " - cluster bitmap read from the live volume: " + (bm != null ? cc + " clusters of " + cs + " bytes" : "not available, the volume is read in full"));
-            }
-            if (!l.Locked) l.Dispose();
+            bm = GetBitmap(l.Handle, out cs, out cc);
+            r.Bitmap = bm;
+            if (bm != null) { r.ClusterSize = cs; r.ClusterCount = cc; }
+            DiagLog.Info("volume " + r.LogName + " - cluster bitmap read from the live volume: " + (bm != null ? cc + " clusters of " + cs + " bytes" : "not available, the volume is read in full"));
         }
 
         /// <summary>Rule C: the volumes read partly from a snapshot and partly directly (names, once each).</summary>
@@ -1652,14 +1730,45 @@ namespace DiskDuplicator
 
         public static DiskTarget OpenFile(string path, long length)
         {
+            return OpenFile(path, length, true, null);
+        }
+
+        /// <summary>
+        /// A file target. keep: the file holds an unfinished rescue copy (resume), nothing is changed; otherwise (T26, F4) its
+        /// first sector is zeroed at once, like the first sector of a disk target. beforeErase: called before that (may be null).
+        /// </summary>
+        public static DiskTarget OpenFile(string path, long length, bool keep, Action beforeErase)
+        {
             DiskTarget t = new DiskTarget();
-            t.dev = RawDevice.OpenWrite(path, length);
-            t.Length = length;
-            t.title = t.path = path;
+            try
+            {
+                t.dev = RawDevice.OpenWrite(path, length);
+                t.Length = length;
+                t.title = t.path = path;
 #if VERIFYTEST
-            t.dev.TargetFaults = RescueTestTargetFaults.ForDevice(false);
+                t.dev.TargetFaults = RescueTestTargetFaults.ForDevice(false);
 #endif
-            return t;
+                if (!keep)
+                {
+                    if (beforeErase != null) beforeErase();
+                    t.ZeroFirstSector();
+                }
+                return t;
+            }
+            catch { t.Dispose(); throw; }
+        }
+
+        /// <summary>
+        /// T26 (F4): a target opened for a new job loses its first sector at once (before any data is written; the first chunk
+        /// still goes last). A rescue marker or a partition table from an earlier job can then never outlive that job. Through
+        /// the same checked handle as every write; a whole logical sector.
+        /// </summary>
+        void ZeroFirstSector()
+        {
+            int n = Math.Max(512, dev.SectorSize);
+            if (Length < n) return;
+            WriteDev(0, new byte[n], 0, n);
+            DiagLog.Info("target: sector 0 zeroed before the first write (" + n + " bytes)");
         }
 
         /// <summary>
@@ -1677,6 +1786,12 @@ namespace DiskDuplicator
         /// no partition table) whose data must stay, so its layout is not deleted. The checks before are the same.
         /// </summary>
         public static DiskTarget OpenDisk(DiskInfo d, DiskIdentity expected, int sectorSize, long sourceSize, bool grow, bool keepLayout, Action<string> log)
+        {
+            return OpenDisk(d, expected, sectorSize, sourceSize, grow, keepLayout, log, null);
+        }
+
+        /// <summary>As above. beforeErase (T26): called after every check, before the layout is deleted (may be null).</summary>
+        public static DiskTarget OpenDisk(DiskInfo d, DiskIdentity expected, int sectorSize, long sourceSize, bool grow, bool keepLayout, Action<string> log, Action beforeErase)
         {
             DiskTarget t = new DiskTarget();
             try
@@ -1699,10 +1814,16 @@ namespace DiskDuplicator
                 // 3. Partitions keep their LBAs: a disk with another logical sector size would get an unreadable table.
                 string bad = DiskIdentity.SectorProblem(sectorSize, now.SectorSize);
                 if (bad != null) throw new IOException(bad);
-                // 4. Only now: lock and dismount its volumes, then delete the layout.
+                // 4. Only now: lock and dismount its volumes, then delete the layout and (T26) zero sector 0: a new job leaves no
+                // rescue marker of an earlier copy behind, even when it is interrupted before its first chunk is written.
+                if (!keepLayout && beforeErase != null) beforeErase();
                 int n = t.LockVolumes(d);
                 if (n > 0) log(L.F("log.dismount", n));
-                if (!keepLayout) Native.Ioctl(t.dev.Handle, Native.IOCTL_DISK_DELETE_DRIVE_LAYOUT);
+                if (!keepLayout)
+                {
+                    Native.Ioctl(t.dev.Handle, Native.IOCTL_DISK_DELETE_DRIVE_LAYOUT);
+                    t.ZeroFirstSector();
+                }
                 Native.Ioctl(t.dev.Handle, Native.IOCTL_DISK_UPDATE_PROPERTIES);
                 t.deferFirst = true;
                 return t;

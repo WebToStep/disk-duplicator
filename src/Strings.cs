@@ -450,8 +450,8 @@ namespace DiskDuplicator
             A("rescue.why.source", "the source is not the disk that was being copied, or its start changed.", "источник — не тот диск, что копировался, или его начало изменилось.");
             A("rescue.why.options", "the options differ from the interrupted run (--grow).", "параметры отличаются от прерванного запуска (--grow).");
             A("rescue.why.head", "the saved data of the copy is missing or damaged.", "сохранённые данные копирования отсутствуют или повреждены.");
-            A("cli.rescue", "Clone or backup of a failing disk: --rescue-budget <minutes> (time for damaged areas, default 30, 0 = skip them); clone only: --resume (continue an interrupted copy), --resume-changed (continue even if the source changed).",
-                            "Клонирование или резервное копирование сбойного диска: --rescue-budget <минуты> (время на повреждённые области, по умолчанию 30, 0 = пропустить); только клонирование: --resume (продолжить прерванное копирование), --resume-changed (продолжить, даже если источник изменился).");
+            A("cli.rescue", "Clone or backup of a failing disk: --rescue-budget <minutes> (time for failed reads, default 30; once it is used up, every further damaged area is skipped in large steps and nothing is read again; 0 = one pass with large skips, no repeated attempts); clone only: --resume (continue an interrupted copy), --resume-changed (continue even if the source changed).",
+                            "Клонирование или резервное копирование сбойного диска: --rescue-budget <минуты> (время на неудачные чтения, по умолчанию 30; когда оно исчерпано, каждая следующая повреждённая область пропускается большими шагами и ничего не читается повторно; 0 = один проход с большими пропусками, без повторных попыток); только клонирование: --resume (продолжить прерванное копирование), --resume-changed (продолжить, даже если источник изменился).");
             // T23: snapshots and locks of a failing source.
             A("log.vss.badclone", "The health of the source disk is bad: no snapshots are made (a snapshot writes to the disk it protects). Its volumes are locked instead, so no other program can use them until the job ends.",
                                   "Состояние диска-источника плохое: снимки не создаются (снимок пишет на защищаемый диск). Вместо этого тома блокируются, и другие программы не смогут ими пользоваться до конца задания.");
@@ -491,7 +491,19 @@ namespace DiskDuplicator
                                      "Внимание: на {0} свободно {1}: для образа хватает, но не для образа вместе с временным файлом режима спасения ({2}). Если на источнике есть повреждённые области, их можно будет прочитать только один раз.");
             A("space.rescue", "The health of the source disk is bad. If it has damaged areas, rescue mode needs up to {0} more on {1} for a temporary file, and {1} has {2} free. Without that room damaged areas are read only once; the backup still finishes.",
                               "Состояние диска-источника плохое. Если на нём есть повреждённые области, режиму спасения нужно ещё до {0} на {1} для временного файла, а на {1} свободно {2}. Без этого места повреждённые области читаются только один раз; резервная копия всё равно будет создана.");
-            A("space.line.rescue", " (bad health: up to {0} more for rescue mode)", " (плохое состояние: до {0} дополнительно для режима спасения)");        }
+            A("space.line.rescue", " (bad health: up to {0} more for rescue mode)", " (плохое состояние: до {0} дополнительно для режима спасения)");
+            // T26: audit A2 of rescue mode (snapshot rule, names of volumes, stop message of the window).
+            A("log.vss.bad", "The health of the source disk is bad: its volumes are locked instead of getting snapshots (a snapshot writes to the disk it protects), so no other program can use them until the job ends. A volume that cannot be locked gets a snapshot as usual.",
+                             "Состояние диска-источника плохое: вместо снимков тома блокируются (снимок пишет на защищаемый диск), и другие программы не смогут ими пользоваться до конца задания. Том, который не удаётся заблокировать, получает снимок как обычно.");
+            A("log.vss.nolocksnap", "Volume {0} cannot be locked (it is in use): a snapshot of it is made instead.",
+                                    "Том {0} не удаётся заблокировать (он используется): вместо этого создаётся его снимок.");
+            A("log.vss.kept", "Rescue mode: volume {0} cannot be locked (it is in use), so its snapshot is kept and the volume is still read from it.",
+                              "Режим спасения: том {0} не удаётся заблокировать (он используется), поэтому его снимок сохраняется и том по-прежнему читается из него.");
+            A("vol.at", "at offset {0}", "по смещению {0}");
+            A("vol.some", "of the source disk", "диска-источника");
+            A("log.rescue.saved.window", "Progress is saved. To continue later, connect both disks and start the same clone again: the program offers to continue the copy. Do not open the volumes of the target disk before that.",
+                                         "Прогресс сохранён. Чтобы продолжить позже, подключите оба диска и снова запустите то же клонирование: программа предложит продолжить копирование. До этого не открывайте тома целевого диска.");
+        }
 
         public static string T(string key)
         {
