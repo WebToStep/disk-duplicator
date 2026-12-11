@@ -659,5 +659,110 @@ try {
 } finally { foreach ($v in $t21hooks) { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue } }
 "      T21 section: $($t21sw.ElapsedMilliseconds) ms"
 
+# --- T22 rescue ---
+# Rescue mode of a clone of a failing disk. The test build lets the file source stand in for a physical disk:
+#   DDUP_TEST_RESCUE=1  rescue mode is possible; DDUP_TEST_BAD=offset:length[:ms],...  reads touching a range fail with error 23
+#   (ms: how long the failed read "took", nothing waits); DDUP_TEST_MAPDIR: folder of the rescue maps; DDUP_TEST_CANCEL_AT: the
+#   job is cancelled when pass 1 reaches this offset; DDUP_TEST_MARKER: the change marker of the pretend source volume;
+#   DDUP_TEST_TLOST=offset: the target acknowledges writes from there on without storing them, then drops out (a lost write cache);
+#   DDUP_TEST_PERSISTMS: checkpoint interval; DDUP_TEST_TARGET_PROTECTED=1 / DDUP_TEST_TARGET_SERIAL: a refused / another target;
+#   DDUP_TEST_FAIL_TABLE=1: the target drops out while the partition table is written at the end.
+$t22sw = [Diagnostics.Stopwatch]::StartNew()
+$t22hooks = 'DDUP_TEST_RESCUE','DDUP_TEST_BAD','DDUP_TEST_MAPDIR','DDUP_TEST_CANCEL_AT','DDUP_TEST_MARKER','DDUP_TEST_TLOST','DDUP_TEST_TLOST_STAY','DDUP_TEST_PERSISTMS','DDUP_TEST_TARGET_PROTECTED','DDUP_TEST_TARGET_SERIAL','DDUP_TEST_FAIL_TABLE','DDUP_TEST_FAIL_FLUSH','DDUP_TEST_FAIL_REOPEN','DDUP_TEST_WAIT_MS','DDUP_TEST_CORRUPT'
+$maps = "$Dir\maps"
+function R22($name, [string[]]$more) { $a = @('clone',"`"$src`"","`"$Dir\$name.out`"",'--lang','en','--log',"`"$Dir\$name.log`""); if ($more) { $a += $more }; Run $a }
+function Maps { @(Get-ChildItem $maps -Filter 'rescue-*.map' -ErrorAction SilentlyContinue) }
+function ClearMaps { Remove-Item "$maps\*" -Force -ErrorAction SilentlyContinue }
+function LastDiag { $f = @(Get-ChildItem "$Dir\diag" -Filter '*.log' | Sort-Object LastWriteTime)[-1]; [IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8) }
+function HasMarker($f) { $b = New-Object byte[] 64; $fs = [IO.File]::OpenRead($f); [void]$fs.Read($b, 0, 64); $fs.Close(); [Text.Encoding]::ASCII.GetString($b, 0, 28) -eq 'DDUP RESCUE COPY IN PROGRESS' }
+$bad = '5243000:3000:5'                 # 3000 bytes in the random data at 5 MiB: sectors 5242880 .. 5246464 (3584 bytes)
+$hBad = HashZeroed 5242880 3584
+try {
+    $env:DDUP_TEST_RESCUE = '1'; $env:DDUP_TEST_MAPDIR = $maps
+    New-Item -ItemType Directory -Force $maps | Out-Null
+
+    # A healthy clone never enters rescue mode and never needs a confirmed flush: it succeeds although every flush fails.
+    $env:DDUP_TEST_FAIL_FLUSH = '1784'
+    Check 'T22 healthy clone: exit 0, identical, no rescue mode, no strict flush' (((R22 'r1') -eq 0) -and ((Hash "$Dir\r1.out") -eq $h) -and -not (LogHas "$Dir\r1.log" 'Rescue mode') -and -not (LogHas "$Dir\r1.log" 'does not confirm') -and ((Maps).Count -eq 0))
+    # Target without a confirmed flush in rescue mode: warned once, no map, the copy goes on.
+    $env:DDUP_TEST_BAD = $bad
+    Check 'T22 target rejects flush: warned, not resumable, copy finished' (((R22 'r11') -eq 3) -and (LogHas "$Dir\r11.log" 'does not confirm that written data is stored') -and ((Maps).Count -eq 0) -and ((Hash "$Dir\r11.out") -eq $hBad))
+    Remove-Item Env:\DDUP_TEST_FAIL_FLUSH
+
+    # A bad area: exit 3, warning, zeros exactly at the lost sectors, the rest identical; the map stays as a record.
+    ClearMaps
+    Check 'T22 bad area: exit 3, warning, list of lost areas' (((R22 'r2') -eq 3) -and (LogHas "$Dir\r2.log" 'Rescue mode') -and (LogHas "$Dir\r2.log" 'Data could not be read from the source') -and (LogHas "$Dir\r2.log" 'offset 5242880: 3') -and -not (LogHas "$Dir\r2.log" 'restart'))
+    Check 'T22 bad area: zeros exactly at the lost range, rest identical' ((Hash "$Dir\r2.out") -eq $hBad)
+    $d2 = LastDiag
+    Check 'T22 bad area: diag log has passes and RESULT partial' ($d2.Contains('pass 1 (fast copy) started') -and $d2.Contains('pass 3 (scrape) started') -and $d2.Contains('RESULT: partial: 3584 bytes lost in 1 areas'))
+    Check 'T22 bad area: finished map kept' (((Maps).Count -eq 1) -and ([IO.File]::ReadAllText((Maps)[0].FullName)).Contains('status=finished'))
+
+    # The start of the source unreadable: sector for sector, only sector 0 lost.
+    ClearMaps; $env:DDUP_TEST_BAD = '100:10:5'
+    Check 'T22 first sector unreadable: exit 3, only it is zeros' (((R22 'r14') -eq 3) -and ((Hash "$Dir\r14.out") -eq (HashZeroed 0 512)) -and (LogHas "$Dir\r14.log" 'copied sector for sector'))
+
+    # Budget 0: pass 1 only; the failed chunk and the 1 MiB skip after it stay zeros.
+    ClearMaps; $env:DDUP_TEST_BAD = $bad
+    Check 'T22 --rescue-budget 0: pass 1 only, 2 MiB zeros, exit 3' (((R22 'r10' @('--rescue-budget','0')) -eq 3) -and ((Hash "$Dir\r10.out") -eq (HashZeroed 5242880 2097152)) -and (LogHas "$Dir\r10.log" 'not read because of the time limit') -and -not (LastDiag).Contains('pass 2 (trim) started'))
+    Check 'T22 --rescue-budget bad value: exit 2' ((R22 'r10b' @('--rescue-budget','x')) -eq 2)
+
+    # Cancelled in pass 1: the target holds the marker in sector 0 (no partition table), the map is kept.
+    ClearMaps; $env:DDUP_TEST_CANCEL_AT = '31457280'; $env:DDUP_TEST_MARKER = 'A'
+    Check 'T22 cancel: exit 1, progress saved, resume hint' (((R22 'r3') -eq 1) -and (LogHas "$Dir\r3.log" 'run the same clone with --resume') -and (LogHas "$Dir\r3.log" 'Do not open the volumes'))
+    Check 'T22 cancel: marker in sector 0, map stopped' ((HasMarker "$Dir\r3.out") -and ((Maps).Count -eq 1) -and ([IO.File]::ReadAllText((Maps)[0].FullName)).Contains('status=stopped'))
+    Remove-Item Env:\DDUP_TEST_CANCEL_AT; Remove-Item Env:\DDUP_TEST_BAD
+    $h3 = Hash "$Dir\r3.out"
+    # Refusals write nothing: a protected target, another target, a changed source.
+    $env:DDUP_TEST_TARGET_PROTECTED = '1'
+    Check 'T22 resume refused for a protected target, nothing written' (((R22 'r3' @('--resume')) -eq 1) -and ((Hash "$Dir\r3.out") -eq $h3))
+    Remove-Item Env:\DDUP_TEST_TARGET_PROTECTED; $env:DDUP_TEST_TARGET_SERIAL = 'OTHER'
+    Check 'T22 resume refused for another disk, nothing written' (((R22 'r3' @('--resume')) -eq 1) -and ((Hash "$Dir\r3.out") -eq $h3) -and (LogHas "$Dir\r3.log" 'no interrupted copy'))
+    Remove-Item Env:\DDUP_TEST_TARGET_SERIAL; $env:DDUP_TEST_MARKER = 'B'
+    Check 'T22 source changed: resume refused without --resume-changed, nothing written' (((R22 'r3' @('--resume')) -eq 1) -and ((Hash "$Dir\r3.out") -eq $h3) -and (LogHas "$Dir\r3.log" 'The source was changed') -and ((Maps).Count -eq 1))
+    Check 'T22 resume without a map: refused, target not created' (((R22 'r13' @('--resume')) -eq 1) -and -not (Test-Path "$Dir\r13.out"))
+    $env:DDUP_TEST_MARKER = 'A'
+    Check 'T22 resume: exit 0, byte-identical to an ordinary clone' (((R22 'r3' @('--resume')) -eq 0) -and ((Hash "$Dir\r3.out") -eq $h) -and ((Maps).Count -eq 0))
+    $d3 = LastDiag
+    Check 'T22 resume: copied data not read again (lowest read 5 MiB)' ($d3.Contains('lowest offset 5242880') -and $d3.Contains('RESULT: ok'))
+
+    # The same, continued after the source changed: exit 3 and the inconsistency warning.
+    ClearMaps; $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_CANCEL_AT = '31457280'
+    [void](R22 'r4')
+    Remove-Item Env:\DDUP_TEST_CANCEL_AT; Remove-Item Env:\DDUP_TEST_BAD; $env:DDUP_TEST_MARKER = 'C'
+    Check 'T22 --resume-changed: exit 3, may be inconsistent' (((R22 'r4' @('--resume-changed')) -eq 3) -and (LogHas "$Dir\r4.log" 'The copy may be inconsistent') -and ((Hash "$Dir\r4.out") -eq $h) -and (LastDiag).Contains('the copy may be inconsistent'))
+    Remove-Item Env:\DDUP_TEST_MARKER
+
+    # The target loses its write cache and drops out inside rescue mode, and comes back: the map goes back to the last
+    # confirmed state, the lost writes are made again.
+    ClearMaps; $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_TLOST = '41943040'; $env:DDUP_TEST_PERSISTMS = '0'; $env:DDUP_TEST_WAIT_MS = '10'
+    Check 'T22 target back inside rescue: exit 3, rolled back, final data correct' (((R22 'r5') -eq 3) -and (LogHas "$Dir\r5.log" 'The target is back') -and ((Hash "$Dir\r5.out") -eq $hBad) -and (LastDiag).Contains('map rolled back to the last confirmed state'))
+    # ... and does not come back: the map of the last confirmed state stays; resuming gives the right result.
+    ClearMaps; $env:DDUP_TEST_FAIL_REOPEN = '1'
+    Check 'T22 target not back: exit 1, map kept, message how to resume' (((R22 'r6') -eq 1) -and (LogHas "$Dir\r6.log" 'run the same clone with --resume') -and ((Maps).Count -eq 1))
+    Remove-Item Env:\DDUP_TEST_FAIL_REOPEN; Remove-Item Env:\DDUP_TEST_TLOST
+    Check 'T22 target not back: resumed copy correct' (((R22 'r6' @('--resume')) -eq 3) -and ((Hash "$Dir\r6.out") -eq $hBad))
+    Remove-Item Env:\DDUP_TEST_PERSISTMS
+
+    # Errors that leave the target's state unknown delete the map.
+    ClearMaps; $env:DDUP_TEST_CORRUPT = '20971620'
+    Check 'T22 write verification error: exit 1, map deleted' (((R22 'r8' @('--verify-write')) -eq 1) -and ((Maps).Count -eq 0) -and (LogHas "$Dir\r8.log" 'cannot be resumed'))
+    Remove-Item Env:\DDUP_TEST_CORRUPT
+    ClearMaps; $env:DDUP_TEST_FAIL_TABLE = '1'
+    Check 'T22 target lost while the table is written: not resumable, map deleted' (((R22 'r9') -eq 1) -and ((Maps).Count -eq 0) -and (LogHas "$Dir\r9.log" 'while the partition table was written'))
+    Remove-Item Env:\DDUP_TEST_FAIL_TABLE
+    Check 'T22 rescue with --verify-write: exit 3, verified' (((R22 'r12' @('--verify-write')) -eq 3) -and (LogHas "$Dir\r12.log" 'Write verified:') -and ((Hash "$Dir\r12.out") -eq $hBad))
+    ClearMaps
+
+    # Unit checks: passes, skip sizes, budget, the cursor, the map file, markers, the map folder rule.
+    $stCode = Run @('rescue-selftest',"`"$Dir`"",'--log',"`"$Dir\rst.log`"")
+    Get-Content "$Dir\rst.log" | Where-Object { $_ -match '^(FAIL|      )' }
+    Check 'T22 rescue self-test: map, passes, skip sizes, budget, cursor, map file, marker, change markers, map folder' (($stCode -eq 0) -and (LogHas "$Dir\rst.log" 'selftest OK'))
+} finally {
+    foreach ($v in $t22hooks) { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue }
+    Remove-Item $maps -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item "$Dir\r*.out" -Force -ErrorAction SilentlyContinue
+}
+"      T22 section: $($t22sw.ElapsedMilliseconds) ms"
+
 "--- log of first backup ---"; Get-Content "$Dir\a.log"
 "FAILED: $fail"

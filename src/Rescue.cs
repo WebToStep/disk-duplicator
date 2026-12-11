@@ -1564,7 +1564,7 @@ namespace DiskDuplicator
                 }
                 dst.Finish(ctx);
                 if (ctx.Phase == 0) ctx.Report(size, size);
-                Finish(rj, rs, src, ctx, reconnects);
+                Finish(rj, rs, src, dst, ctx, reconnects);
             }
             catch (Exception ex)
             {
@@ -1639,7 +1639,7 @@ namespace DiskDuplicator
         }
 
         /// <summary>End of a rescue copy that finished: result, warnings (losses, inconsistency), the list of lost areas, the map kept or deleted.</summary>
-        static void Finish(RescueJob rj, RescueSession rs, DiskSource src, JobContext ctx, int reconnects)
+        static void Finish(RescueJob rj, RescueSession rs, DiskSource src, DiskTarget dst, JobContext ctx, int reconnects)
         {
             RescueResult r = rj.Result();
             r.Inconsistent = rs.SourceChanged;
@@ -1659,6 +1659,12 @@ namespace DiskDuplicator
             {
                 rs.Delete();
                 ctx.Log(L.T("log.rescue.allread"));
+            }
+            if (reconnects > 0)
+            {
+                // As after an ordinary clone: without verification, what the drive lost when it dropped out is not known for sure.
+                if (dst.Verified) ctx.Log(L.F("log.gone.verified", reconnects));
+                else ctx.Warn(L.F("log.gone.noverify", reconnects));
             }
             if (r.Inconsistent)
             {

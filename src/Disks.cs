@@ -1563,7 +1563,7 @@ namespace DiskDuplicator
             get
             {
 #if VERIFYTEST
-                if (diskNumber < 0) return TestHooks.FailWriteAt >= 0;
+                if (diskNumber < 0) return TestHooks.FailWriteAt >= 0 || RescueTestTargetFaults.Configured;
 #endif
                 return diskNumber >= 0;
             }
