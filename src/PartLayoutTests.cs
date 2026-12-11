@@ -28,7 +28,7 @@ namespace DiskDuplicator
 
         // ------------------------------------------------ a sparse disk image
 
-        sealed class Img
+        internal sealed class Img
         {
             public long Size;
             public int S;
@@ -92,9 +92,9 @@ namespace DiskDuplicator
             }
         }
 
-        static DiskLayout Parse(Img m) { return Parse(m, m.Size, m.S, m.S); }
+        internal static DiskLayout Parse(Img m) { return Parse(m, m.Size, m.S, m.S); }
 
-        static DiskLayout Parse(Img m, long size, int logical, int physical)
+        internal static DiskLayout Parse(Img m, long size, int logical, int physical)
         {
             m.ReadSector = logical;
             return PartLayout.Parse(delegate(long off, int count) { return m.ReadAt(off, count); }, size, logical, physical);
@@ -108,7 +108,7 @@ namespace DiskDuplicator
         // ------------------------------------------------ MBR images
 
         /// <summary>Each entry: { status, type, startLba, count }.</summary>
-        static Img Mbr(long size, int S, params uint[][] e)
+        internal static Img Mbr(long size, int S, params uint[][] e)
         {
             Img m = new Img(size, S);
             byte[] s = new byte[512];
@@ -124,9 +124,9 @@ namespace DiskDuplicator
             return m;
         }
 
-        static uint[] E(uint status, uint type, uint start, uint count) { return new uint[] { status, type, start, count }; }
+        internal static uint[] E(uint status, uint type, uint start, uint count) { return new uint[] { status, type, start, count }; }
 
-        static void Ebr(Img m, long lba, byte type, uint rel, uint count, uint nextRel, uint nextCount)
+        internal static void Ebr(Img m, long lba, byte type, uint rel, uint count, uint nextRel, uint nextCount)
         {
             byte[] s = new byte[512];
             s[446 + 4] = type; W32(s, 446 + 8, rel); W32(s, 446 + 12, count);
@@ -136,7 +136,7 @@ namespace DiskDuplicator
         }
 
         /// <summary>128 MiB, 512-byte sectors: primary 20 MiB at 1 MiB, extended 21..119 MiB with three 10 MiB logicals.</summary>
-        static Img MbrExtended()
+        internal static Img MbrExtended()
         {
             Img m = Mbr(128 * MiB, 512, E(0x80, 0x07, 2048, 40960), E(0, 0x0F, 43008, 200704));
             Ebr(m, 43008, 0x07, 2048, 20480, 22528, 22528);
@@ -147,7 +147,7 @@ namespace DiskDuplicator
 
         // ------------------------------------------------ GPT images
 
-        sealed class GP
+        internal sealed class GP
         {
             public Guid Type, Id;
             public ulong First, Last, Attr;
@@ -155,7 +155,7 @@ namespace DiskDuplicator
             public GP(Guid t, ulong first, ulong last, string name, int id) { Type = t; First = first; Last = last; Name = name; Id = G(id); }
         }
 
-        static Guid G(int n) { return new Guid(n, 0x1234, 0x5678, new byte[] { 1, 2, 3, 4, 5, 6, 7, (byte)n }); }
+        internal static Guid G(int n) { return new Guid(n, 0x1234, 0x5678, new byte[] { 1, 2, 3, 4, 5, 6, 7, (byte)n }); }
         static readonly Guid DiskG = new Guid("11111111-2222-3333-4444-555555555555");
 
         static byte[] Entries(List<GP> ps, uint count)
@@ -187,7 +187,7 @@ namespace DiskDuplicator
 
         static ulong ESecs(int S) { return (ulong)((128 * 128 + S - 1) / S); }
         static ulong FirstUsable(int S) { return 2 + ESecs(S); }
-        static ulong LastUsable(Img m) { return (ulong)m.Sectors - 2 - ESecs(m.S); }
+        internal static ulong LastUsable(Img m) { return (ulong)m.Sectors - 2 - ESecs(m.S); }
 
         static void WriteGpt(Img m, byte[] ent, Guid disk, bool prim, bool back)
         {
@@ -208,7 +208,7 @@ namespace DiskDuplicator
             m.Write(0, s);
         }
 
-        static Img Gpt(long size, int S, List<GP> ps)
+        internal static Img Gpt(long size, int S, List<GP> ps)
         {
             Img m = new Img(size, S);
             Pmbr(m, 0);
@@ -217,7 +217,7 @@ namespace DiskDuplicator
         }
 
         /// <summary>EFI 100 MiB, MSR 16 MiB, C, Recovery 1 GiB, ending 1 MiB before the end; FAT32 / NTFS boot sectors written.</summary>
-        static Img Windows(long size, int S)
+        internal static Img Windows(long size, int S)
         {
             ulong per = (ulong)(MiB / S), tot = (ulong)(size / MiB);
             List<GP> ps = new List<GP>();
@@ -235,7 +235,7 @@ namespace DiskDuplicator
 
         // ------------------------------------------------ file system signatures
 
-        static void PutFs(Img m, long start, FsKind k)
+        internal static void PutFs(Img m, long start, FsKind k)
         {
             byte[] b = new byte[512];
             switch (k)

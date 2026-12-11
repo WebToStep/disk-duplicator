@@ -59,6 +59,7 @@ namespace DiskDuplicator
         public IssueSeverity Severity;
         public string Text;
         public int PartIndex = -1;      // PartEntry.Index it is about, -1 for the whole disk
+        internal LayoutIssue Clone() { return (LayoutIssue)MemberwiseClone(); }
 
         public override string ToString()
         {
@@ -97,6 +98,9 @@ namespace DiskDuplicator
         public bool AlignedPhysical;    // Start is a multiple of the physical sector
         public bool Aligned;            // both
 
+        /// <summary>A copy (T16, for the planner's virtual model). Every field is a value or a string, so a member-wise copy is deep.</summary>
+        internal PartEntry Clone() { return (PartEntry)MemberwiseClone(); }
+
         public string Describe()
         {
             return "#" + Index + " " + (IsExtended ? "ext" : IsLogical ? "log" : "pri") + " lba " + FirstLba + "+" + SectorCount +
@@ -113,6 +117,7 @@ namespace DiskDuplicator
         public long AlignedStart, AlignedLength;
         public bool InsideExtended;     // MBR: room inside the extended container (for a logical partition; its EBR is accounted for)
         public long End { get { return Start + Length; } }
+        internal FreeSpan Clone() { return (FreeSpan)MemberwiseClone(); }
     }
 
     /// <summary>The partition layout of one disk, read-only. Built only by PartLayout.Parse / PartLayout.Read.</summary>
@@ -137,6 +142,19 @@ namespace DiskDuplicator
         /// <summary>SHA-256 (lowercase hex) of the canonical layout: style, sizes, disk ID, usable range, every entry and its detected FS.
         /// Equal input gives an equal fingerprint; any change in the table gives another one.</summary>
         public string Fingerprint = "";
+
+        /// <summary>A deep copy (T16): the planner changes the copy, never the layout that was read.</summary>
+        internal DiskLayout Clone()
+        {
+            DiskLayout c = (DiskLayout)MemberwiseClone();
+            c.Partitions = new List<PartEntry>();
+            foreach (PartEntry p in Partitions) c.Partitions.Add(p.Clone());
+            c.Free = new List<FreeSpan>();
+            foreach (FreeSpan f in Free) c.Free.Add(f.Clone());
+            c.Issues = new List<LayoutIssue>();
+            foreach (LayoutIssue i in Issues) c.Issues.Add(i.Clone());
+            return c;
+        }
 
         public bool HasErrors
         {

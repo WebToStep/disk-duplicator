@@ -348,5 +348,12 @@ $rc = Run @('part-selftest','--log',"`"$Dir\pl.log`"")
 Check "T15 partition layout self-test ($($sw.ElapsedMilliseconds) ms)" (($rc -eq 0) -and (LogHas "$Dir\pl.log" 'selftest OK'))
 if ($rc -ne 0) { Get-Content "$Dir\pl.log" | Where-Object { $_ -notmatch '^ok ' } }
 
+# T16
+# Partition planner on synthetic layouts: capabilities, virtual model with undo/redo, Dry Run, Safety (nothing may pass to execution).
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$rc = Run @('plan-selftest','--log',"`"$Dir\pp.log`"")
+Check "T16 partition planner self-test ($($sw.ElapsedMilliseconds) ms)" (($rc -eq 0) -and (LogHas "$Dir\pp.log" 'selftest OK'))
+if ($rc -ne 0) { Get-Content "$Dir\pp.log" | Where-Object { $_ -notmatch '^ok ' } }
+
 "--- log of first backup ---"; Get-Content "$Dir\a.log"
 "FAILED: $fail"
