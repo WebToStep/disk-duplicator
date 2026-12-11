@@ -1,12 +1,12 @@
 # Disk Duplicator
 
-Disk cloning and backup for Windows 10/11, including the system disk — in a single 160 KB executable with nothing to install.
+Disk cloning and backup for Windows 10/11, including the system disk — in a single executable of about 550 KB with nothing to install.
 
 [Русская версия](README.ru.md)
 
 ## ⬇ [Download DiskDuplicator.exe](https://github.com/WebToStep/disk-duplicator/releases/latest/download/DiskDuplicator.exe)
 
-One file, about 160 KB, Windows 10/11 x64. No installation — download and run. The program is free; if it helped, there is a "coffee for the author" link in the bottom-right corner of the window. [All versions](https://github.com/WebToStep/disk-duplicator/releases) · [How to start](#download)
+One file, about 550 KB, Windows 10/11 x64. No installation — download and run. The program is free; if it helped, there is a "coffee for the author" link in the bottom-right corner of the window. [All versions](https://github.com/WebToStep/disk-duplicator/releases) · [How to start](#download)
 
 ![Main window](docs/backup-en.png)
 
@@ -30,12 +30,23 @@ One file, about 160 KB, Windows 10/11 x64. No installation — download and run.
 - **Free space is skipped** on NTFS volumes, so image size and copy time follow the used space, not the disk size.
 - **Encryption**: AES-256-GCM with a key derived from your password (PBKDF2-HMAC-SHA256).
 - **Tamper and damage detection**: a changed, reordered or missing block, a truncated file and a wrong password are all detected.
-- **Unreadable sectors do not abort the job**: they are replaced with zeros and reported.
+- **A disk with read errors is copied in rescue mode**: everything readable first, damaged areas later, what cannot be read is zeros in the copy and is listed, and the job ends with its own result, "finished with data loss". An interrupted clone of such a disk can be continued. See [A disk with read errors](#a-disk-with-read-errors-rescue-mode).
 - **Portable**: one `.exe`, no installer, no runtime to download. It uses .NET Framework 4.8, which ships with Windows 10 and 11.
 - **Updates itself**: tells you when a new version is out and installs it in one click.
 - English and Russian interface, chosen from the system language; a button switches it.
 
 ![Copy in progress](docs/run-en.png)
+
+## New in 2.5.0 (for users of 2.3.3)
+
+- **Rescue mode** for a clone or a backup of a disk with bad sectors, and **resume** of an interrupted clone: [A disk with read errors](#a-disk-with-read-errors-rescue-mode).
+- **A backup or a clone of a disk with bad sectors now ends with exit code 3, not 0**, and the window says "finished with data loss". In 2.3.3 the job finished as a success, with a warning about the zeros at the end of the output. Scripts that test for exit code 0 need to handle 3 (see [Exit codes](#exit-codes)).
+- **An unknown read error stops the job.** In 2.3.3 a read error that was not clearly a bad sector could become zeros in the copy without a stop; now the job stops with the error. Only damaged areas of a disk that still answers become zeros, and they are always reported.
+- **A disk that stops answering is reported as gone**, instead of the rest of it being copied as zeros.
+- **The first sector of the target is cleared at the start of every new clone or restore to a physical disk** (together with its partition table), so an interrupted copy can never be mistaken for a finished disk, and an unfinished rescue copy cannot be resumed onto other data.
+- On a failing source disk a snapshot is replaced by a lock of the volume where possible: [Snapshots and a failing source disk](#snapshots-and-a-failing-source-disk).
+- A [diagnostic log](#diagnostic-log) is written for every job, locally.
+- [Anonymous statistics](#anonymous-statistics) (on by default, with a notice at the first start) and [error reports](#error-reports).
 
 ## Disk health
 
@@ -146,6 +157,8 @@ From the command line, `--send-report` sends a report when a command fails. The 
 
 ## Anonymous statistics
 
+![First-start notice](docs/stats-en.png)
+
 Separately from error reports, the program sends a few anonymous numbers so the developer can see which versions are in use and how often operations fail. **It is on by default.** At the first start after this feature appeared, the program shows a notice in the window (**OK** / **Turn off**); nothing is sent until you answer it.
 
 What is sent, as exactly these fields and nothing else:
@@ -175,6 +188,16 @@ To turn it off:
 - always, for everything: set the environment variable `DISKDUPLICATOR_NO_STATS=1`.
 
 The command line sends statistics only if the notice was already answered in the window on this computer for this user (otherwise it sends nothing), and the setting above applies to it as well.
+
+## Diagnostic log
+
+Every job (backup, restore, clone, verify, from the window or the command line) writes a diagnostic log for the developer: what was opened, which disks, every step and every warning or error, in English. **It is a local file. Nothing is sent anywhere**; error reports are a separate thing and need your consent.
+
+- **Where:** one file per job in the folder `DiskDuplicator-logs` next to `DiskDuplicator.exe`; if that folder cannot be written, or if the program runs from the job's own source disk (a log there would change what is being copied), in `%LOCALAPPDATA%\DiskDuplicator\logs`.
+- **How many:** the newest 20 files are kept, older ones are deleted.
+- **Never written:** the password (only whether there was one and where it came from), disk serial numbers, volume labels, volume GUID names and the change markers of volumes used by resume. The user profile folder and the user name inside paths are replaced by `%USERPROFILE%` and `%USERNAME%`.
+- **What is in it:** disk models, sizes, bus types and the volumes (letter, file system, offset), the options of the job, health values if they were read, the shown messages, damaged areas and their offsets. If you send the file to somebody, they will see the disk models.
+- **In the window:** after a job that ended with an error or with data loss the button **Open log folder** appears. **On the command line** the last line of the output is `Diagnostic log: <path>`.
 
 ## How to use
 
@@ -212,6 +235,55 @@ Everything on the target disk is replaced.
 1. Open **Disk → Disk**.
 2. Pick the source and the target disk.
 3. Press **Clone**, tick the confirmation box and confirm.
+
+### A disk with read errors (rescue mode)
+
+![Rescue mode: pass 2 of 3](docs/rescue-en.png)
+
+**What it is.** A disk with bad sectors is copied in two steps, as data-recovery tools do: first everything that reads easily, then the damaged areas, a little at a time. A copy of a failing disk is not made worse by hammering it: reads that fail are not repeated at once.
+
+**When it starts.** By itself. A **clone** or a **backup** of a physical disk starts in normal mode; at the first read error that means a damaged place of a disk that still answers, the rest of the job continues in rescue mode. Nothing needs to be switched on. It does not apply when the source is a file, nor to restore and verify. A disk that stops answering at all is not "damaged areas": the job stops and reports that the disk is gone.
+
+**The three passes** (the window shows "Rescue mode, pass N of 3"):
+
+1. **Everything that reads easily.** The disk is read in order. A failed block is left for later, and a few more blocks after it are skipped: 1 MiB at first, doubling with every further error up to 64 MiB, and back to 1 MiB after 8 MiB are read without an error. This way a bad region is crossed quickly.
+2. **Narrowing.** Each skipped area is read in small pieces from its start up to the first failure, then from its end backwards. Most of what was skipped is recovered; only the core of the damage stays.
+3. **Last attempts.** What is left is read in 64 KiB pieces, and a failed piece sector by sector, but only while failed reads stay fast (under 3 seconds each) and fewer than 16 fail in a row. Whatever still cannot be read is zeros in the copy.
+
+**The time budget.** All the time spent on failed reads, in all passes together, is limited: **30 minutes** by default. In the window it is **Minutes for damaged areas** under **Options** (clone and backup); on the command line `--rescue-budget N`. When the time is used up, passes 2 and 3 stop, and in pass 1 every further error skips 64 MiB at once; what was not read is zeros and is reported as not read because of the time limit. **0** means that damaged areas are not read again: one pass, with large skips from the first error (the quickest, with the largest loss). A disk without read errors never enters rescue mode, so the setting does not matter for it.
+
+![Finished with data loss](docs/rescuedone-en.png)
+
+**What you see.**
+
+- While it runs: the pass, and the line "Not read so far: X in N areas".
+- At the end: the result **Finished with data loss** (not "Done"), the line "Not read: X in N areas. These areas are zeros in the copy", the list of the lost areas with their offsets, and the volume that each area belongs to where it is known (the first 20 are listed in the window, the rest are in the map file of a clone or, for a backup, in the diagnostic log, up to 200); the details open on their own. The **Open log folder** button leads to the [diagnostic log](#diagnostic-log). If nothing was lost but the copy may be inconsistent (see below), the result reads **Finished, the copy may be inconsistent** and the exit code is also 3.
+- On the command line: the line `Finished with data loss: ...` instead of `OK`, the same list, and **exit code 3** ([Exit codes](#exit-codes)).
+- The copy holds **zeros** in every lost area. Nothing else is invented: the rest of the copy is what the source returned.
+- If everything was read in the end (the passes recovered all damaged areas), the log says "All damaged areas were read in the end: nothing is lost", and the result is an ordinary success.
+
+**Resuming an interrupted clone.** A clone of a failing disk can take many hours, and disks that fail may also drop off the bus. Once a clone has entered rescue mode, it keeps a record of what the target has confirmed. If the job is then stopped (the **Stop** button), the program or the computer dies (the last saved record is used, up to about 30 seconds old, if the checks below pass), or the source or target disk disappears, the progress is not lost. A clone that never met a read error is not resumable: start it again.
+
+![Continue the unfinished copy](docs/resume-en.png)
+
+- **In the window:** start the same clone again (same source disk, same target disk). The program finds the unfinished copy and asks whether to **Continue** or **Start over**. Continuing does not read again what is already copied. **Start over** erases the target and copies everything from the beginning.
+- **On the command line:** the same clone command with `--resume` (and `--yes`). If the source was written to in the meantime, add `--resume-changed` (see below).
+- **Do not open the volumes of the target disk before resuming.** While a rescue copy is unfinished, the target has no partition table (its first sector holds a marker of this copy), so Windows shows it as an empty, uninitialized disk. Do not initialize or format it: that destroys the copy. Connect both disks and run the clone again.
+- **If the source changed** since the interruption (for example Windows kept writing to a volume that the first run read through a snapshot), the question changes:
+
+  ![The source has changed](docs/resumechanged-en.png)
+
+  Continuing may give a copy that is inconsistent: what is already copied and what is copied now come from different states of the source. **Start over** is the safe choice. **Continue anyway** (`--resume-changed`) goes on, and the job then ends with a warning and exit code 3.
+- **When resuming is refused** (nothing is written then; the message gives the reason): there is no unfinished copy of this source to this target; the target is another disk, or its marker or copied data are not what they were (the disk was initialized, formatted, written to, or swapped); the target is smaller or has another sector size; the source is not the disk that was being copied, or its start differs; the options differ (**Use all the space of the target disk** / `--no-grow` must be the same as in the first run); the saved data of the copy is missing or damaged; the source changed and `--resume-changed` was not given.
+- **Where the progress is kept:** a small map file (and a file with the first block of the disk) in the folder `DiskDuplicator-rescue` next to the exe, or in `%LOCALAPPDATA%\DiskDuplicator\rescue`. **Never on the source disk**: a folder on the source disk is not used, and if no other folder can be written the copy goes on without saved progress and says so. Progress is saved only for what the target has confirmed to have stored, about every 30 seconds. A copy that ended with lost areas keeps its map as a record (marked finished; it cannot be continued); a copy without losses deletes it.
+- A new clone or restore to the same target deletes the map of an unfinished copy to it, and the first sector of the target is cleared first, so the old copy can no longer be resumed onto other data.
+- **Not every stop can be continued.** If the state of the target is no longer known (a write or verification error, a read error that is not a damaged area, the target lost while the partition table was written at the very end), the saved progress is deleted and the log says to run the clone again from the start.
+- **Verify after writing** during a resume covers only what the resumed run writes.
+- Resume exists for clone only. A backup to an image is not resumed.
+
+**Backup of a failing disk.** The image is written in order, but passes 2 and 3 come back to earlier places, so after the first error the rest of the disk is first read into a **temporary file next to the image** (`<image>.partial.rescue.tmp`; the log says how large it may get), and the image is written from that file afterwards; the file is deleted at the end. It needs room on the drive of the image: up to the used data of the rest of the disk, in addition to the image itself. For a source whose health is known to be bad the program tells this before the job starts. **Without enough room** (or if the file cannot be created) the backup does not fail: it reads straight into the image in one pass, trying each damaged area right away within the time limit, and says so in a warning; areas that cannot be read are zeros in the image. **The image stays a valid `.ddup`** in both cases: the format is unchanged, `verify` and `restore` work as usual, and the lost areas are zeros.
+
+**The target may drop out too.** If the target disk disconnects during a clone and comes back, the program checks that it is the same disk and goes on from the last confirmed point; if that cannot be confirmed, it stops and writes nothing more.
 
 ### Snapshots and a failing source disk
 
@@ -298,10 +370,17 @@ Writing to a disk then requires an explicit confirmation: a dialog naming the di
 - **Snapshots and free-space skipping are NTFS only.** Other partitions (EFI, FAT32, exFAT, Linux) are copied as they are, in full.
 - **Dynamic disks, Storage Spaces and BitLocker**: copied as raw sectors. A BitLocker volume is read through the snapshot in unlocked form, so the image holds decrypted data — protect it with a password. This case has not been tested.
 - A lost image password cannot be recovered.
+- **Rescue mode has not been tried on real failing hardware yet.** It is tested on plain files and virtual disks with simulated read errors, lost devices and lost target caches. A real failing disk may behave in ways a simulation does not (slow reads of many seconds, a drive that resets itself, USB bridges that hide errors). Do not count on rescue mode as the only copy of data you cannot lose: copy the most important files separately first.
+- Rescue mode reads a damaged disk gently, but it cannot undo damage. A disk that is dying may stop answering at any moment; the job then stops and reports the disk as gone, with the progress saved for a clone.
+- The source disk must stay connected as the same disk for a resume; a source that was changed is a risk to the consistency of the copy (see above).
+- A volume that is locked for a failing disk is unavailable to other programs until the job ends.
+- Resume is for a clone of one physical disk to one physical disk; there is no resume for a backup or a restore.
 
 ## Testing status
 
-Automated tests cover the image format and the copy engine (134 checks) and a real-disk run on two virtual disks: clone, image, restore, file-by-file comparison and `chkdsk` (18 checks). Writing to a larger disk was tested on virtual disks, 1 GB to 3 GB, with GPT (data partition followed by a recovery partition) and MBR layouts, with the option on and off (75 checks). Verify after writing was exercised in these tests, and the engine test confirms that a deliberately damaged target is detected. A live 477 GB NVMe system disk was imaged and verified.
+Automated tests cover the image format and the copy engine (362 checks, run on plain files with simulated faults: bad areas, a lost source, a target that loses its write cache, an interrupted and resumed copy, snapshots and locks, the diagnostic log, error reports and statistics) and a real-disk run on virtual disks: clone, image, restore, file-by-file comparison and `chkdsk`. Writing to a larger disk was tested on virtual disks, 1 GB to 3 GB, with GPT (data partition followed by a recovery partition) and MBR layouts, with the option on and off. Verify after writing was exercised in these tests, and the engine test confirms that a deliberately damaged target is detected. A live 477 GB NVMe system disk was imaged and verified.
+
+For rescue mode the real-disk script has a section (`build\test-disks.ps1 -Rescue`, with the test build) that uses virtual disks: a clone with a bad area, a clone stopped part-way and continued, the same onto a larger target, and a refused continuation onto another disk. The read errors there are simulated by the test build; **no real failing disk has been used**.
 
 The self-update was run end to end against a real release: download, verification, replacement, restart of the new file.
 
@@ -315,9 +394,9 @@ Not yet covered: restoring onto physical hardware and booting from the result, d
 DiskDuplicator.exe list
 DiskDuplicator.exe health
 DiskDuplicator.exe update [check]
-DiskDuplicator.exe backup  disk:1 D:\backup.ddup --password-env DDUP_PASSWORD [--no-compress] [--no-vss] [--no-smart]
+DiskDuplicator.exe backup  disk:1 D:\backup.ddup --password-env DDUP_PASSWORD [--no-compress] [--no-vss] [--no-smart] [--rescue-budget N]
 DiskDuplicator.exe restore D:\backup.ddup disk:2 --password-env DDUP_PASSWORD --yes [--no-grow] [--verify-write] [--check-first]
-DiskDuplicator.exe clone   disk:1 disk:2 --yes [--no-grow] [--verify-write]
+DiskDuplicator.exe clone   disk:1 disk:2 --yes [--no-grow] [--verify-write] [--rescue-budget N] [--resume | --resume-changed]
 DiskDuplicator.exe verify  D:\backup.ddup --password-stdin < password.txt
 ```
 
@@ -332,6 +411,9 @@ DiskDuplicator.exe verify  D:\backup.ddup --password-stdin < password.txt
 | `--no-grow` | Keep the original partition sizes on a larger target |
 | `--verify-write` | After writing, read the target back and compare (restore and clone) |
 | `--check-first` | Restore: read and check the whole image before the target disk is touched |
+| `--rescue-budget N` | Backup and clone: minutes for damaged areas of a failing source, all passes together (default 30; `0`: damaged areas are not read again, one pass with large skips). See [rescue mode](#a-disk-with-read-errors-rescue-mode) |
+| `--resume` | Clone only: continue an interrupted rescue copy of the same source to the same target. Nothing is written unless every check passes |
+| `--resume-changed` | Clone only: as `--resume`, also when the source was written to since the interruption (the copy may then be inconsistent; the job ends with exit code 3) |
 | `--shutdown` | Shut the computer down one minute after a successful run. Not done if the run finished with warnings (the log says so; the exit code stays 0) |
 | `--yes` | Required to overwrite a disk |
 | `--send-report` | Send an error report if the command fails (see [Error reports](#error-reports)) |
@@ -339,7 +421,16 @@ DiskDuplicator.exe verify  D:\backup.ddup --password-stdin < password.txt
 | `--log file` | Write the log to a file |
 | `--lang en\|ru` | Language of messages |
 
-Give the password only one way. Run it from an elevated prompt. The exit code is `0` on success, `1` on failure, `2` for wrong arguments. A file path may be used in place of `disk:N` to read or write a raw disk image.
+Give the password only one way. Run it from an elevated prompt. A file path may be used in place of `disk:N` to read or write a raw disk image. `--resume` and `--resume-changed` are refused for any command but `clone`.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Success. Warnings, if there were any, are listed at the end of the output (and `OK` is printed) |
+| `1` | The job failed or was stopped. The message is the last line; a stopped rescue copy says how to continue it |
+| `2` | Wrong arguments, or `--yes` is missing for a command that overwrites a disk |
+| `3` | The job finished, but data of the source could not be read (zeros in the copy), or the copy may be inconsistent (the source changed between the runs of a resumed copy, or a volume was read with neither a snapshot nor a lock). The output says `Finished with data loss` or `Finished, but the copy may be inconsistent` **instead of** `OK`, and lists the areas. Applies to clone and backup |
 
 ## The `.ddup` format
 
@@ -403,8 +494,10 @@ This also builds `build\DiskDuplicator.test.exe`, a variant that starts without 
   `build\test-engine.ps1 -Dir <empty folder>`
 - **Update test**, needs internet. It copies a build that calls itself 1.9.0 into the folder and lets it update to the latest release:
   `build\test-update.ps1 -Dir <empty folder>`
-- **Real-disk test**, from an elevated prompt. It creates two 1 GB VHD files in the folder and touches only those:
+- **Real-disk test**, from an elevated prompt. It creates 1 GB VHD files in the folder and touches only those; the folder must be empty:
   `build\test-disks.ps1 -Dir <empty folder> -Exe dist\DiskDuplicator.exe`
+- **Rescue test**, from an elevated prompt, with the test build (the release exe has no fault hooks). It does the real-disk test and then the rescue section on VHD files of 1 GB and 2 GB:
+  `build\test-disks.ps1 -Dir <empty folder> -Exe build\DiskDuplicator.test.exe -Rescue`
 - **Larger-target test**, from an elevated prompt. It creates 1 GB and 3 GB VHD files in the folder and touches only those:
   `build\test-grow.ps1 -Dir <empty folder> -Exe dist\DiskDuplicator.exe`
 
@@ -417,6 +510,10 @@ This also builds `build\DiskDuplicator.test.exe`, a variant that starts without 
 | `src/Crypto.cs` | AES-256-GCM through Windows CNG, key derivation |
 | `src/ImageFormat.cs` | Reading and writing `.ddup` |
 | `src/Engine.cs` | Backup, restore, clone, verify |
+| `src/Rescue.cs` | Rescue mode: map, passes, resume, rescue backup |
+| `src/DiskIdentity.cs`, `src/Protect.cs` | Which disk is which; which disks must never be written |
+| `src/DiagLog.cs` | Diagnostic log |
+| `src/ErrorReport.cs`, `src/Stats.cs` | Error reports and anonymous statistics (`server/` holds their receivers) |
 | `src/Health.cs` | S.M.A.R.T. and NVMe health reading |
 | `src/Updater.cs` | Update check and self-replacement |
 | `src/Sounds.cs` | Start and finish signals, synthesized at run time |

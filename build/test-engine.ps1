@@ -586,11 +586,7 @@ $env:DDUP_TEST_LOGDIR = "$Dir\diag"
 New-Item -ItemType Directory -Force "$Dir\t20e" | Out-Null
 Check 'T20 diag self-test: folder rules, cleaning, result line' (((Run @('diaglog-selftest',"`"$Dir\t20e`"",'--log',"`"$Dir\t20e.log`"")) -eq 0) -and (LogHas "$Dir\t20e.log" 'selftest OK') -and -not (LogHas "$Dir\t20e.log" 'FAIL'))
 
-# the release exe has no test hooks
-$rel = Join-Path (Split-Path $PSScriptRoot) 'dist\DiskDuplicator.exe'
-if (-not (Test-Path $rel)) { $rel = Join-Path $PSScriptRoot 'DiskDuplicator.exe' }
-$rb2 = [IO.File]::ReadAllBytes($rel)
-Check 'T20 release exe contains no DDUP_TEST strings' (-not ([Text.Encoding]::ASCII.GetString($rb2).Contains('DDUP_TEST')) -and -not ([Text.Encoding]::Unicode.GetString($rb2).Contains('DDUP_TEST')))
+# (the check that the release exe has no test hooks is one: the last check of this script)
 # --- end T20 ---
 # --- T21 io errors ---
 # One I/O error layer. Transient errors are repeated first; what is left is classified: media error (23 25 27 30 1117 1127)
@@ -1270,12 +1266,11 @@ try {
     if ($leak.Count -gt 0) { "      leaked: $($leak -join ', ')" }
     Check 'T27 every request is plain ASCII with the six or four fields only' (@($s27all | Where-Object { $_.text -match '[^\x20-\x7E]' -or $_.doc -eq $null -or ($_.doc.Count -ne 4 -and $_.doc.Count -ne 6) }).Count -eq 0)
 
-    # the release exe has no test hooks
+    # the release exe knows the statistics host
     $relExe = Join-Path $PSScriptRoot '..\dist\DiskDuplicator.exe'
     if (Test-Path $relExe) {
-        $rb = [IO.File]::ReadAllBytes($relExe)
-        $ra = [Text.Encoding]::ASCII.GetString($rb); $ru16 = [Text.Encoding]::Unicode.GetString($rb)
-        Check 'T27 release exe: no DDUP_TEST strings, has the statistics host' (-not $ra.Contains('DDUP_TEST') -and -not $ru16.Contains('DDUP_TEST') -and $ru16.Contains('disk-duplicator-stats.webstep-677.workers.dev'))
+        $ru16 = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($relExe))
+        Check 'T27 release exe has the statistics host' ($ru16.Contains('disk-duplicator-stats.webstep-677.workers.dev'))
     }
 } finally {
     foreach ($v in $t27hooks) { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue }
@@ -1421,6 +1416,13 @@ try {
     Remove-Item "$Dir\w*.out","$Dir\w*.ddup","$Dir\w*.rout",$snap26 -Force -ErrorAction SilentlyContinue
 }
 "      T26 section: $($t26sw.ElapsedMilliseconds) ms"
+
+# The release exe has no test hooks. Every hook of the test build is an environment variable named DDUP_TEST_<something> (the prefix
+# covers all of them), and the strings of a .NET assembly are stored as UTF-16 (ASCII is checked as well, for names in resources).
+$relPath = Join-Path (Split-Path $PSScriptRoot) 'dist\DiskDuplicator.exe'
+if (-not (Test-Path $relPath)) { $relPath = Join-Path $PSScriptRoot 'DiskDuplicator.exe' }
+$relBytes = [IO.File]::ReadAllBytes($relPath)
+Check 'release exe (dist\DiskDuplicator.exe) contains no DDUP_TEST string, neither ASCII nor UTF-16' (-not ([Text.Encoding]::ASCII.GetString($relBytes).Contains('DDUP_TEST')) -and -not ([Text.Encoding]::Unicode.GetString($relBytes).Contains('DDUP_TEST')) -and -not ([Text.Encoding]::Unicode.GetString($relBytes, 1, $relBytes.Length - 1 - (($relBytes.Length - 1) % 2)).Contains('DDUP_TEST')))
 
 "--- log of first backup ---"; Get-Content "$Dir\a.log"
 "FAILED: $fail"

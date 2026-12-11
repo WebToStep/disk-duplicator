@@ -1875,7 +1875,7 @@ namespace DiskDuplicator
             setupPanel.Visibility = Visibility.Collapsed;
             runPanel.Visibility = Visibility.Visible;
             txtRunTitle.Text = L.T("run.clone");
-            JobSpec demo = new JobSpec(); demo.Mode = JobMode.Clone; demo.Source = "disk:0"; demo.Target = "disk:2"; demo.VerifyWrite = true;
+            JobSpec demo = new JobSpec(); demo.Mode = JobMode.Clone; demo.Source = "disk:2"; demo.Target = "disk:1"; demo.VerifyWrite = true;       // the 466 GB demo USB stick to the 2 TB demo disk
             runSpec = demo;
             lastDisks = DemoDisks();
             lastHealth = DemoHealth();
@@ -1890,13 +1890,13 @@ namespace DiskDuplicator
             txtRunStatus.Foreground = Res("Danger");
             progress.Foreground = Res("Danger");
             progress.Value = 430; txtPercent.Text = "43.0%";
-            txtStats.Text = L.F("run.elapsed", Fmt.Size(215L << 30), Fmt.Size(500L << 30), "08:12");
+            txtStats.Text = L.F("run.elapsed", Fmt.Size((long)(lastDisks[2].Size * 0.43)), Fmt.Size(lastDisks[2].Size), "08:12");
             runToggles.Visibility = Visibility.Collapsed;
             btnCancel.Content = L.T("btn.back");
             tileDstBox.BorderBrush = Res("Danger"); iconDst.Stroke = Res("Danger");
-            txtLog.Text = L.F("log.source", L.T("disk") + " 0", Fmt.Size(931L << 30)) + "\r\n" + L.F("log.target", L.T("disk") + " 2", Fmt.Size(466L << 30)) + "\r\n" +
+            txtLog.Text = L.F("log.source", L.T("disk") + " 2", Fmt.Size(lastDisks[2].Size)) + "\r\n" + L.F("log.target", L.T("disk") + " 1", Fmt.Size(lastDisks[1].Size)) + "\r\n" +
                           L.F("log.error", err.Message) + "\r\n";
-            ErrorReport r = ErrorReport.FromJob(err, demo, lastDisks[0], lastDisks[2], FindHealth(lastDisks[0]), null,
+            ErrorReport r = ErrorReport.FromJob(err, demo, lastDisks[2], lastDisks[1], FindHealth(lastDisks[2]), null,
                                                 new List<string>(txtLog.Text.Split(new string[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries)), 1, 0.43);
             ShowLogButton();
             ShowReport(r, "ask");
@@ -1913,11 +1913,15 @@ namespace DiskDuplicator
             lastDisks = DemoDisks();
             lastHealth = DemoHealth();
             navClone.IsChecked = true;          // the sidebar shows the mode of the demo job
-            JobSpec demo = new JobSpec(); demo.Mode = JobMode.Clone; demo.Source = "disk:0"; demo.Target = "disk:2";
+            // The failing disk is the demo USB stick (disk 2, 466 GB); it is copied to the demo 2 TB disk (disk 1): the target is larger.
+            JobSpec demo = new JobSpec(); demo.Mode = JobMode.Clone; demo.Source = "disk:2"; demo.Target = "disk:1";
+            long size = lastDisks[2].Size;
+            if (listSrc.Items.Count > 2) listSrc.SelectedIndex = 2;
+            if (listDst.Items.Count > 1) listDst.SelectedIndex = 1;
             if (kind.StartsWith("resume"))
             {
                 ResumeCheck rc = new ResumeCheck();
-                rc.Ok = true; rc.Done = 412L << 30; rc.Left = 519L << 30; rc.SourceChanged = kind != "resume";
+                rc.Ok = true; rc.Done = (long)(size * 0.44); rc.Left = size - rc.Done; rc.SourceChanged = kind != "resume";
                 if (kind == "resumesnap") { rc.Session = new RescueSession(); rc.Session.Snapshots = true; }
                 AskResume(demo, null, rc);
                 return;
@@ -1929,9 +1933,8 @@ namespace DiskDuplicator
             PrepareVisual(demo);
             ShowDetails(false);
             ShowToggles(JobMode.Clone);
-            long size = 931L << 30;
-            string log = L.F("log.source", L.T("disk") + " 0", Fmt.Size(size)) + "\r\n" + L.F("log.target", L.T("disk") + " 2", Fmt.Size(size)) + "\r\n" +
-                         L.F("log.rescue.start", Fmt.Size(214L << 30)) + "\r\n" + L.F("log.rescue.pass2", Fmt.Size(96L << 20), 5) + "\r\n";
+            string log = L.F("log.source", L.T("disk") + " 2", Fmt.Size(size)) + "\r\n" + L.F("log.target", L.T("disk") + " 1", Fmt.Size(lastDisks[1].Size)) + "\r\n" +
+                         L.F("log.rescue.start", Fmt.Size(200L << 30)) + "\r\n" + L.F("log.rescue.pass2", Fmt.Size(96L << 20), 5) + "\r\n";
             if (kind == "rescue")
             {
                 txtRunStatus.Text = L.T("run.rescue.2");
@@ -1939,7 +1942,7 @@ namespace DiskDuplicator
                 txtRescue.Text = L.F("run.rescue.damage", Fmt.Size(96L << 20), 5);
                 txtRescue.Visibility = Visibility.Visible;
                 progress.Value = 624; txtPercent.Text = "62.4%";
-                txtStats.Text = L.F("run.elapsed", Fmt.Size(581L << 30), Fmt.Size(size), "03:12:40");
+                txtStats.Text = L.F("run.elapsed", Fmt.Size((long)(size * 0.624)), Fmt.Size(size), "03:12:40");
                 btnCancel.Content = L.T("btn.stop");
                 txtLog.Text = log;
                 Window.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate { flowActive = true; BuildFlow(); UpdateMap(0.624, true); }));
