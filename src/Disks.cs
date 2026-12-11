@@ -666,6 +666,11 @@ namespace DiskDuplicator
         public bool Avoid, Lock, Fallback;
         public string Why = "";
         /// <summary>
+        /// T31: snapshots are on (spec.Vss). Off (--no-vss, the box unticked) means no snapshot is ever made, not no protection:
+        /// a resumed clone still locks its volumes (Avoid), and a clone that enters rescue mode locks them then (LockAtRescue).
+        /// </summary>
+        public bool Vss = true, LockAtRescue;
+        /// <summary>
         /// T29: volumes (\\?\Volume{guid}\) that are never locked, neither when the job opens them nor when rescue mode starts:
         /// the image of this backup (with its .partial and temporary file, all in the image's folder) is written to them.
         /// </summary>
@@ -759,8 +764,23 @@ namespace DiskDuplicator
         public static SnapshotPlan For(JobSpec spec, int diskNumber)
         {
             SnapshotPlan p = new SnapshotPlan();
-            if (spec == null || !spec.Vss) return p;
+            if (spec == null) return p;
             bool clone = spec.Mode == JobMode.Clone;
+            if (!spec.Vss)
+            {
+                // T31: snapshots off. A lock writes nothing to the disk, so a resumed clone (rescue mode from its first read) locks
+                // its NTFS volumes as with snapshots on; a volume that cannot be locked is read live (warning, may be inconsistent).
+                // An ordinary clone stays as in 2.3.3 (no locks) until rescue mode starts; backups are not changed.
+                p.Vss = false;
+                if (clone && spec.Resume)
+                {
+                    p.Avoid = true; p.Lock = true; p.Why = "log.vss.resume";
+                    DiagLog.Info("snapshots are off (--no-vss), but this is a resumed copy of a failing disk: its NTFS volumes are locked all the same " +
+                                 "(a lock writes nothing to the disk; no snapshot is made); a volume that cannot be locked is read live");
+                }
+                else if (clone) p.LockAtRescue = true;
+                return p;
+            }
             int st = -1, sc = -1;
             bool known = diskNumber >= 0 && DiagLog.HealthStatus(diskNumber, out st, out sc);
             // T24: what the command line read before the job (for a disk it is also noted in DiagLog; test builds: a file too).
@@ -940,9 +960,23 @@ namespace DiskDuplicator
             public long Start, Length, Bytes;
             public bool Unguarded;
             public Region R;
+            public string VolName = "";     // T31: \\?\Volume{guid}\ of a volume read live with snapshots off (for the lock in rescue mode)
+            public bool Locked;             // T31: that volume was locked when rescue mode started
         }
         readonly List<VolRead> volReads = new List<VolRead>();
         SnapshotPlan plan;          // T29: the plan the volumes were opened with (its volumes that hold the image are never locked)
+        // T31: snapshots off, a clone that is not resumed: its NTFS volumes are read live as in 2.3.3 (no region, no lock). When rescue
+        // mode starts they are locked (LeaveSnapshots); what was read of a volume before its lock held, or all of it when the lock
+        // fails, was read unguarded, and in rescue mode that makes the copy of the volume "may be inconsistent" (rule F).
+        readonly List<VolRead> liveVols = new List<VolRead>();
+
+        void AddLiveVolume(string name, string logName, string volName, long start, long length)
+        {
+            VolRead vr = new VolRead();
+            vr.Name = name; vr.LogName = logName; vr.VolName = volName; vr.Start = start; vr.Length = length; vr.Unguarded = true;
+            volReads.Add(vr);
+            liveVols.Add(vr);
+        }
 
         void OpenWarn(Action<string> log, string line)
         {
@@ -958,6 +992,8 @@ namespace DiskDuplicator
         {
             List<string> v = new List<string>(unguarded);
             if (rescue) foreach (string x in unguardedPlain) if (!v.Contains(x)) v.Add(x);
+            // T31: snapshots off: a volume of which anything was read live before a lock held it (rescue mode only, as above).
+            if (rescue) foreach (VolRead x in liveVols) if (x.Unguarded && Interlocked.Read(ref x.Bytes) > 0 && !v.Contains(x.LogName)) v.Add(x.LogName);
             if (v.Count == 0) return null;
             return (v.Count == 1 ? "volume " : "volumes ") + string.Join(", ", v.ToArray()) + " read live with neither a lock nor a snapshot";
         }
@@ -1100,8 +1136,15 @@ namespace DiskDuplicator
             // T30: DDUP_TEST_VSS_VOLSTART = bytes: the volume starts there (DDUP_TEST_VSS_SNAPFILE then holds the volume only).
             long vs = SnapshotTestHooksEnv("DDUP_TEST_VSS_VOLSTART");
             if (vs > 0 && vs < Length) { r.Start = vs; r.Length = Math.Min(r.Length, Length - vs); }
+            // T31: snapshots off, as OpenDisk: an ordinary clone reads the volume live (noted for rescue mode), a resume locks it.
+            if (!plan.Vss && !plan.Avoid)
+            {
+                if (plan.LockAtRescue) AddLiveVolume(r.Name, r.LogName, r.VolName, r.Start, r.Length);
+                return;
+            }
             Guard(r, plan, log, delegate(Region x)
             {
+                if (!plan.Vss) throw new InvalidOperationException("snapshots are off");
                 log(L.F("log.vss", x.Label));
                 // T26: DDUP_TEST_VSS_SNAPFAIL=1: the snapshot cannot be made.
                 if (Environment.GetEnvironmentVariable("DDUP_TEST_VSS_SNAPFAIL") == "1") throw new IOException("VSS error 0x8004230F (test hook)");
@@ -1177,7 +1220,13 @@ namespace DiskDuplicator
                         // T26: as in 2.3.3 (a warning only), also in rescue mode: this volume never had a snapshot to lose.
                         s.OpenWarn(log, L.F("warn.nonntfs", VolLabel(v), v.FileSystem));
                     }
-                    if (useVss && v.SingleExtent && v.FileSystem == "NTFS" && v.Offset + v.Length <= s.Length)
+                    bool ntfs = v.SingleExtent && v.FileSystem == "NTFS" && v.Offset + v.Length <= s.Length;
+                    // T31: snapshots off: a resumed clone still guards (locks) its volumes; an ordinary clone notes them for rescue mode.
+                    if (ntfs && !useVss && !(plan != null && plan.Avoid))
+                    {
+                        if (plan != null && plan.LockAtRescue) s.AddLiveVolume(VolName(v), VolLogName(v), v.Name, v.Offset, v.Length);
+                    }
+                    else if (ntfs)
                     {
                         Region r = new Region();
                         r.Name = VolName(v); r.Label = VolLabel(v); r.LogName = VolLogName(v); r.VolName = v.Name;
@@ -1185,6 +1234,7 @@ namespace DiskDuplicator
                         VolumeInfo vol = v;
                         snap = s.Guard(r, plan, log, delegate(Region x)
                         {
+                            if (!useVss) throw new InvalidOperationException("snapshots are off");     // T31: never reached (no fallback without snapshots)
                             log(L.F("log.vss", VolLabel(vol)));
                             x.Shadow = ShadowCopy.Create(vol.Name);
                             x.Dev = RawDevice.OpenRead(x.Shadow.DevicePath);
@@ -1662,7 +1712,49 @@ namespace DiskDuplicator
                 ctx.Log(L.F("log.vss.dropped", r.Name));
                 AdoptLock(r, l, ctx.Log);
             }
+            LockLiveVolumes(ctx);
             return any;
+        }
+
+        /// <summary>
+        /// T31: rescue mode starts in a clone with snapshots off. Its NTFS volumes, read live until now as in 2.3.3, are locked (a
+        /// lock writes nothing to the disk; no snapshot is made). A volume nothing was read of yet is guarded from here on; one
+        /// that was partly read live already, or that cannot be locked, stays unguarded (rule F: may be inconsistent, in the map).
+        /// No bitmap is read: with snapshots off every volume is read in full, as before. Never throws.
+        /// </summary>
+        void LockLiveVolumes(JobContext ctx)
+        {
+            if (liveVols.Count == 0) return;
+            DiagLog.Info("rescue: snapshots are off (--no-vss), but the NTFS volumes of the source are locked now all the same (a lock writes nothing to the disk; " +
+                         "a volume read while Windows writes to it makes the copy inconsistent)");
+            foreach (VolRead v in liveVols)
+            {
+                if (v.Locked) continue;
+                VolumeLock l;
+                try { l = VolumeLock.Take(v.VolName, v.LogName, testVolumePath); }
+                catch (Exception ex) { DiagLog.Warn("rescue: volume " + v.LogName + " - lock failed: " + ex.Message); l = null; }
+                if (l == null || !l.Locked)
+                {
+                    if (l != null) l.Dispose();
+                    ctx.Warn(L.F("warn.vss.nolock", v.Name));
+                    DiagLog.Warn("rescue: volume " + v.LogName + " - not locked; it is read while Windows may be writing to it");
+                    continue;
+                }
+                locks.Add(l); v.Locked = true;
+                ctx.Log(L.F("log.vss.locked", v.Name));
+                long before = Interlocked.Read(ref v.Bytes);
+                if (before == 0)
+                {
+                    v.Unguarded = false;
+                    DiagLog.Info("rescue: volume " + v.LogName + " - locked until the job ends; nothing of it was read before");
+                }
+                else
+                {
+                    ctx.Warn(L.F("warn.vss.novss.before", v.Name));
+                    DiagLog.Warn("rescue: volume " + v.LogName + " - locked until the job ends, but " + before.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+                                 " bytes of it were read live before; the copy of this volume may be inconsistent");
+                }
+            }
         }
 
         /// <summary>A lock that was taken (rule B and D) is kept until the source is disposed; the bitmap is read again from the locked live volume.</summary>

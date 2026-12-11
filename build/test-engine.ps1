@@ -1576,6 +1576,65 @@ try {
     Remove-Item "$Dir\z*.out",$slice30 -Force -ErrorAction SilentlyContinue
 }
 "      T30 section: $($t30sw.ElapsedMilliseconds) ms"
+
+# --- T31 resume with --no-vss ---
+# Snapshots off means no snapshot, not no protection: a resumed clone locks its NTFS volumes all the same; an ordinary clone stays as
+# in 2.3.3 (no lock) until rescue mode starts, and locks them then. The pretend volume T: (DDUP_TEST_VSS=1) is the whole file.
+$t31sw = [Diagnostics.Stopwatch]::StartNew()
+$t31hooks = 'DDUP_TEST_RESCUE','DDUP_TEST_MAPDIR','DDUP_TEST_BAD','DDUP_TEST_BAD_ONCE','DDUP_TEST_CANCEL_AT','DDUP_TEST_MARKER','DDUP_TEST_VSS','DDUP_TEST_VSS_LOCK'
+$maps31 = "$Dir\maps31"
+function Maps31 { @(Get-ChildItem $maps31 -Filter 'rescue-*.map' -ErrorAction SilentlyContinue) }
+function Map31 { if ((Maps31).Count -ne 1) { return '' }; [IO.File]::ReadAllText((Maps31)[0].FullName) }
+function C31($out, $log, [string[]]$more) { $a = @('clone',"`"$src`"","`"$Dir\$out.out`"",'--lang','en','--log',"`"$Dir\$log.log`""); if ($more) { $a += $more }; Run $a }
+function Unset31([string[]]$names) { foreach ($v in $names) { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue } }
+$snapMade31 = 'test hook: snapshot of volume T: created'
+try {
+    New-Item -ItemType Directory -Force $maps31 | Out-Null
+    $env:DDUP_TEST_RESCUE = '1'; $env:DDUP_TEST_MAPDIR = $maps31; $env:DDUP_TEST_MARKER = 'A'
+
+    # A first run without volumes, cancelled in rescue mode; the resume with --no-vss locks T: and reads it: consistent, exit 0.
+    $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_CANCEL_AT = '31457280'
+    [void](C31 'v1' 'v1a')
+    Unset31 'DDUP_TEST_BAD','DDUP_TEST_CANCEL_AT'; $env:DDUP_TEST_VSS = '1'
+    $r1 = C31 'v1' 'v1b' @('--resume','--no-vss'); $d1 = LastDiag
+    Check 'T31 resume with --no-vss, lock succeeds: T: locked, no snapshot, exit 0, identical' (($r1 -eq 0) -and (LogHas "$Dir\v1b.log" 'Volume T: is locked until the end of the job') -and -not (LogHas "$Dir\v1b.log" 'could not be locked') -and
+        $d1.Contains('snapshots are off (--no-vss), but this is a resumed copy') -and -not $d1.Contains($snapMade31) -and ((Hash "$Dir\v1.out") -eq $h) -and ((Maps31).Count -eq 0))
+    Unset31 'DDUP_TEST_VSS'
+    Remove-Item "$Dir\v1.out" -ErrorAction SilentlyContinue; Remove-Item "$maps31\*" -Force -ErrorAction SilentlyContinue
+
+    # The same, but T: cannot be locked: read live with the warning, recorded unguarded in the map; the run after that warns, exit 3.
+    $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_CANCEL_AT = '31457280'
+    [void](C31 'v2' 'v2a')
+    Unset31 'DDUP_TEST_BAD'; $env:DDUP_TEST_VSS = '1'; $env:DDUP_TEST_VSS_LOCK = 'fail'; $env:DDUP_TEST_CANCEL_AT = '52428800'
+    $r2 = C31 'v2' 'v2b' @('--resume','--no-vss'); $d2 = LastDiag
+    Check 'T31 resume with --no-vss, lock fails: warning, no snapshot, exit 1 (cancelled), the map has T: in source-unguarded' (($r2 -eq 1) -and (LogHas "$Dir\v2b.log" 'Volume T: could not be locked (it is in use)') -and
+        -not $d2.Contains($snapMade31) -and ((Map31) -match "source-unguarded=0\+\d+:T:`n"))
+    Unset31 'DDUP_TEST_CANCEL_AT'
+    Check 'T31 resume with --no-vss, lock fails: the finishing run warns, exit 3, identical' (((C31 'v2' 'v2c' @('--resume','--no-vss')) -eq 3) -and (LogHas "$Dir\v2c.log" 'could not be locked (it is in use)') -and
+        (LogHas "$Dir\v2c.log" 'Volume T: was copied partly in an earlier run of this copy, without protection') -and ((Hash "$Dir\v2.out") -eq $h))
+    Unset31 'DDUP_TEST_VSS','DDUP_TEST_VSS_LOCK'
+    Remove-Item "$Dir\v2.out" -ErrorAction SilentlyContinue; Remove-Item "$maps31\*" -Force -ErrorAction SilentlyContinue
+
+    # An ordinary clone with --no-vss of a healthy source: as 2.3.3, no lock attempted, no snapshot, exit 0.
+    $env:DDUP_TEST_VSS = '1'
+    $r3 = C31 'v3' 'v3' @('--no-vss'); $d3 = LastDiag
+    Check 'T31 ordinary clone with --no-vss, healthy: no lock attempted, no snapshot, exit 0, identical' (($r3 -eq 0) -and -not $d3.Contains('test hook: volume T:') -and -not $d3.Contains($snapMade31) -and
+        -not (LogHas "$Dir\v3.log" 'is locked until the end') -and ((Hash "$Dir\v3.out") -eq $h))
+    Remove-Item "$Dir\v3.out" -ErrorAction SilentlyContinue
+
+    # An ordinary clone with --no-vss that enters rescue mode: T: is locked then, but part of it was read live before: exit 3.
+    $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_BAD_ONCE = '1'
+    $r4 = C31 'v4' 'v4' @('--no-vss'); $d4 = LastDiag
+    Check 'T31 clone with --no-vss entering rescue mode: T: locked then, read live before: warning, exit 3, identical' (($r4 -eq 3) -and (LogHas "$Dir\v4.log" 'Volume T: is locked until the end of the job') -and
+        (LogHas "$Dir\v4.log" 'part of it was read before without protection') -and $d4.Contains('rescue: snapshots are off (--no-vss), but the NTFS volumes') -and -not $d4.Contains($snapMade31) -and ((Hash "$Dir\v4.out") -eq $h))
+    Unset31 'DDUP_TEST_BAD','DDUP_TEST_BAD_ONCE'
+    Remove-Item "$Dir\v4.out" -ErrorAction SilentlyContinue; Remove-Item "$maps31\*" -Force -ErrorAction SilentlyContinue
+} finally {
+    Unset31 $t31hooks
+    Remove-Item $maps31 -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item "$Dir\v*.out" -Force -ErrorAction SilentlyContinue
+}
+"      T31 section: $($t31sw.ElapsedMilliseconds) ms"
 # The release exe has no test hooks. Every hook of the test build is an environment variable named DDUP_TEST_<something> (the prefix
 # covers all of them), and the strings of a .NET assembly are stored as UTF-16 (ASCII is checked as well, for names in resources).
 $relPath = Join-Path (Split-Path $PSScriptRoot) 'dist\DiskDuplicator.exe'
