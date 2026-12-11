@@ -424,7 +424,7 @@ namespace DiskDuplicator
                 Remove(id);
                 if (r > 0) count++;
             }
-            if (count > 0) Interlocked.Add(ref cleaned, count);
+            if (count > 0) { Interlocked.Add(ref cleaned, count); DiagLog.Early("snapshot cleanup: " + count + " snapshot(s) left by an earlier run deleted (of " + ids.Count + " recorded)"); }
             return count;
         }
 
@@ -939,6 +939,7 @@ namespace DiskDuplicator
             SnapshotError kind = Classify(ex, readEnd >= r.Length);
             if (kind == SnapshotError.Other && SnapshotAlive(r)) return kind;
             if (kind != SnapshotError.Lost && kind != SnapshotError.Other) return kind;
+            DiagLog.Error("SnapshotLost: the snapshot of volume " + r.Name + " is gone (error kind " + kind + ": " + ex.GetType().Name + ": " + ex.Message + ")");
             throw new SnapshotLostException(L.F("err.snapgone", r.Name), ex);
         }
 
@@ -1249,7 +1250,10 @@ namespace DiskDuplicator
                 DiskInfo now = DiskEnumerator.Query(t.dev.Handle);
                 now.Number = d.Number;
                 if (!DiskIdentity.MatchesHandle(expected, now, t.dev.Length))
+                {
+                    DiagLog.Warn("disk identity mismatch on the opened target handle: " + DiskIdentity.ChangedMessage(d.Number, now));
                     throw new IOException(DiskIdentity.ChangedMessage(d.Number, now));
+                }
                 // 3. Partitions keep their LBAs: a disk with another logical sector size would get an unreadable table.
                 string bad = DiskIdentity.SectorProblem(sectorSize, now.SectorSize);
                 if (bad != null) throw new IOException(bad);
@@ -1431,6 +1435,7 @@ namespace DiskDuplicator
             interval = TestHooks.WaitMs;
 #endif
             long limit = interval * 30L;
+            DiagLog.Warn("Reconnect: the target is gone at offset " + err.Offset + " (Win32 error " + DiagLog.Win32Code(err) + "); waiting up to " + (limit + 999) / 1000 + " s, attempt " + attempt + " of " + MaxReconnects);
             ctx.Log(L.F("log.gone.wait", Fmt.Size(err.Offset), (limit + 999) / 1000, attempt, MaxReconnects));
             if (dev != null) { dev.Dispose(); dev = null; }
             Unlock();
@@ -1442,9 +1447,9 @@ namespace DiskDuplicator
                 ctx.Cancel.ThrowIfCancellationRequested();
                 bool same;
                 d = TryReopen(out same);
-                if (d != null && !same) { d.Dispose(); throw err.With(L.T("err.gone.other")); }
+                if (d != null && !same) { d.Dispose(); DiagLog.Error("Reconnect: a device came back under the number of the target but it is not the same disk (serial, size or protection differ)"); throw err.With(L.T("err.gone.other")); }
                 if (d != null) break;
-                if (sw.ElapsedMilliseconds >= limit) throw err.With(L.F("err.gone.timeout", (limit + 999) / 1000));
+                if (sw.ElapsedMilliseconds >= limit) { DiagLog.Error("Reconnect: timeout, the target did not come back in " + sw.ElapsedMilliseconds + " ms"); throw err.With(L.F("err.gone.timeout", (limit + 999) / 1000)); }
                 if (sw.ElapsedMilliseconds - noted >= 20000)
                 {
                     noted = sw.ElapsedMilliseconds;
@@ -1454,6 +1459,7 @@ namespace DiskDuplicator
             }
             dev = d;
             dev.Title = title;
+            DiagLog.Warn("Reconnect: the target is back and is the same disk after " + sw.ElapsedMilliseconds + " ms");
 
             // The newest write at least RewindBytes before the failed one (the failed one is the last mark), else the oldest kept.
             long failed = marks[marks.Count - 1][1];
@@ -1487,7 +1493,7 @@ namespace DiskDuplicator
 #endif
             RawDevice d;
             try { d = RawDevice.OpenWrite(path, 0); }
-            catch (Exception) { return null; }
+            catch (Exception ex) { DiagLog.Info("TryReopen: the target cannot be opened yet (" + ex.Message + ")"); return null; }
             try
             {
                 // The serial number is read from the very handle that will be written to; the list adds the system disk check.
@@ -1496,7 +1502,7 @@ namespace DiskDuplicator
                 if (s.Length > 0)
                     foreach (DiskInfo x in DiskEnumerator.List())
                         if (x.Number == diskNumber) info = x;
-                if (s.Length == 0 || info == null || d.Length <= 0) { d.Dispose(); return null; }       // still coming up
+                if (s.Length == 0 || info == null || d.Length <= 0) { DiagLog.Info("TryReopen: the target opens but is still coming up"); d.Dispose(); return null; }       // still coming up
                 same = s == serial && info.Serial == serial && d.Length == Length && !info.Protected;
                 if (same)
                 {

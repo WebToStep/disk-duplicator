@@ -346,6 +346,10 @@ namespace DiskDuplicator
                               "Пароль не получен со стандартного ввода: передайте его одной строкой через конвейер или перенаправление из файла.");
             A("cli.pwdmany", "Give the password only one way: --password, --password-env or --password-stdin.",
                              "Укажите пароль только одним способом: --password, --password-env или --password-stdin.");
+            // T20: diagnostic log
+            A("cli.diaglog", "Diagnostic log: {0}", "Журнал диагностики: {0}");
+            A("diag.open", "Open log folder", "Открыть папку журнала");
+            A("diag.hint", "The log of this run stays on this computer. Nothing is sent from it.", "Журнал этого запуска остаётся на этом компьютере. Из него ничего не отправляется.");
             A("err.needpassword", "The image is encrypted. Enter the password.", "Образ зашифрован. Введите пароль.");
             A("err.chunk", "The image is damaged (block {0}).", "Образ повреждён (блок {0}).");
             A("err.nodisk", "Disk {0} not found.", "Диск {0} не найден.");

@@ -69,6 +69,7 @@ namespace DiskDuplicator
         static int Main(string[] args)
         {
             Native.SetErrorMode(1);
+            AppDomain.CurrentDomain.ProcessExit += delegate { DiagLog.Close(); };       // the window closed during a job: keep the tail
             SnapshotRegistry.CleanupInBackground();       // T12: snapshots that an earlier run left behind (administrator only, quiet)
 
             // One existing .ddup file as the only argument ("Open with", or dropped on the exe) opens the window, not the command line.
@@ -102,11 +103,13 @@ namespace DiskDuplicator
             openedImage = openImage;
             app.DispatcherUnhandledException += delegate(object s, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e)
             {
+                DiagLog.Crash(e.Exception, "Dispatcher", false);
                 OnCrash(e.Exception, true);
                 e.Handled = true;
             };
             AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
             {
+                DiagLog.Crash(e.ExceptionObject, "AppDomain", true);
                 Exception ex = e.ExceptionObject as Exception;
                 if (ex != null) OnCrash(ex, false);
             };
@@ -115,6 +118,7 @@ namespace DiskDuplicator
                 e.SetObserved();
                 Exception ex = e.Exception != null ? e.Exception.GetBaseException() : null;
                 // not on the finalizer thread: the question may wait for the user
+                if (ex != null) DiagLog.Crash(ex, "UnobservedTask", false);
                 if (ex != null) { Thread t = new Thread(delegate() { OnCrash(ex, false); }); t.IsBackground = true; t.Start(); }
             };
             // --screenshot <file.png> [backup|restore|clone|verify|run] [en|ru]
@@ -222,6 +226,8 @@ namespace DiskDuplicator
             string password = null, logPath = null, passwordEnv = null, argError = null;
             bool sendReport = false, yes = false, compress = true, vss = true, smart = true, growDisk = true, shutdown = false, verifyWrite = false, checkFirst = false;
             bool passwordArg = false, passwordStdin = false;
+            bool diagOpen = false;
+            string passwordFrom = null;
             for (int i = 0; i < args.Length; i++)
             {
                 string a = args[i];
@@ -241,6 +247,7 @@ namespace DiskDuplicator
                 else if (a == "--check-first") checkFirst = true;      // T11
                 else pos.Add(a);
             }
+            passwordFrom = passwordArg ? "argument" : passwordEnv != null ? "environment" : passwordStdin ? "stdin" : null;
             // T13: the password from an environment variable or from standard input, so it is not on the command line.
             // Standard input is read before the console is attached, while it is still the pipe or file the caller gave.
             if ((passwordArg ? 1 : 0) + (passwordEnv != null ? 1 : 0) + (passwordStdin ? 1 : 0) > 1) argError = L.T("cli.pwdmany");
@@ -310,6 +317,7 @@ namespace DiskDuplicator
 
                 if (cmd == "health-selftest") return HealthSelfTest(log);
 #if VERIFYTEST
+                if (cmd == "diaglog-selftest" && pos.Count == 2) return DiagLog.SelfTest(pos[1], log);       // T20
                 // T9, test builds only: disk identity rules, and the physical disks a path is stored on (read-only queries).
                 if (cmd == "identity-selftest") return DiskIdentity.SelfTest(log);
                 if (cmd == "snapreg-selftest") return T12SelfTest.Registry(log);       // T12
@@ -361,8 +369,9 @@ namespace DiskDuplicator
 
                 JobContext ctx = new JobContext();
                 ctx.Cancel = CancellationToken.None;
-                ctx.Log = log;
+                ctx.Log = DiagLog.Tee(log);         // every line shown to the user also goes into the diagnostic log, marked [shown]
                 failedCtx = ctx;
+                diagOpen = DiagLog.BeginJob(spec, ctx, shutdown, passwordFrom) != null;
                 DateTime t0 = DateTime.UtcNow;
                 using (new KeepAwake()) Jobs.Run(spec, ctx);
                 foreach (string line in ctx.WarningSummary()) log(line);       // success with warnings still exits with 0
@@ -376,6 +385,7 @@ namespace DiskDuplicator
                     System.Diagnostics.Process.Start(off);
                 }
                 log("OK  " + Fmt.Time(DateTime.UtcNow - t0));
+                if (diagOpen) { DiagLog.EndJob(null, false, ctx); log(L.F("cli.diaglog", DiagLog.LastPath)); }
                 return 0;
             }
             catch (Exception ex)
@@ -383,6 +393,12 @@ namespace DiskDuplicator
                 Exception b = ex is AggregateException ? ((AggregateException)ex).GetBaseException() : ex;
                 log(L.F("log.error", b.Message));
                 if (failedSpec != null && !(b is OperationCanceledException)) ReportFailure(b, failedSpec, failedCtx, logLines, sendReport, log);
+                if (diagOpen)
+                {
+                    bool canceled = b is OperationCanceledException;
+                    DiagLog.EndJob(canceled ? null : b, canceled, failedCtx);
+                    log(L.F("cli.diaglog", DiagLog.LastPath));
+                }
                 return 1;
             }
             finally

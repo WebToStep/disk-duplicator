@@ -31,7 +31,8 @@ namespace DiskDuplicator
         readonly TextBlock txtDonateFree, txtDonateLink, txtDonateTitle, txtDonateBody, txtDonateHint;
         readonly Button btnDonateClose;
         // error report: the question under the status line, the "what will be sent" card
-        readonly FrameworkElement reportRow, reportAskBox, reportOverlay, reportWhat;
+        readonly FrameworkElement reportRow, reportAskBox, reportOverlay, reportWhat, logRow;
+        readonly Button btnOpenLog;
         readonly TextBlock txtReportAsk, txtReportWhat, txtReportTitle, txtReportBody;
         readonly Button btnReportSend, btnReportSkip, btnReportClose;
         readonly CheckBox chkReportAlways;
@@ -159,6 +160,9 @@ namespace DiskDuplicator
             };
             if (Program.DemoDonate && donateOk) donateOverlay.Visibility = Visibility.Visible;
 
+            logRow = Get<FrameworkElement>("LogRow");
+            btnOpenLog = Get<Button>("BtnOpenLog");
+            btnOpenLog.Click += delegate { if (!Program.Demo) OnOpenLogFolder(); };
             reportRow = Get<FrameworkElement>("ReportRow"); reportAskBox = Get<FrameworkElement>("ReportAskBox");
             reportOverlay = Get<FrameworkElement>("ReportOverlay"); reportWhat = Get<FrameworkElement>("ReportWhat");
             txtReportAsk = Get<TextBlock>("TxtReportAsk"); txtReportWhat = Get<TextBlock>("TxtReportWhat");
@@ -413,6 +417,7 @@ namespace DiskDuplicator
             txtReportAsk.Text = L.T("rep.ask"); btnReportSend.Content = L.T("rep.send"); btnReportSkip.Content = L.T("rep.skip");
             txtReportWhat.Text = L.T("rep.what"); chkReportAlways.Content = L.T("rep.always");
             txtReportTitle.Text = L.T("rep.card.title"); txtReportBody.Text = L.T("rep.card.body"); btnReportClose.Content = L.T("rep.close");
+            btnOpenLog.Content = L.T("diag.open"); btnOpenLog.ToolTip = L.T("diag.hint");
             navHealth.Content = L.T("nav.health");
             txtHealthTitle.Text = L.T("title.health"); txtHealthSub.Text = L.T("sub.health");
             btnHealthRefresh.Content = L.T("btn.refresh");
@@ -518,6 +523,7 @@ namespace DiskDuplicator
                     if (d.Number != r.Disk.Number) continue;
                     string why = r.Notes.Count > 0 ? r.Notes[0] : Health.StatusText(r.Status);
                     d.SetHealth(r.Score, why + "\n" + L.T("health.badge.hint"));
+                    if (!Program.Demo) DiagLog.NoteHealth(r.Disk.Number, r.Status, r.Score);
                 }
             }
         }
@@ -1090,7 +1096,8 @@ namespace DiskDuplicator
             cts = new CancellationTokenSource();
             ctx = new JobContext();
             ctx.Cancel = cts.Token;
-            ctx.Log = delegate(string line) { logQueue.Enqueue(line); };
+            ctx.Log = DiagLog.Tee(delegate(string line) { logQueue.Enqueue(line); });      // lines of the window log also go to the diagnostic log, marked [shown]
+            if (!Program.Demo) DiagLog.BeginJob(spec, ctx, chkShutdown.IsChecked == true, "window");
             started = DateTime.UtcNow;
             running = true;
             JobContext c = ctx;
@@ -1305,6 +1312,7 @@ namespace DiskDuplicator
             Exception err = task.Exception != null ? task.Exception.GetBaseException() : null;
             bool cancelled = task.IsCanceled || err is OperationCanceledException;
             bool warned = !cancelled && err == null && ctx != null && ctx.Warnings.Count > 0;
+            DiagLog.EndJob(cancelled ? null : err, cancelled, ctx);
             if (cancelled)
             {
                 SetTaskbar(System.Windows.Shell.TaskbarItemProgressState.None, 0);
@@ -1352,7 +1360,7 @@ namespace DiskDuplicator
             iconDst.Stroke = end;
             DrainLog();
             if (warned) ShowDetails(true);
-            if (err != null && !cancelled) OfferReport(err);
+            if (err != null && !cancelled) { ShowLogButton(); OfferReport(err); }
             if (runSpec != null && runSpec.Mode == JobMode.Verify && !cancelled)
             {
                 if (err == null)
@@ -1517,6 +1525,27 @@ namespace DiskDuplicator
             pendingReport = null;
             reportRow.Visibility = Visibility.Collapsed;
             reportOverlay.Visibility = Visibility.Collapsed;
+            logRow.Visibility = Visibility.Collapsed;
+        }
+
+        /// <summary>The button that opens the folder of the diagnostic log; shown on the screen of a failed job.</summary>
+        void ShowLogButton()
+        {
+            if (!Program.Demo && DiagLog.LastPath == null) return;
+            logRow.Visibility = Visibility.Visible;
+        }
+
+        void OnOpenLogFolder()
+        {
+            try
+            {
+                string path = DiagLog.LastPath;
+                if (path != null && File.Exists(path))
+                    System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + path + "\"");
+                else if (DiagLog.LastFolder != null && Directory.Exists(DiagLog.LastFolder))
+                    System.Diagnostics.Process.Start("explorer.exe", "\"" + DiagLog.LastFolder + "\"");
+            }
+            catch (Exception) { }
         }
 
         /// <summary>A job failed (not cancelled): builds the report, keeps a local copy and, depending on SendReports, asks, sends or does nothing.</summary>
@@ -1683,6 +1712,7 @@ namespace DiskDuplicator
                           L.F("log.error", err.Message) + "\r\n";
             ErrorReport r = ErrorReport.FromJob(err, demo, lastDisks[0], lastDisks[2], FindHealth(lastDisks[0]), null,
                                                 new List<string>(txtLog.Text.Split(new string[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries)), 1, 0.43);
+            ShowLogButton();
             ShowReport(r, "ask");
             if (kind == "reportsent") StartSend(r);
             else if (kind == "reportwhat") ShowReportCard();

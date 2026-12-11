@@ -452,6 +452,7 @@ namespace DiskDuplicator
                         // Not a bad sector and not a lost device: the same request, the same place, once the system has recovered.
                         if (!DeviceErrors.IsTransient(err) || !Pause(attempt)) throw new RawIOException(err, o, attempt + 1);
                         attempt++;
+                        DiagLog.Warn("transient error " + err + " during read at offset " + o + ": repeating, attempt " + (attempt + 1));
                     }
                     if (got == 0) throw new EndOfStreamException();
                     done += got;
@@ -550,6 +551,7 @@ namespace DiskDuplicator
                         if (ok) break;
                         if (!DeviceErrors.IsTransient(err) || !Pause(attempt)) throw new RawIOException(err, o, attempt + 1);
                         attempt++;
+                        DiagLog.Warn("transient error " + err + " during write at offset " + o + ": repeating, attempt " + (attempt + 1));
                     }
                     if (put == 0) throw new IOException("write returned 0");
                     done += put;

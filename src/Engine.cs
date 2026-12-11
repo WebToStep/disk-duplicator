@@ -107,9 +107,14 @@ namespace DiskDuplicator
             foreach (DiskInfo d in DiskEnumerator.List())
             {
                 if (d.Number != n) continue;
-                if (!DiskIdentity.Matches(expected, DiskIdentity.Of(d))) throw new IOException(DiskIdentity.ChangedMessage(n, d));
+                if (!DiskIdentity.Matches(expected, DiskIdentity.Of(d)))
+                {
+                    DiagLog.Warn("disk identity mismatch: disk " + n + " is not the disk that was chosen (now: " + DiskIdentity.ChangedMessage(n, d) + ")");
+                    throw new IOException(DiskIdentity.ChangedMessage(n, d));
+                }
                 return d;
             }
+            DiagLog.Warn("disk identity mismatch: disk " + n + " is not in the list any more");
             throw new IOException(DiskIdentity.ChangedMessage(n, null));
         }
 
@@ -136,6 +141,7 @@ namespace DiskDuplicator
             if (!IsDisk(spec.Source)) return DiskSource.OpenFile(spec.Source);
             DiskInfo d = FindDisk(spec.Source, spec.SourceId);
             ctx.Secrets.AddDisk(d);
+            DiagLog.Disk("source", d);
             ctx.Log(L.F("log.source", d.Title, Fmt.Size(d.Size)));
             return DiskSource.OpenDisk(d, spec.Vss, spec.Vss && spec.Smart, ctx.Log);
         }
@@ -160,6 +166,7 @@ namespace DiskDuplicator
             }
             DiskInfo d = CheckTargetDisk(spec);
             ctx.Secrets.AddDisk(d);
+            DiagLog.Disk("target", d);
             if (d.Size < required) throw new IOException(L.F("err.small", Fmt.Size(d.Size), Fmt.Size(required)));
             ctx.Log(L.F("log.target", d.Title, Fmt.Size(d.Size)));
             if (d.Size > required && !spec.Grow) ctx.Log(L.T("log.larger"));
@@ -174,20 +181,31 @@ namespace DiskDuplicator
         {
             DiskInfo d = FindDisk(spec.Target, spec.TargetId);
             string refusal = Protect.Refusal(d);
-            if (refusal != null) throw new IOException(refusal);
-            if (IsDisk(spec.Source) && FindDisk(spec.Source, spec.SourceId).Number == d.Number) throw new IOException(L.T("err.same"));
+            if (refusal != null)
+            {
+                DiagLog.Warn("target disk " + d.Number + " refused by the protection rules: " + refusal);
+                throw new IOException(refusal);
+            }
+            if (IsDisk(spec.Source) && FindDisk(spec.Source, spec.SourceId).Number == d.Number)
+            {
+                DiagLog.Warn("target disk " + d.Number + " refused: it is the source disk");
+                throw new IOException(L.T("err.same"));
+            }
             if (!IsDisk(spec.Source))
             {
                 // The physical disks under the image file (seen through subst, mount points, loopback shares and VHDs) ...
                 FileLocation.Where w = FileLocation.DisksOf(spec.Source);
-                if (w.LocalShare) throw new IOException(L.F("err.image.share", spec.Source));
-                if (!w.Known) throw new IOException(L.F("err.image.where", spec.Source));
-                if (w.Disks.Contains(d.Number)) throw new IOException(L.T("err.imageontarget"));
+                if (w.LocalShare) { DiagLog.Warn("target disk " + d.Number + " refused: the image is on a local share, its disk cannot be told"); throw new IOException(L.F("err.image.share", spec.Source)); }
+                if (!w.Known) { DiagLog.Warn("target disk " + d.Number + " refused: the disks under the image file are not known"); throw new IOException(L.F("err.image.where", spec.Source)); }
+                if (w.Disks.Contains(d.Number)) { DiagLog.Warn("target disk " + d.Number + " refused: the image file is stored on it"); throw new IOException(L.T("err.imageontarget")); }
                 // ... and its drive letter, as before.
                 string root = Path.GetPathRoot(Path.GetFullPath(spec.Source)).TrimEnd('\\').ToUpperInvariant();
                 foreach (VolumeInfo v in d.Volumes)
                     if (root.Length > 0 && (" " + v.Letters.ToUpperInvariant() + " ").Contains(" " + root + " "))
+                    {
+                        DiagLog.Warn("target disk " + d.Number + " refused: the image file is on its drive " + root);
                         throw new IOException(L.T("err.imageontarget"));
+                    }
             }
             return d;
         }
@@ -423,6 +441,9 @@ namespace DiskDuplicator
             {
                 if (MoveFileExW(partial, imagePath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return 0;
                 int err = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                if (attempt == 0 || (err != 5 && err != 32) || attempt >= 20)
+                    DiagLog.Warn("ReplaceImage: renaming the finished .partial file failed with Win32 error " + err + ", attempt " + (attempt + 1) +
+                                 ((err != 5 && err != 32) || attempt >= 20 ? ": giving up" : ": will retry"));
                 if ((err != 5 && err != 32) || attempt >= 20) return err;       // 5 ACCESS_DENIED, 32 SHARING_VIOLATION
                 Thread.Sleep(250);
             }
