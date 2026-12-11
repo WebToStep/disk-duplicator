@@ -1048,5 +1048,251 @@ foreach ($lang in 'en','ru') {
 Remove-Item $shotDir -Recurse -Force -ErrorAction SilentlyContinue
 "      T25 section: $($t25sw.ElapsedMilliseconds) ms"
 
+# --- T27 stats ---
+# Anonymous usage statistics. A local receiver stands in for the server; the test build refuses every other address, and keeps its
+# settings in files (DDUP_TEST_STATS_DIR), never in the registry. Nothing here leaves this computer.
+$t27sw = [Diagnostics.Stopwatch]::StartNew()
+$t27hooks = 'DDUP_TEST_STATS_URL','DDUP_TEST_STATS_DIR','DISKDUPLICATOR_NO_STATS','DDUP_TEST_RESCUE','DDUP_TEST_MAPDIR','DDUP_TEST_BAD','DDUP_TEST_FAIL_READ','DDUP_TEST_FAIL_READ_CODE','DDUP_TEST_TRANSIENT_READ','DDUP_TEST_TRANSIENT_READ_TIMES','DDUP_TEST_RETRY_MS'
+$sx = "$Dir\sx27"; $st27 = "$Dir\st27"
+New-Item -ItemType Directory -Force $sx, $st27 | Out-Null
+$stcp = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0); $stcp.Start(); $sport = $stcp.LocalEndpoint.Port
+$sxScript = {
+    param($lst, $out)
+    $n = 0
+    while ($true) {
+        try { $c = $lst.AcceptTcpClient() } catch { break }
+        try {
+            $ns = $c.GetStream(); $ms = New-Object IO.MemoryStream; $buf = New-Object byte[] 4096
+            $hdrEnd = -1; $need = -1
+            while ($true) {
+                $r = $ns.Read($buf, 0, $buf.Length); if ($r -le 0) { break }
+                $ms.Write($buf, 0, $r)
+                $all = $ms.ToArray(); $txt = [Text.Encoding]::ASCII.GetString($all)
+                if ($hdrEnd -lt 0) {
+                    $hdrEnd = $txt.IndexOf("`r`n`r`n")
+                    if ($hdrEnd -ge 0) { $m = [regex]::Match($txt.Substring(0, $hdrEnd), '(?im)^Content-Length:\s*(\d+)'); $need = $hdrEnd + 4 + [int]$m.Groups[1].Value }
+                }
+                if ($hdrEnd -ge 0 -and $all.Length -ge $need) { break }
+            }
+            $all = $ms.ToArray(); $n++
+            $nm = '{0:D6}' -f $n
+            [IO.File]::WriteAllBytes("$out\$nm.hdr", $all[0..($hdrEnd - 1)])
+            [IO.File]::WriteAllBytes("$out\$nm.body", $all[($hdrEnd + 4)..($all.Length - 1)])
+            $b = [Text.Encoding]::ASCII.GetBytes('{"ok":true}')
+            $h = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Type: application/json`r`nContent-Length: $($b.Length)`r`nConnection: close`r`n`r`n")
+            $ns.Write($h, 0, $h.Length); $ns.Write($b, 0, $b.Length); $ns.Flush()
+        } catch { }
+        try { $c.Close() } catch { }
+    }
+}
+$srs = [runspacefactory]::CreateRunspace(); $srs.Open()
+$sps = [powershell]::Create(); $sps.Runspace = $srs
+[void]$sps.AddScript($sxScript).AddArgument($stcp).AddArgument($sx)
+$sasync = $sps.BeginInvoke()
+# a receiver that accepts and never answers
+$ltcp = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0); $ltcp.Start(); $lport = $ltcp.LocalEndpoint.Port
+$slowScript = { param($lst) $keep = @(); while ($true) { try { $keep += $lst.AcceptTcpClient() } catch { break } } }
+$lrs = [runspacefactory]::CreateRunspace(); $lrs.Open()
+$lps = [powershell]::Create(); $lps.Runspace = $lrs
+[void]$lps.AddScript($slowScript).AddArgument($ltcp)
+$lasync = $lps.BeginInvoke()
+
+function S27Clear { Get-ChildItem $sx -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue }
+function S27State([bool]$ack, [string]$on) {
+    Remove-Item "$st27\*" -Force -ErrorAction SilentlyContinue
+    if ($ack) { [IO.File]::WriteAllText("$st27\StatsNotice", '1') }
+    if ($on) { [IO.File]::WriteAllText("$st27\StatsOn", $on) }
+}
+function S27Reqs {
+    $o = @()
+    foreach ($f in @(Get-ChildItem $sx -Filter '*.body' | Sort-Object Name)) {
+        $h = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes(($f.FullName -replace '\.body$', '.hdr')))
+        $t = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($f.FullName))
+        $d = $null; try { $d = $jsr.DeserializeObject($t) } catch { }
+        $o += ,@{ hdr = $h; text = $t; doc = $d; route = [regex]::Match($h, '^POST (\S+) HTTP').Groups[1].Value }
+    }
+    , $o
+}
+$s27kinds = 'job_ok','job_partial','job_failed','job_cancelled','device_lost','crash'; $s27modes = 'backup','restore','clone','verify'
+# the server's validation rules (server/src/index.js), applied to what the program sent
+function S27ValidPing($r) {
+    $d = $r.doc
+    ($r.route -eq '/v1/ping') -and ($d -ne $null) -and ($d.Count -eq 4) -and ($d['id'] -match '^[0-9a-f]{32}$') -and ($d['v'] -match '^\d{1,3}\.\d{1,3}\.\d{1,3}$') -and
+        ($d['os'].Length -gt 0) -and ($d['os'].Length -le 80) -and ($d['lang'] -match '^[a-z]{2}$') -and ($r.hdr -match '(?im)^Content-Type:\s*application/json')
+}
+function S27ValidEvent($r) {
+    $d = $r.doc
+    if (-not (($r.route -eq '/v1/event') -and ($d -ne $null) -and ($d.Count -eq 6))) { return $false }
+    ($d['id'] -match '^[0-9a-f]{32}$') -and ($d['v'] -match '^\d{1,3}\.\d{1,3}\.\d{1,3}$') -and ($s27kinds -contains $d['kind']) -and
+        (($d['mode'] -eq $null) -or ($s27modes -contains $d['mode'])) -and (($d['code'] -eq $null) -or ($d['code'] -is [int])) -and
+        ($d['detail'] -is [string]) -and ($d['detail'].Length -le 300) -and ($d['detail'] -cmatch '^[a-z0-9_.:<>=,+ -]*$') -and ($r.hdr -match '(?im)^Content-Type:\s*application/json')
+}
+function S27Ev($reqs) { , @($reqs | Where-Object { $_.route -eq '/v1/event' }) }
+function S27Pg($reqs) { , @($reqs | Where-Object { $_.route -eq '/v1/ping' }) }
+$s27all = @()      # every request of every scenario, for the leak check
+function S27Job([string]$name, [string[]]$a) {
+    S27Clear
+    $code = Run $a
+    $r = S27Reqs
+    $script:s27all += $r
+    @{ code = $code; reqs = $r }
+}
+try {
+    $env:DDUP_TEST_STATS_URL = "http://127.0.0.1:$sport"
+    $env:DDUP_TEST_STATS_DIR = $st27
+    $s27img = "$Dir\Stats Image Name.ddup"
+
+    # the self-test: id format, JSON escaping, the detail whitelist, the kind mapping, the on/off rules
+    Check 'T27 stats-selftest' (((Run @('stats-selftest','--log',"`"$Dir\t27st.log`"")) -eq 0) -and (LogHas "$Dir\t27st.log" 'selftest OK'))
+
+    # acknowledged, on by default: a good backup sends exactly one ping and one event
+    S27State $true $null
+    $r = S27Job 'ok' @('backup',"`"$src`"","`"$s27img`"",'--lang','en','--log',"`"$Dir\t27a.log`"")
+    $pg = S27Pg $r.reqs; $ev = S27Ev $r.reqs
+    Check 'T27 good backup: exit 0, exactly one ping and one event' (($r.code -eq 0) -and ($r.reqs.Count -eq 2) -and ($pg.Count -eq 1) -and ($ev.Count -eq 1))
+    Check 'T27 ping: valid for the server (id, v, os, lang), JSON' ($pg.Count -eq 1 -and (S27ValidPing $pg[0]))
+    Check 'T27 event: valid for the server, job_ok, backup, no code' ($ev.Count -eq 1 -and (S27ValidEvent $ev[0]) -and $ev[0].doc['kind'] -eq 'job_ok' -and $ev[0].doc['mode'] -eq 'backup' -and $ev[0].doc['code'] -eq $null)
+    Check 'T27 ping and event carry the same stored id' (($pg.Count -eq 1) -and ($ev.Count -eq 1) -and ($pg[0].doc['id'] -eq $ev[0].doc['id']) -and ($pg[0].doc['id'] -eq ([IO.File]::ReadAllText("$st27\StatsId").Trim())))
+    Check 'T27 user agent has only the program name and version' (($pg.Count -eq 1) -and ($pg[0].hdr -match '(?im)^User-Agent:\s*DiskDuplicator/\d+\.\d+\.\d+\s*$'))
+    $s27id = if ($pg.Count -eq 1) { $pg[0].doc['id'] } else { '' }
+    "      ping:  $(if ($pg.Count -eq 1) { $pg[0].text })"
+    "      event: $(if ($ev.Count -eq 1) { $ev[0].text })"
+    Remove-Item $s27img -ErrorAction SilentlyContinue
+    # the same id the next time
+    $r = S27Job 'ok2' @('verify',"`"$Dir\b.ddup`"",'--lang','ru','--log',"`"$Dir\t27b.log`"")
+    $pg = S27Pg $r.reqs; $ev = S27Ev $r.reqs
+    Check 'T27 verify (ru): ping lang ru, event job_ok/verify, same id as before' (($r.code -eq 0) -and ($pg.Count -eq 1) -and ($ev.Count -eq 1) -and $pg[0].doc['lang'] -eq 'ru' -and $ev[0].doc['kind'] -eq 'job_ok' -and $ev[0].doc['mode'] -eq 'verify' -and $pg[0].doc['id'] -eq $s27id -and (S27ValidEvent $ev[0]))
+
+    # a failed job: job_failed with the Win32 code (error 1450 that never ends)
+    $env:DDUP_TEST_RETRY_MS = '20'; $env:DDUP_TEST_TRANSIENT_READ = '20971620'; $env:DDUP_TEST_TRANSIENT_READ_TIMES = '1000000'
+    $r = S27Job 'fail' @('clone',"`"$src`"","`"$Dir\t27c.out`"",'--lang','en','--log',"`"$Dir\t27c.log`"")
+    $ev = S27Ev $r.reqs
+    Check 'T27 failed clone: exit 1, one event job_failed with code 1450' (($r.code -eq 1) -and ($ev.Count -eq 1) -and (S27ValidEvent $ev[0]) -and $ev[0].doc['kind'] -eq 'job_failed' -and $ev[0].doc['mode'] -eq 'clone' -and $ev[0].doc['code'] -eq 1450)
+    Check 'T27 failed clone: detail has the exception type, no message text' (($ev.Count -eq 1) -and $ev[0].doc['detail'].Contains('type:diskioexception') -and $ev[0].doc['detail'].Contains('src:file') -and -not $ev[0].doc['detail'].Contains('target'))
+    Remove-Item Env:\DDUP_TEST_TRANSIENT_READ, Env:\DDUP_TEST_TRANSIENT_READ_TIMES, Env:\DDUP_TEST_RETRY_MS
+    # a missing source: job_failed without a code
+    $r = S27Job 'missing' @('backup',"`"$Dir\no such source.img`"","`"$Dir\t27d.ddup`"",'--lang','en','--log',"`"$Dir\t27d.log`"")
+    $ev = S27Ev $r.reqs
+    Check 'T27 missing source: exit 1, job_failed, valid' (($r.code -eq 1) -and ($ev.Count -eq 1) -and (S27ValidEvent $ev[0]) -and $ev[0].doc['kind'] -eq 'job_failed' -and $ev[0].doc['mode'] -eq 'backup')
+
+    # a disk that vanished: device_lost with error 433
+    $env:DDUP_TEST_FAIL_READ = '20971620'
+    $r = S27Job 'lost' @('clone',"`"$src`"","`"$Dir\t27e.out`"",'--lang','en','--log',"`"$Dir\t27e.log`"")
+    $ev = S27Ev $r.reqs
+    Check 'T27 source lost: exit 1, one event device_lost with code 433' (($r.code -eq 1) -and ($ev.Count -eq 1) -and (S27ValidEvent $ev[0]) -and $ev[0].doc['kind'] -eq 'device_lost' -and $ev[0].doc['code'] -eq 433)
+    Remove-Item Env:\DDUP_TEST_FAIL_READ
+
+    # data lost (rescue mode): exit 3, job_partial with the order of magnitude of what was lost
+    $env:DDUP_TEST_RESCUE = '1'; $env:DDUP_TEST_MAPDIR = "$Dir\maps27"; $env:DDUP_TEST_BAD = '5243000:3000:5'
+    New-Item -ItemType Directory -Force "$Dir\maps27" | Out-Null
+    $r = S27Job 'partial' @('clone',"`"$src`"","`"$Dir\t27f.out`"",'--lang','en','--log',"`"$Dir\t27f.log`"")
+    $ev = S27Ev $r.reqs
+    Check 'T27 data loss: exit 3, one event job_partial, lost<1mb, rescue' (($r.code -eq 3) -and ($ev.Count -eq 1) -and (S27ValidEvent $ev[0]) -and $ev[0].doc['kind'] -eq 'job_partial' -and $ev[0].doc['detail'].Contains('lost<1mb') -and $ev[0].doc['detail'].Contains('rescue') -and $ev[0].doc['code'] -eq $null)
+    "      event: $(if ($ev.Count -eq 1) { $ev[0].text })"
+
+    # switched off: nothing is sent, the job is not affected
+    Remove-Item Env:\DDUP_TEST_RESCUE, Env:\DDUP_TEST_MAPDIR, Env:\DDUP_TEST_BAD
+    $r = S27Job 'nostats' @('backup',"`"$src`"","`"$s27img`"",'--no-stats','--lang','en','--log',"`"$Dir\t27g.log`"")
+    Check '--no-stats: job ok, nothing sent' (($r.code -eq 0) -and ($r.reqs.Count -eq 0))
+    Remove-Item $s27img -ErrorAction SilentlyContinue
+    $env:DISKDUPLICATOR_NO_STATS = '1'
+    $r = S27Job 'envoff' @('backup',"`"$src`"","`"$s27img`"",'--lang','en','--log',"`"$Dir\t27h.log`"")
+    Check 'T27 DISKDUPLICATOR_NO_STATS=1: job ok, nothing sent' (($r.code -eq 0) -and ($r.reqs.Count -eq 0))
+    Remove-Item $s27img -ErrorAction SilentlyContinue
+    Remove-Item Env:\DISKDUPLICATOR_NO_STATS
+    S27State $false $null
+    $r = S27Job 'noack' @('backup',"`"$src`"","`"$s27img`"",'--lang','en','--log',"`"$Dir\t27i.log`"")
+    Check 'T27 notice not acknowledged: job ok, nothing sent, no id made' (($r.code -eq 0) -and ($r.reqs.Count -eq 0) -and -not (Test-Path "$st27\StatsId"))
+    Remove-Item $s27img -ErrorAction SilentlyContinue
+    S27State $true 'off'
+    $r = S27Job 'setoff' @('backup',"`"$src`"","`"$s27img`"",'--lang','en','--log',"`"$Dir\t27j.log`"")
+    Check 'T27 setting turned off in Options: job ok, nothing sent' (($r.code -eq 0) -and ($r.reqs.Count -eq 0))
+    Remove-Item $s27img -ErrorAction SilentlyContinue
+    S27State $true $null
+    # no ping for commands that are not jobs, nor for wrong arguments
+    $r = S27Job 'usage' @('--lang','en','--log',"`"$Dir\t27k.log`"")
+    Check 'T27 usage text: exit 2, mentions --no-stats, nothing sent' (($r.code -eq 2) -and (LogHas "$Dir\t27k.log" '--no-stats') -and ($r.reqs.Count -eq 0))
+    $r = S27Job 'list' @('stats-selftest','--log',"`"$Dir\t27l.log`"")
+    Check 'T27 self-test command sends nothing' ($r.reqs.Count -eq 0)
+
+    # the test build never talks to anything but the loopback address in DDUP_TEST_STATS_URL
+    $env:DDUP_TEST_STATS_URL = 'http://example.com'
+    $r = S27Job 'refuse1' @('backup',"`"$src`"","`"$s27img`"",'--lang','en','--log',"`"$Dir\t27m.log`"")
+    Check 'T27 test build: a non-loopback override is refused (job ok, nothing received)' (($r.code -eq 0) -and ($r.reqs.Count -eq 0))
+    Remove-Item $s27img -ErrorAction SilentlyContinue
+    Remove-Item Env:\DDUP_TEST_STATS_URL
+    $r = S27Job 'refuse2' @('backup',"`"$src`"","`"$s27img`"",'--lang','en','--log',"`"$Dir\t27n.log`"")
+    Check 'T27 test build: no override address means no sending at all' (($r.code -eq 0) -and ($r.reqs.Count -eq 0))
+    Remove-Item $s27img -ErrorAction SilentlyContinue
+
+    # a server that is down, or that never answers: the exit code is the same, little time is added
+    $swBase = [Diagnostics.Stopwatch]::StartNew()
+    $env:DISKDUPLICATOR_NO_STATS = '1'
+    $c0 = Run @('backup',"`"$src`"","`"$s27img`"",'--lang','en','--log',"`"$Dir\t27o.log`"")
+    $baseMs = $swBase.ElapsedMilliseconds
+    Remove-Item Env:\DISKDUPLICATOR_NO_STATS; Remove-Item $s27img -ErrorAction SilentlyContinue
+    $env:DDUP_TEST_STATS_URL = "http://127.0.0.1:$lport"
+    $swSlow = [Diagnostics.Stopwatch]::StartNew()
+    $c1 = Run @('backup',"`"$src`"","`"$s27img`"",'--lang','en','--log',"`"$Dir\t27p.log`"")
+    $slowMs = $swSlow.ElapsedMilliseconds
+    Remove-Item $s27img -ErrorAction SilentlyContinue
+    "      job without stats $baseMs ms, with a server that never answers $slowMs ms"
+    Check 'T27 server never answers: same exit code, less than 3 s added' (($c0 -eq 0) -and ($c1 -eq 0) -and ($slowMs -lt $baseMs + 3000))
+    $stcp2 = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0); $stcp2.Start(); $deadPort = $stcp2.LocalEndpoint.Port; $stcp2.Stop()
+    $env:DDUP_TEST_STATS_URL = "http://127.0.0.1:$deadPort"
+    $swDead = [Diagnostics.Stopwatch]::StartNew()
+    $c2 = Run @('backup',"`"$src`"","`"$s27img`"",'--lang','en','--log',"`"$Dir\t27q.log`"")
+    $deadMs = $swDead.ElapsedMilliseconds
+    Remove-Item $s27img -ErrorAction SilentlyContinue
+    "      with nobody listening $deadMs ms"
+    Check 'T27 nobody listens: same exit code, less than 3 s added' (($c2 -eq 0) -and ($deadMs -lt $baseMs + 3000))
+    $env:DDUP_TEST_STATS_URL = "http://127.0.0.1:$lport"
+    $env:DDUP_TEST_TRANSIENT_READ = '20971620'; $env:DDUP_TEST_TRANSIENT_READ_TIMES = '1000000'; $env:DDUP_TEST_RETRY_MS = '20'
+    $c3 = Run @('clone',"`"$src`"","`"$Dir\t27r.out`"",'--lang','en','--log',"`"$Dir\t27r.log`"")
+    Check 'T27 server never answers, failed job: still exit 1' ($c3 -eq 1)
+
+    # privacy: nothing of this computer in any request
+    $leak = @()
+    $needles = @($Dir, 'Stats Image Name', 'no such source', 'src.img', 'a.ddup', 'b.ddup', 'target', 'Ivan')
+    $leaf = Split-Path $Dir -Leaf; if ($leaf.Length -ge 4) { $needles += $leaf }
+    foreach ($q in $s27all) {
+        foreach ($n in $needles) { if ($q.text.IndexOf($n, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $q.hdr.IndexOf($n, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $leak += $n } }
+        foreach ($n in @($env:USERNAME, $env:COMPUTERNAME)) {
+            if ($n -and $n.Length -ge 2 -and ($q.text + $q.hdr) -match ('(?i)(?<![\p{L}\p{N}])' + [regex]::Escape($n) + '(?![\p{L}\p{N}])')) { $leak += $n }
+        }
+    }
+    Check "T27 privacy: no folder, file name, user or computer name in $($s27all.Count) requests" (($s27all.Count -ge 12) -and ($leak.Count -eq 0))
+    if ($leak.Count -gt 0) { "      leaked: $($leak -join ', ')" }
+    Check 'T27 every request is plain ASCII with the six or four fields only' (@($s27all | Where-Object { $_.text -match '[^\x20-\x7E]' -or $_.doc -eq $null -or ($_.doc.Count -ne 4 -and $_.doc.Count -ne 6) }).Count -eq 0)
+
+    # the release exe has no test hooks
+    $relExe = Join-Path $PSScriptRoot '..\dist\DiskDuplicator.exe'
+    if (Test-Path $relExe) {
+        $rb = [IO.File]::ReadAllBytes($relExe)
+        $ra = [Text.Encoding]::ASCII.GetString($rb); $ru16 = [Text.Encoding]::Unicode.GetString($rb)
+        Check 'T27 release exe: no DDUP_TEST strings, has the statistics host' (-not $ra.Contains('DDUP_TEST') -and -not $ru16.Contains('DDUP_TEST') -and $ru16.Contains('disk-duplicator-stats.webstep-677.workers.dev'))
+    }
+} finally {
+    foreach ($v in $t27hooks) { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue }
+    try { $stcp.Stop() } catch { }
+    try { $ltcp.Stop() } catch { }
+    try { $stcp2.Stop() } catch { }
+    Remove-Item $sx, $st27, "$Dir\maps27" -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item "$Dir\t27*.out", "$Dir\t27*.ddup", $s27img -Force -ErrorAction SilentlyContinue
+}
+
+# Demo frames: the first-run notice and the Options with the new switch, both languages.
+$shotDir27 = "$Dir\shots27"
+New-Item -ItemType Directory -Force $shotDir27 | Out-Null
+foreach ($lang in 'en','ru') {
+    foreach ($fr in @(@('backup','statsnotice'), @('backup','options'), @('clone','options'))) {
+        $png = "$shotDir27\$($fr[0])-$($fr[1])-$lang.png"
+        $code = Run @('--screenshot',"`"$png`"",$fr[0],$lang,$fr[1])
+        Check "T27 frame $($fr[0]) $($fr[1]) ($lang): exit 0, non-empty PNG" (($code -eq 0) -and (Test-Path $png) -and ((Get-Item $png).Length -gt 5000))
+    }
+}
+Remove-Item $shotDir27 -Recurse -Force -ErrorAction SilentlyContinue
+"      T27 section: $($t27sw.ElapsedMilliseconds) ms"
+
 "--- log of first backup ---"; Get-Content "$Dir\a.log"
 "FAILED: $fail"
