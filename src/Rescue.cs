@@ -547,6 +547,7 @@ namespace DiskDuplicator
         {
             long todo = Map.Bytes(RState.Untried);
             if (todo == 0) return;
+            ctx.RescueStep = 1;
             DateTime t0 = DateTime.UtcNow;
             long failed0 = failures1, copied0 = Map.Bytes(RState.Copied);
             DiagLog.Info("pass 1 (fast copy) started: " + todo + " bytes not tried yet");
@@ -598,6 +599,7 @@ namespace DiskDuplicator
         /// </summary>
         public void Pass1Range(RescueSink sink, byte[] buf, long lo, long hi)
         {
+            ctx.RescueStep = 1;
             long a, b, cursor = lo;
             while (cursor < hi && Map.Next(RState.Untried, cursor, out a, out b) && a < hi)
             {
@@ -692,6 +694,7 @@ namespace DiskDuplicator
             long before = Map.Bytes(RState.Unread);
             if (!quiet)
             {
+                ctx.RescueStep = 2;
                 DiagLog.Info("pass 2 (trim) started: " + rs.Count + " unread areas, " + before + " bytes; failed-read time so far " + spentMs + " of " + budgetMs + " ms");
                 ctx.Log(L.F("log.rescue.pass2", Fmt.Size(before), rs.Count));
             }
@@ -735,6 +738,7 @@ namespace DiskDuplicator
             long before = Map.Bytes(RState.Unread), bad0 = Map.Bytes(RState.Bad);
             if (!quiet)
             {
+                ctx.RescueStep = 3;
                 DiagLog.Info("pass 3 (scrape) started: " + rs.Count + " unread areas, " + before + " bytes");
                 ctx.Log(L.F("log.rescue.pass3", Fmt.Size(before)));
             }
@@ -822,6 +826,7 @@ namespace DiskDuplicator
         void Tick()
         {
             ctx.Report(Map.Settled, size);
+            NoteDamage();
             int now = Environment.TickCount;
             if (Persist != null && now - lastPersist >= PersistInterval)
             {
@@ -830,8 +835,15 @@ namespace DiskDuplicator
             }
         }
 
+        /// <summary>T25: the live numbers for the window (read-only copies; the map itself is only touched by the job thread).</summary>
+        void NoteDamage()
+        {
+            ctx.NoteRescue(Map.Bytes(RState.Bad) + Map.Bytes(RState.Unread), Map.Count(RState.Bad) + Map.Count(RState.Unread));
+        }
+
         public void End()
         {
+            NoteDamage();
             DiagLog.Info("rescue passes done: failed-read time " + spentMs + " ms of a budget of " + budgetMs + " ms" + (Map.Bytes(RState.Unread) > 0 && spentMs >= budgetMs ? " (used up)" : "") +
                          "; map: " + Map.Summary());
         }
@@ -1892,6 +1904,7 @@ namespace DiskDuplicator
                 rj.Pass2(sink);
                 rj.Pass3(sink);
                 rj.End();
+                ctx.RescueStep = 4;
                 ctx.Log(L.T("log.rescue.toimage"));
                 DiagLog.Info("rescue (backup): writing the image from the temporary file, chunks " + firstIdx + " to " + (total - 1));
                 FromSide(firstIdx, total);

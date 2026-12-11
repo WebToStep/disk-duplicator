@@ -15,7 +15,7 @@ namespace DiskDuplicator
 #endif
         public static bool Demo, DemoUpdate, DemoOptions, DemoDonate, DemoSpace;
         public static bool DemoStage;           // screenshot of the run screen during stage 1 of a restore with a check first
-        public static string DemoRun = "";      // screenshot of the run screen: "", "verifyok" or "verifyfail"
+        public static string DemoRun = "";      // screenshot of the run screen: "", "verifyok", "verifyfail", "report...", "rescue", "rescuedone", "resume" or "resumechanged"
 
         public static bool IsAdmin()
         {
@@ -129,7 +129,7 @@ namespace DiskDuplicator
             DemoDonate = Demo && args.Length > 4 && args[4] == "donate";
             DemoSpace = Demo && args.Length > 4 && args[4] == "space";
             DemoStage = Demo && args.Length > 4 && args[4] == "stage1";
-            if (Demo && args.Length > 4 && (args[4].StartsWith("verify") || args[4].StartsWith("report"))) DemoRun = args[4];
+            if (Demo && args.Length > 4 && (args[4].StartsWith("verify") || args[4].StartsWith("report") || args[4].StartsWith("rescue") || args[4].StartsWith("resume"))) DemoRun = args[4];
             Updater.CleanupOld();
             if (!Demo) ErrorReport.SendOutboxInBackground();        // reports that could not be sent last time
             MainUi ui = new MainUi();
@@ -155,12 +155,18 @@ namespace DiskDuplicator
     ///   update [check]
     ///   backup  &lt;disk:N|file&gt; &lt;image.ddup&gt; [password] [--no-compress] [--no-vss] [--no-smart]
     ///   restore &lt;image.ddup&gt; &lt;disk:N|file&gt; [password] [--verify-write] --yes
-    ///   clone   &lt;disk:N|file&gt; &lt;disk:N|file&gt; [--no-vss] [--no-smart] [--verify-write] --yes
+    ///   clone   &lt;disk:N|file&gt; &lt;disk:N|file&gt; [--no-vss] [--no-smart] [--verify-write] [--resume | --resume-changed] --yes
     ///   verify  &lt;image.ddup&gt; [password]
     /// password: --password-env NAME (environment variable), --password-stdin (one line from standard input), or
     /// --password P (kept for compatibility; visible to other processes, so it prints a warning). Only one of them.
-    /// Common: --log &lt;file&gt;, --lang en|ru, --send-report (send an error report if the command fails). Exit code 0 on success, also when the job finished with warnings
-    /// (they are listed at the end of the output); 1 on an error, 2 on wrong arguments.
+    /// Common: --log &lt;file&gt;, --lang en|ru, --send-report (send an error report if the command fails).
+    /// Rescue mode (clone and backup of a disk that has read errors; automatic): --rescue-budget N = minutes for reading damaged areas again, all
+    /// passes together (default 30, 0 = one pass only). Clone only: --resume continues an interrupted rescue copy of the same source to the same
+    /// target (nothing is written unless every check passes; do not open the volumes of the target disk before that); --resume-changed does so
+    /// also when the source was written to since (the copy may then be inconsistent).
+    /// Exit code 0 on success, also when the job finished with warnings (they are listed at the end of the output); 1 on an error; 2 on wrong
+    /// arguments; 3 when the job finished but data could not be read or the copy may be inconsistent (the output says "Finished with data loss"
+    /// instead of "OK", and the areas are listed).
     /// </summary>
     internal static class Cli
     {
@@ -428,6 +434,7 @@ namespace DiskDuplicator
                     log("Usage: list | health | update [check] | backup <disk:N|file> <image.ddup> | restore <image.ddup> <disk:N|file> --yes | clone <src> <dst> --yes | verify <image.ddup>");
                     log("Password: --password-env NAME (from an environment variable) | --password-stdin (one line from standard input) | --password P (visible to other programs)");
                     log("Options: --no-compress  --no-vss  --no-smart  --no-grow  --verify-write  --check-first  --shutdown  --send-report  --log file  --lang en|ru");
+                    log("Rescue mode: --rescue-budget N  (clone and backup)   --resume  --resume-changed  (clone only)");
                     log(L.T("cli.rescue"));
                     log(L.T("cli.exitcodes"));
                     log(L.T("cli.exitcode3"));
@@ -449,6 +456,8 @@ namespace DiskDuplicator
                 ReadSourceHealth(spec);
                 DateTime t0 = DateTime.UtcNow;
                 using (new KeepAwake()) Jobs.Run(spec, ctx);
+                // T25: data lost or a possibly inconsistent copy is not a plain success: no "OK" line, its own line before the warnings that list the areas
+                if (ctx.DataLost) log(L.T(ctx.Rescue.HasLoss ? "cli.dataloss" : "cli.inconsistent") + "  " + Fmt.Time(DateTime.UtcNow - t0));
                 foreach (string line in ctx.WarningSummary()) log(line);       // success with warnings still exits with 0
                 if (shutdown && spec.Mode != JobMode.Verify && ctx.Warnings.Count > 0)
                     log(L.T("log.noshutdown.warn"));        // as in the window: the result has to be read first; the exit code stays 0
@@ -459,7 +468,7 @@ namespace DiskDuplicator
                     off.UseShellExecute = false; off.CreateNoWindow = true;
                     System.Diagnostics.Process.Start(off);
                 }
-                log("OK  " + Fmt.Time(DateTime.UtcNow - t0));
+                if (!ctx.DataLost) log("OK  " + Fmt.Time(DateTime.UtcNow - t0));        // T25: data lost has its own line, printed before the warnings
                 if (diagOpen) { DiagLog.EndJob(null, false, ctx); log(L.F("cli.diaglog", DiagLog.LastPath)); }
                 return ctx.DataLost ? 3 : 0;        // T22: 3 only when data was lost or the copy may be inconsistent
             }

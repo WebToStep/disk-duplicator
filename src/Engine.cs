@@ -81,6 +81,15 @@ namespace DiskDuplicator
         /// <summary>T22: what a clone in rescue mode could not read (null when rescue mode was not used).</summary>
         public RescueResult Rescue;
 
+        /// <summary>T25, read-only for the window: 0 no rescue mode; 1..3 the pass of rescue mode; 4 a backup writes the image from what was read.</summary>
+        public volatile int RescueStep;
+        long rescueUnread;
+        int rescueAreas;
+        /// <summary>T25: what rescue mode has not read so far (damaged areas and areas left for later): bytes, and the number of areas. A snapshot for the window.</summary>
+        public long RescueUnreadBytes { get { return Volatile.Read(ref rescueUnread); } }
+        public int RescueUnreadAreas { get { return Volatile.Read(ref rescueAreas); } }
+        public void NoteRescue(long bytes, int areas) { Volatile.Write(ref rescueUnread, bytes); Volatile.Write(ref rescueAreas, areas); }
+
         /// <summary>T22: the job finished, but data was lost or the copy may be inconsistent (command line exit code 3).</summary>
         public bool DataLost { get { RescueResult r = Rescue; return r != null && (r.HasLoss || r.Inconsistent); } }
 
