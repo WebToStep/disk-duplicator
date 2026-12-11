@@ -114,6 +114,31 @@
       </Setter>
     </Style>
 
+    <!-- One choice of a small set, shown as a pill (error report setting) -->
+    <Style x:Key="Chip" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="b" Background="Transparent" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="11" Padding="11,3">
+              <ContentPresenter VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="{StaticResource CardHover}"/></Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="b" Property="Background" Value="{StaticResource AccentSoft}"/>
+                <Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                <Setter Property="Foreground" Value="{StaticResource Text}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
     <Style x:Key="Field" TargetType="Control">
       <Setter Property="Foreground" Value="{StaticResource Text}"/>
       <Setter Property="Background" Value="{StaticResource Input}"/>
@@ -512,6 +537,21 @@
               <StackPanel x:Name="RowCheckFirst" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkCheckFirst" IsChecked="True" Style="{StaticResource Toggle}" Foreground="{StaticResource Text}"/><Border x:Name="InfoCheckFirst" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border></StackPanel>
               <StackPanel x:Name="RowSound" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkSound" IsChecked="True" Style="{StaticResource Toggle}" Foreground="{StaticResource Text}"/></StackPanel>
               <StackPanel x:Name="RowShutdown" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkShutdown" IsChecked="False" Style="{StaticResource Toggle}" Foreground="{StaticResource Text}"/></StackPanel>
+              <!-- Error reports: ask / always / never (HKCU\Software\DiskDuplicator\SendReports), and the reset of the install number -->
+              <StackPanel x:Name="RowReports" Margin="0,4,0,10">
+                <WrapPanel Orientation="Horizontal">
+                  <TextBlock x:Name="LblReports" Foreground="{StaticResource Text}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                  <RadioButton x:Name="RadReportsAsk" GroupName="Reports" Style="{StaticResource Chip}"/>
+                  <RadioButton x:Name="RadReportsAlways" GroupName="Reports" Style="{StaticResource Chip}" Margin="6,0,0,0"/>
+                  <RadioButton x:Name="RadReportsNever" GroupName="Reports" Style="{StaticResource Chip}" Margin="6,0,0,0"/>
+                  <Border x:Name="InfoReports" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border>
+                </WrapPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                  <Button x:Name="BtnResetId" Style="{StaticResource Ghost}" Padding="12,5" FontSize="12"/>
+                  <Border x:Name="InfoResetId" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border>
+                  <TextBlock x:Name="TxtResetDone" Foreground="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                </StackPanel>
+              </StackPanel>
             </StackPanel>
           </StackPanel>
 
@@ -543,7 +583,28 @@
           <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <TextBlock x:Name="TxtRunTitle" FontSize="24" FontWeight="SemiBold"/>
-        <TextBlock x:Name="TxtRunStatus" Grid.Row="1" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,8,0,26"/>
+        <StackPanel Grid.Row="1" Margin="0,8,0,26">
+          <TextBlock x:Name="TxtRunStatus" TextWrapping="Wrap" Foreground="{StaticResource Muted}"/>
+          <!-- Error report: the question, then the result line. Hidden unless a job failed. -->
+          <StackPanel x:Name="ReportRow" Visibility="Collapsed" Margin="0,12,0,0">
+            <TextBlock x:Name="TxtReportAsk" Foreground="{StaticResource Text}" TextWrapping="Wrap"/>
+            <StackPanel x:Name="ReportAskBox" Margin="0,10,0,0">
+              <StackPanel Orientation="Horizontal">
+                <Button x:Name="BtnReportSend" Style="{StaticResource Primary}" Padding="16,7"/>
+                <Button x:Name="BtnReportSkip" Style="{StaticResource Ghost}" Padding="16,7" Margin="8,0,0,0"/>
+                <Border x:Name="ReportWhat" Background="Transparent" Cursor="Hand" Padding="14,6,0,6" VerticalAlignment="Center">
+                  <TextBlock x:Name="TxtReportWhat" Foreground="{StaticResource Accent}" FontSize="12" VerticalAlignment="Center"/>
+                </Border>
+              </StackPanel>
+              <CheckBox x:Name="ChkReportAlways" Style="{StaticResource Toggle}" Margin="0,12,0,0" HorizontalAlignment="Left"/>
+            </StackPanel>
+            <TextBox x:Name="TxtReportResult" Visibility="Collapsed" IsReadOnly="True" BorderThickness="0" Background="Transparent" Foreground="{StaticResource Muted}" Padding="0" Margin="-2,2,0,0" Height="Auto">
+              <TextBox.Template>
+                <ControlTemplate TargetType="TextBox"><ScrollViewer x:Name="PART_ContentHost" Focusable="False"/></ControlTemplate>
+              </TextBox.Template>
+            </TextBox>
+          </StackPanel>
+        </StackPanel>
         <Grid x:Name="ProgressRow" Grid.Row="2">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*"/>
@@ -645,6 +706,27 @@
           <TextBlock x:Name="TxtDonateHint" Foreground="{StaticResource Muted}" FontSize="12" HorizontalAlignment="Center" Margin="0,12,0,20"/>
           <Button x:Name="BtnDonateClose" Style="{StaticResource Ghost}" HorizontalAlignment="Center"/>
         </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- What the error report contains -->
+    <Grid x:Name="ReportOverlay" Grid.ColumnSpan="2" Background="#D9141413" Visibility="Collapsed">
+      <Border x:Name="ReportCard" Background="{StaticResource Card}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="14" Padding="28" Width="560" Height="540" VerticalAlignment="Center" HorizontalAlignment="Center">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+          </Grid.RowDefinitions>
+          <TextBlock x:Name="TxtReportTitle" FontSize="19" FontWeight="SemiBold" TextWrapping="Wrap"/>
+          <TextBlock x:Name="TxtReportBody" Grid.Row="1" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,10,0,14" LineHeight="20"/>
+          <Border Grid.Row="2" Background="{StaticResource Side}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="10" Padding="4">
+            <TextBox x:Name="TxtReportJson" Height="Auto" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" BorderThickness="0" Background="Transparent"
+                     FontFamily="{StaticResource Mono}" FontSize="12" Foreground="#BEBBB2" VerticalContentAlignment="Top" Padding="10,8"/>
+          </Border>
+          <Button x:Name="BtnReportClose" Grid.Row="3" Style="{StaticResource Ghost}" HorizontalAlignment="Center" Margin="0,18,0,0"/>
+        </Grid>
       </Border>
     </Grid>
 

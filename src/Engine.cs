@@ -36,6 +36,8 @@ namespace DiskDuplicator
         public Action<string> Log;
         public volatile int Stage;      // 0 a single pass; 1 and 2 while a restore with a check first runs its two passes
         public volatile int Phase;      // 0 copying, 1 reading the target back; Report restarts from 0 in phase 1
+        /// <summary>Personal details met during the job (volume labels and host name from an image, disks opened); only used to clean error reports.</summary>
+        public readonly ReportSecrets Secrets = new ReportSecrets();
         long done, total;
         public long Done { get { return Volatile.Read(ref done); } }
         public long Total { get { return Volatile.Read(ref total); } }
@@ -133,6 +135,7 @@ namespace DiskDuplicator
         {
             if (!IsDisk(spec.Source)) return DiskSource.OpenFile(spec.Source);
             DiskInfo d = FindDisk(spec.Source, spec.SourceId);
+            ctx.Secrets.AddDisk(d);
             ctx.Log(L.F("log.source", d.Title, Fmt.Size(d.Size)));
             return DiskSource.OpenDisk(d, spec.Vss, spec.Vss && spec.Smart, ctx.Log);
         }
@@ -156,6 +159,7 @@ namespace DiskDuplicator
                 return DiskTarget.OpenFile(spec.Target, required);
             }
             DiskInfo d = CheckTargetDisk(spec);
+            ctx.Secrets.AddDisk(d);
             if (d.Size < required) throw new IOException(L.F("err.small", Fmt.Size(d.Size), Fmt.Size(required)));
             ctx.Log(L.F("log.target", d.Title, Fmt.Size(d.Size)));
             if (d.Size > required && !spec.Grow) ctx.Log(L.T("log.larger"));
@@ -527,7 +531,7 @@ namespace DiskDuplicator
                 int cs = r.Header.ChunkSize;
                 long total = r.Header.TotalChunks;
                 ctx.Report(0, size);
-                foreach (string line in ImageInfo.Describe(r)) ctx.Log(line);
+                foreach (string line in ImageInfo.Describe(r, ctx.Secrets)) ctx.Log(line);
 
                 DiskTarget dst = openTarget != null ? openTarget(size) : null;
                 try
@@ -609,11 +613,15 @@ namespace DiskDuplicator
     internal static class ImageInfo
     {
         /// <summary>Human-readable lines for an unlocked image.</summary>
-        public static List<string> Describe(ImageReader r)
+        public static List<string> Describe(ImageReader r) { return Describe(r, null); }
+
+        /// <summary>As above; secrets (may be null) collects the image's host name, volume labels and, for an image of a file, the file name.</summary>
+        public static List<string> Describe(ImageReader r, ReportSecrets secrets)
         {
             List<string> lines = new List<string>();
             string model = "", created = "", host = "", style = "";
             List<string> vols = new List<string>();
+            bool hasSerial = false;
             foreach (string raw in (r.Metadata ?? "").Split('\n'))
             {
                 int eq = raw.IndexOf('=');
@@ -623,13 +631,20 @@ namespace DiskDuplicator
                 else if (k == "created") created = v;
                 else if (k == "host") host = v;
                 else if (k == "style") style = v;
+                else if (k == "serial") hasSerial = true;
                 else if (k == "volume")
                 {
                     string[] p = v.Split('|');
                     long len;
+                    if (secrets != null && p.Length >= 3) secrets.AddLabel(p[2]);
                     if (p.Length >= 5 && long.TryParse(p[4], out len))
                         vols.Add("  " + (p[0].Length > 0 ? p[0] : "—") + "  " + p[1] + "  " + Fmt.Size(len) + (p[2].Length > 0 ? "  " + p[2] : ""));
                 }
+            }
+            if (secrets != null)
+            {
+                secrets.AddHost(host);
+                if (!hasSerial) secrets.AddFile(model);      // an image of a file: "model" is that file's name
             }
             lines.Add(L.F("info.disk", model.Length > 0 ? model : "—", Fmt.Size(r.Header.DiskSize), style));
             if (created.Length > 0) lines.Add(L.F("info.created", created, host));

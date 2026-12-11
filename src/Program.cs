@@ -23,6 +23,48 @@ namespace DiskDuplicator
                 return new System.Security.Principal.WindowsPrincipal(id).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
         }
 
+        static MainUi Ui;
+        static string openedImage;
+        static int crashDepth;
+
+        /// <summary>
+        /// An unhandled exception. A local copy is always written. Then, by SendReports: never = nothing more; always = send
+        /// (on the window thread in the background; elsewhere the process may be dying, so the report goes to the outbox and is sent at the next start);
+        /// ask = the error text with a Yes/No question.
+        /// </summary>
+        static void OnCrash(Exception ex, bool onUiThread)
+        {
+            if (Interlocked.Increment(ref crashDepth) > 3) return;      // a crash inside the crash handler
+            try
+            {
+                ErrorReport r = null;
+                string how = "never";
+                try
+                {
+                    MainUi u = Ui;
+                    List<string> paths = new List<string>();
+                    if (openedImage != null) paths.Add(openedImage);
+                    if (u != null) paths.AddRange(u.KnownPaths);
+                    r = ErrorReport.FromCrash(ex, u != null ? u.KnownDisks : null, paths, u != null ? u.KnownSecrets : null);
+                    r.SaveLocal();
+                    how = ErrorReport.SendReports;
+                }
+                catch (Exception) { }
+
+                bool send = r != null && how == "always";
+                if (r != null && how == "ask")
+                    send = MessageBox.Show(ex.Message + "\n\n" + L.T("rep.ask"), "Disk Duplicator", MessageBoxButton.YesNo, MessageBoxImage.Error,
+                                           MessageBoxResult.No) == MessageBoxResult.Yes;       // No is the default: Enter does not send
+                else if (onUiThread)
+                    MessageBox.Show(ex.Message, "Disk Duplicator", MessageBoxButton.OK, MessageBoxImage.Error);
+                if (!send) return;
+                // No network on the crash path: the report is queued and goes at the next start (once per error per process).
+                r.QueueOnly();
+            }
+            catch (Exception) { }
+            finally { Interlocked.Decrement(ref crashDepth); }
+        }
+
         [STAThread]
         static int Main(string[] args)
         {
@@ -57,10 +99,23 @@ namespace DiskDuplicator
             }
 
             Application app = new Application();
+            openedImage = openImage;
             app.DispatcherUnhandledException += delegate(object s, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e)
             {
-                MessageBox.Show(e.Exception.Message, "Disk Duplicator", MessageBoxButton.OK, MessageBoxImage.Error);
+                OnCrash(e.Exception, true);
                 e.Handled = true;
+            };
+            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
+            {
+                Exception ex = e.ExceptionObject as Exception;
+                if (ex != null) OnCrash(ex, false);
+            };
+            System.Threading.Tasks.TaskScheduler.UnobservedTaskException += delegate(object s, System.Threading.Tasks.UnobservedTaskExceptionEventArgs e)
+            {
+                e.SetObserved();
+                Exception ex = e.Exception != null ? e.Exception.GetBaseException() : null;
+                // not on the finalizer thread: the question may wait for the user
+                if (ex != null) { Thread t = new Thread(delegate() { OnCrash(ex, false); }); t.IsBackground = true; t.Start(); }
             };
             // --screenshot <file.png> [backup|restore|clone|verify|run] [en|ru]
             if (openImage == null && args.Length > 3) L.Ru = args[3] == "ru";
@@ -70,9 +125,11 @@ namespace DiskDuplicator
             DemoDonate = Demo && args.Length > 4 && args[4] == "donate";
             DemoSpace = Demo && args.Length > 4 && args[4] == "space";
             DemoStage = Demo && args.Length > 4 && args[4] == "stage1";
-            if (Demo && args.Length > 4 && args[4].StartsWith("verify")) DemoRun = args[4];
+            if (Demo && args.Length > 4 && (args[4].StartsWith("verify") || args[4].StartsWith("report"))) DemoRun = args[4];
             Updater.CleanupOld();
+            if (!Demo) ErrorReport.SendOutboxInBackground();        // reports that could not be sent last time
             MainUi ui = new MainUi();
+            Ui = ui;
             if (openImage != null) ui.OpenImage(openImage, false);
             else if (args.Length > 1)
             {
@@ -98,7 +155,7 @@ namespace DiskDuplicator
     ///   verify  &lt;image.ddup&gt; [password]
     /// password: --password-env NAME (environment variable), --password-stdin (one line from standard input), or
     /// --password P (kept for compatibility; visible to other processes, so it prints a warning). Only one of them.
-    /// Common: --log &lt;file&gt;, --lang en|ru. Exit code 0 on success, also when the job finished with warnings
+    /// Common: --log &lt;file&gt;, --lang en|ru, --send-report (send an error report if the command fails). Exit code 0 on success, also when the job finished with warnings
     /// (they are listed at the end of the output); 1 on an error, 2 on wrong arguments.
     /// </summary>
     internal static class Cli
@@ -135,11 +192,35 @@ namespace DiskDuplicator
             return failed == null ? 0 : 1;
         }
 
+        /// <summary>A failed command: the report is always saved locally and sent only with --send-report (then it goes to the outbox if sending fails),
+        /// never when SendReports is never.</summary>
+        static void ReportFailure(Exception err, JobSpec spec, JobContext ctx, List<string> logLines, bool send, Action<string> log)
+        {
+            try
+            {
+                List<string> lines;
+                lock (logLines) lines = new List<string>(logLines);
+                double progress = ctx != null && ctx.Total > 0 ? (double)ctx.Done / ctx.Total : -1;
+                // the disks of disk:N endpoints, and every other disk listed, only to scrub their labels and serial numbers
+                List<DiskInfo> disks = null;
+                if (Jobs.IsDisk(spec.Source) || Jobs.IsDisk(spec.Target))
+                    try { disks = DiskEnumerator.List(); } catch (Exception) { }
+                ErrorReport r = ErrorReport.FromJob(err, spec, null, null, null, null, lines, ctx != null ? ctx.Phase : -1, progress,
+                                                    disks, ctx != null ? ctx.Secrets : null);
+                r.SaveLocal();
+                if (!send) return;
+                string id = r.SendOrQueue(10000);
+                if (r.Outcome == "refused" || r.Outcome == "duplicate") return;
+                log(id != null ? L.F("rep.sent", id) : L.T("rep.queued"));
+            }
+            catch (Exception) { }
+        }
+
         public static int Run(string[] args)
         {
             List<string> pos = new List<string>();
             string password = null, logPath = null, passwordEnv = null, argError = null;
-            bool yes = false, compress = true, vss = true, smart = true, growDisk = true, shutdown = false, verifyWrite = false, checkFirst = false;
+            bool sendReport = false, yes = false, compress = true, vss = true, smart = true, growDisk = true, shutdown = false, verifyWrite = false, checkFirst = false;
             bool passwordArg = false, passwordStdin = false;
             for (int i = 0; i < args.Length; i++)
             {
@@ -150,6 +231,7 @@ namespace DiskDuplicator
                 else if (a == "--log" && i + 1 < args.Length) logPath = args[++i];
                 else if (a == "--lang" && i + 1 < args.Length) L.Ru = args[++i] == "ru";
                 else if (a == "--yes") yes = true;
+                else if (a == "--send-report") sendReport = true;
                 else if (a == "--no-compress") compress = false;
                 else if (a == "--no-vss") vss = false;
                 else if (a == "--no-smart") smart = false;
@@ -176,9 +258,13 @@ namespace DiskDuplicator
 
             Native.AttachConsole(-1);
             StreamWriter logFile = logPath != null ? new StreamWriter(logPath, false, new System.Text.UTF8Encoding(false)) : null;
+            List<string> logLines = new List<string>();     // for the error report
+            JobSpec failedSpec = null;
+            JobContext failedCtx = null;
             Action<string> log = delegate(string line)
             {
                 try { Console.WriteLine(line); } catch (Exception) { }
+                lock (logLines) logLines.Add(line);
                 if (logFile != null) lock (logFile) { logFile.WriteLine(line); logFile.Flush(); }
             };
 
@@ -248,6 +334,8 @@ namespace DiskDuplicator
                     log("data=" + e.Used + " expected=" + e.Expected(compress) + " samples=" + e.Samples);
                     return 0;
                 }
+                if (cmd == "report-selftest") return ErrorReport.SelfTest(log);
+                if (cmd == "report-url") { log("report url: " + (ErrorReport.ReportUrl != null ? "ok" : "none")); return 0; }        // hidden: for the tests, prints nothing of the address
 
                 JobSpec spec = new JobSpec();
                 spec.Password = password; spec.Compress = compress; spec.Vss = vss; spec.Smart = smart; spec.Grow = growDisk; spec.VerifyWrite = verifyWrite;
@@ -260,10 +348,11 @@ namespace DiskDuplicator
                 {
                     log("Usage: list | health | update [check] | backup <disk:N|file> <image.ddup> | restore <image.ddup> <disk:N|file> --yes | clone <src> <dst> --yes | verify <image.ddup>");
                     log("Password: --password-env NAME (from an environment variable) | --password-stdin (one line from standard input) | --password P (visible to other programs)");
-                    log("Options: --no-compress  --no-vss  --no-smart  --no-grow  --verify-write  --check-first  --shutdown  --log file  --lang en|ru");
+                    log("Options: --no-compress  --no-vss  --no-smart  --no-grow  --verify-write  --check-first  --shutdown  --send-report  --log file  --lang en|ru");
                     log(L.T("cli.exitcodes"));
                     return 2;
                 }
+                failedSpec = spec;
                 if ((spec.Mode == JobMode.Restore || spec.Mode == JobMode.Clone) && Jobs.IsDisk(spec.Target) && !yes)
                 {
                     log("Refusing to overwrite a disk without --yes.");
@@ -273,6 +362,7 @@ namespace DiskDuplicator
                 JobContext ctx = new JobContext();
                 ctx.Cancel = CancellationToken.None;
                 ctx.Log = log;
+                failedCtx = ctx;
                 DateTime t0 = DateTime.UtcNow;
                 using (new KeepAwake()) Jobs.Run(spec, ctx);
                 foreach (string line in ctx.WarningSummary()) log(line);       // success with warnings still exits with 0
@@ -292,6 +382,7 @@ namespace DiskDuplicator
             {
                 Exception b = ex is AggregateException ? ((AggregateException)ex).GetBaseException() : ex;
                 log(L.F("log.error", b.Message));
+                if (failedSpec != null && !(b is OperationCanceledException)) ReportFailure(b, failedSpec, failedCtx, logLines, sendReport, log);
                 return 1;
             }
             finally
