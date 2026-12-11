@@ -450,8 +450,8 @@ namespace DiskDuplicator
             A("rescue.why.source", "the source is not the disk that was being copied, or its start changed.", "источник — не тот диск, что копировался, или его начало изменилось.");
             A("rescue.why.options", "the options differ from the interrupted run (--grow).", "параметры отличаются от прерванного запуска (--grow).");
             A("rescue.why.head", "the saved data of the copy is missing or damaged.", "сохранённые данные копирования отсутствуют или повреждены.");
-            A("cli.rescue", "Clone of a failing disk: --rescue-budget <minutes> (time for damaged areas, default 30, 0 = skip them), --resume (continue an interrupted copy), --resume-changed (continue even if the source changed).",
-                            "Клонирование сбойного диска: --rescue-budget <минуты> (время на повреждённые области, по умолчанию 30, 0 = пропустить), --resume (продолжить прерванное копирование), --resume-changed (продолжить, даже если источник изменился).");
+            A("cli.rescue", "Clone or backup of a failing disk: --rescue-budget <minutes> (time for damaged areas, default 30, 0 = skip them); clone only: --resume (continue an interrupted copy), --resume-changed (continue even if the source changed).",
+                            "Клонирование или резервное копирование сбойного диска: --rescue-budget <минуты> (время на повреждённые области, по умолчанию 30, 0 = пропустить); только клонирование: --resume (продолжить прерванное копирование), --resume-changed (продолжить, даже если источник изменился).");
             // T23: snapshots and locks of a failing source.
             A("log.vss.badclone", "The health of the source disk is bad: no snapshots are made (a snapshot writes to the disk it protects). Its volumes are locked instead, so no other program can use them until the job ends.",
                                   "Состояние диска-источника плохое: снимки не создаются (снимок пишет на защищаемый диск). Вместо этого тома блокируются, и другие программы не смогут ими пользоваться до конца задания.");
@@ -471,9 +471,27 @@ namespace DiskDuplicator
                                   "{0}, которые до удаления снимка считались свободным местом, теперь заняты и всё же копируются.");
             A("err.rescue.changedsnap", "The source was changed since the copy was interrupted, so the copy may come out inconsistent. This is expected here: the first run read the volumes through snapshots while Windows kept writing to them. Nothing was written. To continue anyway, add --resume-changed; or run the clone again from the start.",
                                         "Источник изменился после прерывания копирования, копия может получиться несогласованной. Здесь это ожидаемо: первый запуск читал тома через снимки, пока Windows продолжал в них писать. Ничего не записано. Чтобы всё же продолжить, добавьте --resume-changed; или запустите клонирование заново с начала.");
-            A("cli.exitcode3", "Exit code 3: the clone finished, but some data could not be read or the copy may be inconsistent.",
-                               "Код выхода 3: клонирование завершено, но часть данных не прочитана или копия может быть несогласованной.");
-        }
+            A("cli.exitcode3", "Exit code 3: the clone or backup finished, but some data could not be read or the copy may be inconsistent.",
+                               "Код выхода 3: клонирование или резервное копирование завершено, но часть данных не прочитана или копия может быть несогласованной.");
+            // T24: backup of a failing disk (rescue mode for an image).
+            A("log.rescue.side", "The rest of the source is read into a temporary file next to the image (up to {0}), so that damaged areas can be read again later. The image is then written from it, and the file is deleted.",
+                                 "Остаток источника читается во временный файл рядом с образом (до {0}), чтобы повреждённые области можно было прочитать повторно позже. Затем из него записывается образ, а файл удаляется.");
+            A("log.rescue.toimage", "Writing the rest of the image from the data read.", "Запись остатка образа из прочитанных данных.");
+            A("warn.rescue.noside", "Damaged areas could not be read again later: the drive of the image has no room for the temporary file of rescue mode ({0} needed, {1} free). Each damaged area was read only right away, within the time limit; what could not be read is zeros in the image.",
+                                    "Повреждённые области нельзя было прочитать повторно позже: на диске образа нет места для временного файла режима спасения (нужно {0}, свободно {1}). Каждая повреждённая область читалась только сразу, в пределах лимита времени; непрочитанное записано в образ нулями.");
+            A("warn.rescue.noside.create", "Damaged areas could not be read again later: the temporary file of rescue mode could not be created next to the image ({0}). Each damaged area was read only right away, within the time limit; what could not be read is zeros in the image.",
+                                           "Повреждённые области нельзя было прочитать повторно позже: не удалось создать временный файл режима спасения рядом с образом ({0}). Каждая повреждённая область читалась только сразу, в пределах лимита времени; непрочитанное записано в образ нулями.");
+            A("warn.rescue.lost.image", "Data could not be read from the source: {0} ({1} bytes) in {2} areas, the largest {3}. These areas are zeros in the image.",
+                                        "Часть данных источника не прочитана: {0} ({1} байт) в {2} областях, наибольшая {3}. В образе эти области заполнены нулями.");
+            A("log.rescue.list.image", "Unreadable areas (zeros in the image):", "Нечитаемые области (в образе заполнены нулями):");
+            A("log.rescue.more.image", "  ... and {0} more areas (the diagnostic log lists up to 200)", "  ... и ещё {0} областей (журнал диагностики перечисляет до 200)");
+            A("log.estimate.rescue", "The health of the source disk is bad: if it has damaged areas, rescue mode needs up to {0} more on the drive of the image for a temporary file.",
+                                     "Состояние диска-источника плохое: если на нём есть повреждённые области, режиму спасения нужно ещё до {0} на диске образа для временного файла.");
+            A("log.freewarn.rescue", "Warning: {0} has {1} free: enough for the image, but not for the image and the temporary file of rescue mode together ({2}). If the source has damaged areas, they can only be read once.",
+                                     "Внимание: на {0} свободно {1}: для образа хватает, но не для образа вместе с временным файлом режима спасения ({2}). Если на источнике есть повреждённые области, их можно будет прочитать только один раз.");
+            A("space.rescue", "The health of the source disk is bad. If it has damaged areas, rescue mode needs up to {0} more on {1} for a temporary file, and {1} has {2} free. Without that room damaged areas are read only once; the backup still finishes.",
+                              "Состояние диска-источника плохое. Если на нём есть повреждённые области, режиму спасения нужно ещё до {0} на {1} для временного файла, а на {1} свободно {2}. Без этого места повреждённые области читаются только один раз; резервная копия всё равно будет создана.");
+            A("space.line.rescue", " (bad health: up to {0} more for rescue mode)", " (плохое состояние: до {0} дополнительно для режима спасения)");        }
 
         public static string T(string key)
         {

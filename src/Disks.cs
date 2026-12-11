@@ -677,6 +677,8 @@ namespace DiskDuplicator
             bool clone = spec.Mode == JobMode.Clone;
             int st = -1, sc = -1;
             bool known = diskNumber >= 0 && DiagLog.HealthStatus(diskNumber, out st, out sc);
+            // T24: what the command line read before the job (for a disk it is also noted in DiagLog; test builds: a file too).
+            if (!known && spec.HealthRead) { known = true; st = spec.HealthStatus; sc = spec.HealthScore; }
 #if VERIFYTEST
             string t = Environment.GetEnvironmentVariable("DDUP_TEST_HEALTH");
             if (diskNumber < 0 && !string.IsNullOrEmpty(t)) { known = true; st = t == "bad" ? 2 : t == "caution" ? 1 : 0; sc = t == "bad" ? 20 : t == "caution" ? 60 : 95; }
@@ -2473,6 +2475,22 @@ namespace DiskDuplicator
             public long Expected(bool compress) { return compress && Compressed >= 0 ? Math.Min(Compressed, Used) : Used; }
         }
 
+        /// <summary>
+        /// T24: the room the temporary file of a backup in rescue mode may need besides the image, for the estimate before the
+        /// job: only for a source whose health is known to be bad (diskNumber: the window's or the command line's reading; spec:
+        /// what the command line read, may be null). Worst case: the first damaged area at the very start, so the file holds all
+        /// the data the backup reads (e.Used, from the allocation bitmaps where they can be read). 0 otherwise, so the estimate of
+        /// a healthy (or unknown) source does not change.
+        /// </summary>
+        public static long RescueSide(SizeEstimate e, int diskNumber, JobSpec spec)
+        {
+            if (e == null) return 0;
+            int st = -1, sc = -1;
+            bool known = diskNumber >= 0 && DiagLog.HealthStatus(diskNumber, out st, out sc);
+            if (!known && spec != null && spec.HealthRead) { known = true; st = spec.HealthStatus; sc = spec.HealthScore; }
+            return known && SnapshotPlan.HealthBad(st, sc) ? e.Used : 0;
+        }
+
         const int SampleCount = 96, SampleBytes = 1 << 20;
 
         /// <summary>
@@ -2633,6 +2651,9 @@ namespace DiskDuplicator
                 free = toCaller;
                 string partial = Engine.PartialPath(full);
                 if (File.Exists(partial)) free += new FileInfo(partial).Length;
+                // T24: so is a temporary file of rescue mode left behind by a crash (sparse: only what it really takes).
+                string side = Engine.SidePath(full);
+                if (File.Exists(side)) free += Math.Min(new FileInfo(side).Length, Native.AllocatedSize(side));
                 return true;
             }
             catch (Exception) { return false; }

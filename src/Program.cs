@@ -220,6 +220,62 @@ namespace DiskDuplicator
             catch (Exception) { }
         }
 
+        /// <summary>The longest the command line waits for the health of the source disk before a job; after that the job goes on without it.</summary>
+        const int HealthWaitMs = 5000;
+
+        /// <summary>
+        /// T24: the window reads the health of every disk when it shows the list; a command-line job did not, so the rule "bad
+        /// health: no snapshots" (T23, rule D) and the space needed by rescue mode could not apply there. Before a backup or a clone
+        /// of a physical disk the health is now read once, as the window reads it (Health.ReadAll), for at most a few seconds; a
+        /// failure or a timeout only means it stays unknown (behaviour as before). Never throws.
+        /// </summary>
+        static void ReadSourceHealth(JobSpec spec)
+        {
+            if (spec.Mode != JobMode.Backup && spec.Mode != JobMode.Clone) return;
+            try
+            {
+#if VERIFYTEST
+                // Test builds: DDUP_TEST_CLI_HEALTH=bad|caution|ok|none is what the command line "reads" for any source (none: nothing).
+                string t = Environment.GetEnvironmentVariable("DDUP_TEST_CLI_HEALTH");
+                if (!string.IsNullOrEmpty(t))
+                {
+                    if (t != "none")
+                    {
+                        spec.HealthRead = true;
+                        spec.HealthStatus = t == "bad" ? 2 : t == "caution" ? 1 : 0;
+                        spec.HealthScore = t == "bad" ? 20 : t == "caution" ? 60 : 95;
+                        DiagLog.Info("test hook: the command line read the health of the source: " + t);
+                    }
+                    else DiagLog.Info("test hook: the health of the source cannot be read");
+                    return;
+                }
+#endif
+                if (!Jobs.IsDisk(spec.Source)) return;
+                int n;
+                if (!int.TryParse(spec.Source.Substring(5), out n)) return;
+                System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+                System.Threading.Tasks.Task<List<HealthReport>> task = System.Threading.Tasks.Task.Factory.StartNew<List<HealthReport>>(delegate { return Health.ReadAll(); });
+                bool done;
+                try { done = task.Wait(HealthWaitMs); }
+                catch (AggregateException ae) { DiagLog.Warn("health of the source disk could not be read: " + ae.GetBaseException().Message + "; it stays unknown"); return; }
+                if (!done)
+                {
+                    DiagLog.Warn("health of the source disk: no answer within " + HealthWaitMs + " ms; the job goes on with health unknown");
+                    return;
+                }
+                foreach (HealthReport r in task.Result)
+                {
+                    if (r.Disk == null || r.Disk.Number != n) continue;
+                    DiagLog.NoteHealth(n, r.Status, r.Score);
+                    spec.HealthRead = true; spec.HealthStatus = r.Status; spec.HealthScore = r.Score;
+                    DiagLog.Info("health of the source disk " + n + " read for the command line in " + sw.ElapsedMilliseconds + " ms: status " + r.Status + ", score " + r.Score);
+                    return;
+                }
+                DiagLog.Info("health of the source disk " + n + ": the disk is not in the health list; it stays unknown");
+            }
+            catch (Exception ex) { DiagLog.Warn("health of the source disk could not be read: " + ex.Message + "; it stays unknown"); }
+        }
+
         public static int Run(string[] args)
         {
             List<string> pos = new List<string>();
@@ -336,6 +392,7 @@ namespace DiskDuplicator
                 if (cmd == "io-selftest") return T21SelfTest.Run(pos.Count == 2 ? pos[1] : null, log);     // T21
                 if (cmd == "rescue-selftest") return T22SelfTest.Run(pos.Count == 2 ? pos[1] : null, log);     // T22
                 if (cmd == "vss-selftest" && pos.Count == 2) return T23SelfTest.Run(pos[1], log);     // T23
+                if (cmd == "backuprescue-selftest" && pos.Count == 2) return T24SelfTest.Run(pos[1], log);     // T24
                 if (cmd == "where" && pos.Count == 2)
                 {
                     FileLocation.Where w = FileLocation.DisksOf(pos[1]);
@@ -389,6 +446,7 @@ namespace DiskDuplicator
                 ctx.Log = DiagLog.Tee(log);         // every line shown to the user also goes into the diagnostic log, marked [shown]
                 failedCtx = ctx;
                 diagOpen = DiagLog.BeginJob(spec, ctx, shutdown, passwordFrom) != null;
+                ReadSourceHealth(spec);
                 DateTime t0 = DateTime.UtcNow;
                 using (new KeepAwake()) Jobs.Run(spec, ctx);
                 foreach (string line in ctx.WarningSummary()) log(line);       // success with warnings still exits with 0

@@ -985,16 +985,20 @@ namespace DiskDuplicator
             string drive = "";
             bool known = need >= 0 && Space.FreeFor(s.Target, out free, out drive);
             bool low = known && free < need;
+            // T24: a source with bad health may need the temporary file of rescue mode too; the job can go without it, so this only asks.
+            long side = src != null ? Space.RescueSide(e, src.Number, null) : 0;
+            bool lowSide = known && !low && side > 0 && free < need + side;
             bool onSource = src != null && Space.IsOnDisk(src, s.Target);
             if (low && !s.Compress)
             {
                 ShowError(L.F("val.nospace", Fmt.Size(need), drive, Fmt.Size(free)));
                 return false;
             }
-            if (!low && !onSource) return true;
+            if (!low && !lowSide && !onSource) return true;
             if (!known) drive = Path.GetPathRoot(Path.GetFullPath(s.Target)).TrimEnd('\\');
             string body = "";
             if (low) body = L.F("space.body", Fmt.Size(need), drive, Fmt.Size(free));
+            if (lowSide) { body = L.F("space.rescue", Fmt.Size(side), drive, Fmt.Size(free)); low = true; }
             if (onSource) body += (body.Length > 0 ? "\n\n" : "") + L.F("space.onsource", drive);
             pending = s;
             txtConfirmTitle.Text = L.T(low ? "space.title" : "space.title.src");
@@ -1032,12 +1036,13 @@ namespace DiskDuplicator
                 Space.SizeEstimate e = done.Result;
                 Window.Dispatcher.BeginInvoke(new Action(delegate
                 {
-                    if (request == spaceRequest && mode == JobMode.Backup) ShowSpace(e, compress, free, target);
+                    if (request == spaceRequest && mode == JobMode.Backup) ShowSpace(e, compress, free, target, demo ? 0 : Space.RescueSide(e, src.Number, null));
                 }));
             });
         }
 
-        void ShowSpace(Space.SizeEstimate e, bool compress, long free, string target)
+        /// <summary>side (T24): what rescue mode may need besides the image (bad health only, else 0).</summary>
+        void ShowSpace(Space.SizeEstimate e, bool compress, long free, string target, long side)
         {
             string drive = "";
             try { if (target.Length > 0) drive = Path.GetPathRoot(Path.GetFullPath(target)).TrimEnd('\\'); } catch (Exception) { }
@@ -1048,7 +1053,8 @@ namespace DiskDuplicator
                 text = withFree ? L.F("space.line.comp.free", Fmt.Size(e.Used), Fmt.Size(expected), drive, Fmt.Size(free)) : L.F("space.line.comp", Fmt.Size(e.Used), Fmt.Size(expected));
             else
                 text = withFree ? L.F("space.line.free", Fmt.Size(e.Used), drive, Fmt.Size(free)) : L.F("space.line", Fmt.Size(e.Used));
-            bool bad = withFree && free < expected, mild = withFree && free < e.Used;
+            bool bad = withFree && free < expected, mild = withFree && (free < e.Used || free < expected + side);
+            if (side > 0) text += L.F("space.line.rescue", Fmt.Size(side));
             if (bad) text += L.T("space.warn");
             txtSpace.Text = text;
             txtSpace.Foreground = (Brush)Window.FindResource(bad ? "Danger" : mild ? "Warn" : "Muted");
