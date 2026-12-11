@@ -153,7 +153,7 @@ public static class DdRaw {
     static extern bool WriteFile(SafeFileHandle h, byte[] buf, int count, out int put, IntPtr overlapped);
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool FlushFileBuffers(SafeFileHandle h);
-    // Callers (the PowerShell wrappers Rd, Wr, Blk) pass only numbers that Assert-Ours confirmed.
+    // Callers (the PowerShell wrappers Read-RawBytes, Wr, Blk) pass only numbers that Assert-Ours confirmed.
     static SafeFileHandle Open(int disk, bool write) {
         SafeFileHandle h = CreateFileW(@"\\.\PhysicalDrive" + disk, write ? 0xC0000000u : 0x80000000u, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
         if (h.IsInvalid) throw new IOException("cannot open disk " + disk + ": error " + Marshal.GetLastWin32Error());
@@ -209,18 +209,18 @@ public static class DdRaw {
     public static string Sha(byte[] b) { using (SHA256 s = SHA256.Create()) return BitConverter.ToString(s.ComputeHash(b)); }
 }
 '@
-        function Rd($n, [long]$off, [int]$len) { Assert-Ours $n; , [DdRaw]::Read([int]$n, $off, $len) }
+        function Read-RawBytes($n, [long]$off, [int]$len) { Assert-Ours $n; , [DdRaw]::Read([int]$n, $off, $len) }
         function Wr($n, [long]$off, [byte[]]$data) { Assert-Ours $n; [DdRaw]::Write([int]$n, $off, $data) }
         function Blk($n, [long]$size) { Assert-Ours $n; , [DdRaw]::Blocks([int]$n, $size) }
         function Ascii($bytes, $at, $n) { [Text.Encoding]::ASCII.GetString($bytes, $at, $n) }
         function Sector0Kind($n) {
-            $s = Rd $n 0 512
+            $s = Read-RawBytes $n 0 512
             if ((Ascii $s 0 28) -eq 'DDUP RESCUE COPY IN PROGRESS') { return 'token:' + (Ascii $s 64 64) }
             if ($s[510] -eq 0x55 -and $s[511] -eq 0xAA -and $s[450] -eq 0xEE) { return 'protective-mbr' }
             if ([DdRaw]::IsZero($s)) { return 'zeros' }
             'other'
         }
-        function BackupGptOk($n) { $d = Get-Disk -Number $n; (Ascii (Rd $n ([long]$d.Size - 512) 512) 0 8) -eq 'EFI PART' }
+        function BackupGptOk($n) { $d = Get-Disk -Number $n; (Ascii (Read-RawBytes $n ([long]$d.Size - 512) 512) 0 8) -eq 'EFI PART' }
 
         # Folders of this section: the maps of the program (never on a test disk) and its diagnostic logs.
         $mapDir = Join-Path $Dir 'maps'; $diagDir = Join-Path $Dir 'diag'
@@ -250,8 +250,8 @@ public static class DdRaw {
         }
         # Source and copy of a rescue clone: they may differ only in the MiB blocks that touch [lo, lo+len), and there the copy is zeros.
         function LostRangeOnly($p1, $p2, $size, $lo, $len) {
-            $n = Attach $p1 $size -ReadOnly; $x = Blk $n $size; $srcRange = Rd $n $lo $len; Detach $p1
-            $n = Attach $p2 $size -ReadOnly; $y = Blk $n $size; $dstRange = Rd $n $lo $len; Detach $p2
+            $n = Attach $p1 $size -ReadOnly; $x = Blk $n $size; $srcRange = Read-RawBytes $n $lo $len; Detach $p1
+            $n = Attach $p2 $size -ReadOnly; $y = Blk $n $size; $dstRange = Read-RawBytes $n $lo $len; Detach $p2
             $first = [int][math]::Floor($lo / 1MB); $last = [int][math]::Floor(($lo + $len - 1) / 1MB)
             $outside = @(); $inside = 0
             for ($i = 0; $i -lt $x.Count; $i++) { if ($x[$i] -ne $y[$i]) { if ($i -ge $first -and $i -le $last) { $inside++ } else { $outside += $i } } }
@@ -377,7 +377,7 @@ public static class DdRaw {
         $atEnd = [long](1GB - 1MB); $atMid = [long]600MB
         Wr $nd $atEnd $bufE
         Wr $nd $atMid $bufM
-        $hEnd = [DdRaw]::Sha((Rd $nd $atEnd 1MB)); $hMid = [DdRaw]::Sha((Rd $nd $atMid 1MB))
+        $hEnd = [DdRaw]::Sha((Read-RawBytes $nd $atEnd 1MB)); $hMid = [DdRaw]::Sha((Read-RawBytes $nd $atMid 1MB))
         Check 'open question: the test data is on the target before the new clone' ($hEnd -eq [DdRaw]::Sha($bufE) -and $hMid -eq [DdRaw]::Sha($bufM))
         # The new, ordinary clone: its source fails at 8 MiB with error 5 (not a media error, no rescue): the job stops with an error.
         $env:DDUP_TEST_FAIL_READ = "$(8MB)"; $env:DDUP_TEST_FAIL_READ_CODE = '5'
@@ -385,8 +385,8 @@ public static class DdRaw {
         Reset-Hooks
         Check 'open question: the new clone stopped with an error (exit 1) after the target was opened' ($c -eq 1 -and (TextOf 'rescue4b').Contains('Target:'))
         Update-Disk -Number $nd -ErrorAction SilentlyContinue
-        Check 'open question (a): the last MiB of the disk is untouched by the layout deletion and the zeroing of sector 0' ([DdRaw]::Sha((Rd $nd $atEnd 1MB)) -eq $hEnd)
-        Check 'open question (a): the MiB in the middle is untouched as well' ([DdRaw]::Sha((Rd $nd $atMid 1MB)) -eq $hMid)
+        Check 'open question (a): the last MiB of the disk is untouched by the layout deletion and the zeroing of sector 0' ([DdRaw]::Sha((Read-RawBytes $nd $atEnd 1MB)) -eq $hEnd)
+        Check 'open question (a): the MiB in the middle is untouched as well' ([DdRaw]::Sha((Read-RawBytes $nd $atMid 1MB)) -eq $hMid)
         Check 'open question (b): sector 0 is zeros, the old token is gone' ((Sector0Kind $nd) -eq 'zeros')
         Check 'open question (b): the old rescue map is deleted' ((MapOf) -eq '')
         $before = Blk $nd 1GB
