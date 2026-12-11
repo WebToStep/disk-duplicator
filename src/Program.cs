@@ -13,7 +13,7 @@ namespace DiskDuplicator
 #else
         public const string Version = "2.5.0";
 #endif
-        public static bool Demo, DemoUpdate, DemoOptions, DemoDonate, DemoSpace;
+        public static bool Demo, DemoUpdate, DemoOptions, DemoDonate, DemoSpace, DemoParts, DemoPartsMore;
         public static bool DemoStatsNotice;     // T27: screenshot of the first-run notice about anonymous statistics
         public static bool DemoStage;           // screenshot of the run screen during stage 1 of a restore with a check first
         public static string DemoRun = "";      // screenshot of the run screen: "", "verifyok", "verifyfail", "report...", "rescue", "rescuedone", "resume" or "resumechanged"
@@ -129,7 +129,7 @@ namespace DiskDuplicator
                 if (ex != null) DiagLog.Crash(ex, "UnobservedTask", false);
                 if (ex != null) { Thread t = new Thread(delegate() { OnCrash(ex, false); }); t.IsBackground = true; t.Start(); }
             };
-            // --screenshot <file.png> [backup|restore|clone|verify|run] [en|ru]
+            // --screenshot <file.png> [backup|restore|clone|verify|run|health|partitions] [en|ru]
             if (openImage == null && args.Length > 3) L.Ru = args[3] == "ru";
             Demo = args.Length > 0 && openImage == null;
             DemoUpdate = Demo && args.Length > 4 && args[4] == "update";
@@ -137,6 +137,8 @@ namespace DiskDuplicator
             DemoDonate = Demo && args.Length > 4 && args[4] == "donate";
             DemoSpace = Demo && args.Length > 4 && args[4] == "space";
             DemoStatsNotice = Demo && args.Length > 4 && args[4] == "statsnotice";
+            DemoParts = Demo && args.Length > 2 && args[2] == "partitions";
+            DemoPartsMore = DemoParts && args.Length > 4 && args[4] == "more";
             DemoStage = Demo && args.Length > 4 && args[4] == "stage1";
             if (Demo && args.Length > 4 && (args[4].StartsWith("verify") || args[4].StartsWith("report") || args[4].StartsWith("rescue") || args[4].StartsWith("resume"))) DemoRun = args[4];
             Updater.CleanupOld();
@@ -150,6 +152,7 @@ namespace DiskDuplicator
                 string view = args.Length > 2 ? args[2] : "backup";
                 JobMode m;
                 if (view == "health") ui.SelectHealth();
+                else if (view == "partitions") ui.SelectPartitions();
                 else if (view != "run" && Enum.TryParse(view, true, out m)) ui.SelectMode(m);
                 ui.ScreenshotAndExit(Path.GetFullPath(args[1]), view == "run");
             }
@@ -434,6 +437,8 @@ namespace DiskDuplicator
                 if (cmd == "rescue-selftest") return T22SelfTest.Run(pos.Count == 2 ? pos[1] : null, log);     // T22
                 if (cmd == "vss-selftest" && pos.Count == 2) return T23SelfTest.Run(pos[1], log);     // T23
                 if (cmd == "backuprescue-selftest" && pos.Count == 2) return T24SelfTest.Run(pos[1], log);     // T24
+                if (cmd == "part-selftest") return PartLayoutTests.Run(log);       // T15: partition layout parser on synthetic images
+                if (cmd == "plan-selftest") return PartPlanTests.Run(log);         // T16: capabilities, planner, Dry Run, Safety on synthetic layouts
                 if (cmd == "where" && pos.Count == 2)
                 {
                     FileLocation.Where w = FileLocation.DisksOf(pos[1]);

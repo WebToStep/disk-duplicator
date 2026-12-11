@@ -66,6 +66,9 @@ namespace DiskDuplicator
         public List<string> PageFiles = new List<string>();     // page files on it, in use or configured
         public bool HoldsProgram;       // this program runs from it
         public bool Protected { get { return IsSystem || IsBoot || PageFiles.Count > 0 || HoldsProgram; } }
+        /// <summary>T18: true only when every query behind the flags above succeeded for this disk (Protect.Mark and the volume list).
+        /// False: what the running Windows needs on it is not known, and the partition manager treats all of it as protected.</summary>
+        public bool ProtectionKnown;
         public List<VolumeInfo> Volumes = new List<VolumeInfo>();
 
         public string LettersText
@@ -132,7 +135,9 @@ namespace DiskDuplicator
 
         public static List<DiskInfo> List()
         {
-            List<VolumeInfo> vols = ListVolumes();
+            List<int> volumeFailed = new List<int>();
+            bool volumesKnown;
+            List<VolumeInfo> vols = ListVolumes(volumeFailed, out volumesKnown);
             string sysLetter = Path.GetPathRoot(Environment.SystemDirectory).TrimEnd('\\').ToUpperInvariant();
             List<DiskInfo> disks = new List<DiskInfo>();
             for (int n = 0; n < 64; n++)
@@ -158,7 +163,8 @@ namespace DiskDuplicator
                     disks.Add(d);
                 }
             }
-            Protect.Mark(disks);
+            bool marked = Protect.Mark(disks);
+            foreach (DiskInfo d in disks) d.ProtectionKnown = marked && volumesKnown && !volumeFailed.Contains(d.Number);
             return disks;
         }
 
@@ -211,18 +217,27 @@ namespace DiskDuplicator
             return Encoding.ASCII.GetString(b, off, end - off).Trim();
         }
 
-        static List<VolumeInfo> ListVolumes()
+        /// <summary>
+        /// Every volume with its disk extents and mount points. T18: failures are tracked instead of being dropped silently. A volume
+        /// whose letters or extents could not be read marks its disk in <paramref name="failedDisks"/> (the disk is found through
+        /// IOCTL_STORAGE_GET_DEVICE_NUMBER); when even that is impossible, <paramref name="known"/> is false and no disk's protection is known.
+        /// Optical drives are not disks and are ignored.
+        /// </summary>
+        static List<VolumeInfo> ListVolumes(List<int> failedDisks, out bool known)
         {
             List<VolumeInfo> list = new List<VolumeInfo>();
+            known = true;
             StringBuilder name = new StringBuilder(260);
             IntPtr find = Native.FindFirstVolumeW(name, name.Capacity);
-            if (find == new IntPtr(-1)) return list;
+            if (find == new IntPtr(-1)) { known = false; return list; }
             try
             {
                 do
                 {
                     string vol = name.ToString();
-                    try { AddVolume(list, vol); } catch (Exception) { }
+                    bool ok;
+                    try { ok = AddVolume(list, vol, failedDisks); } catch (Exception) { ok = false; }
+                    if (!ok) known = false;
                 }
                 while (Native.FindNextVolumeW(find, name, name.Capacity));
             }
@@ -230,16 +245,45 @@ namespace DiskDuplicator
             return list;
         }
 
-        static void AddVolume(List<VolumeInfo> list, string vol)
+        const int FILE_DEVICE_CD_ROM = 2, FILE_DEVICE_DISK = 7, FILE_DEVICE_DVD = 0x33;
+
+        /// <summary>The disk a volume is on, for blaming a failed query on it: true and the number (or -1 for an optical drive, nothing
+        /// to blame) when known; false when the volume cannot be placed at all.</summary>
+        static bool DeviceOf(string vol, out int disk)
+        {
+            disk = -1;
+            try
+            {
+                using (SafeFileHandle h = Native.CreateFileW(vol.TrimEnd('\\'), 0, Native.SHARE_RW, IntPtr.Zero, Native.OPEN_EXISTING, 0, IntPtr.Zero))
+                {
+                    if (h.IsInvalid) return false;
+                    byte[] dn = new byte[12];
+                    if (!Native.IoctlOut(h, Native.IOCTL_STORAGE_GET_DEVICE_NUMBER, dn)) return false;
+                    int type = BitConverter.ToInt32(dn, 0);
+                    if (type == FILE_DEVICE_CD_ROM || type == FILE_DEVICE_DVD) return true;
+                    if (type != FILE_DEVICE_DISK) return false;
+                    disk = BitConverter.ToInt32(dn, 4);
+                    return disk >= 0;
+                }
+            }
+            catch (Exception) { return false; }
+        }
+
+        /// <summary>Adds the volume's extents to the list. False only when a failure cannot be blamed on one disk (see ListVolumes).</summary>
+        static bool AddVolume(List<VolumeInfo> list, string vol, List<int> failedDisks)
         {
             byte[] ext = new byte[8 + 24 * 16];
+            bool extOk;
             using (SafeFileHandle h = Native.CreateFileW(vol.TrimEnd('\\'), 0, Native.SHARE_RW, IntPtr.Zero, Native.OPEN_EXISTING, 0, IntPtr.Zero))
+                extOk = !h.IsInvalid && Native.IoctlOut(h, Native.IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, ext);
+            int count = extOk ? BitConverter.ToInt32(ext, 0) : 0;
+            if (!extOk || count < 1 || count > 16)
             {
-                if (h.IsInvalid) return;
-                if (!Native.IoctlOut(h, Native.IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, ext)) return;
+                int d;
+                if (!DeviceOf(vol, out d)) return false;
+                if (d >= 0 && !failedDisks.Contains(d)) failedDisks.Add(d);
+                return true;
             }
-            int count = BitConverter.ToInt32(ext, 0);
-            if (count < 1 || count > 16) return;
 
             string letters = "";
             char[] paths = new char[1024];
@@ -248,6 +292,15 @@ namespace DiskDuplicator
             {
                 foreach (string p in new string(paths, 0, Math.Max(0, Math.Min(len, paths.Length))).Split(new char[] { '\0' }, StringSplitOptions.RemoveEmptyEntries))
                     letters += (letters.Length > 0 ? " " : "") + p.TrimEnd('\\');
+            }
+            else
+            {
+                // The mount points (letters) of this volume are not known: neither are the protection flags of its disks.
+                for (int i = 0; i < count; i++)
+                {
+                    int d = BitConverter.ToInt32(ext, 8 + i * 24);
+                    if (!failedDisks.Contains(d)) failedDisks.Add(d);
+                }
             }
             StringBuilder label = new StringBuilder(261), fs = new StringBuilder(261);
             uint serial, maxComp, flags;
@@ -266,6 +319,7 @@ namespace DiskDuplicator
                 v.SingleExtent = count == 1;
                 list.Add(v);
             }
+            return true;
         }
     }
 

@@ -1,12 +1,12 @@
 # Disk Duplicator
 
-Disk cloning and backup for Windows 10/11, including the system disk — in a single executable of about 550 KB with nothing to install.
+Disk cloning and backup for Windows 10/11, including the system disk — in a single executable of about 0.8 MB with nothing to install.
 
 [Русская версия](README.ru.md)
 
 ## ⬇ [Download DiskDuplicator.exe](https://github.com/WebToStep/disk-duplicator/releases/latest/download/DiskDuplicator.exe)
 
-One file, about 550 KB, Windows 10/11 x64. No installation — download and run. The program is free; if it helped, there is a "coffee for the author" link in the bottom-right corner of the window. [All versions](https://github.com/WebToStep/disk-duplicator/releases) · [How to start](#download)
+One file, about 0.8 MB, Windows 10/11 x64. No installation — download and run. The program is free; if it helped, there is a "coffee for the author" link in the bottom-right corner of the window. [All versions](https://github.com/WebToStep/disk-duplicator/releases) · [How to start](#download)
 
 ![Main window](docs/backup-en.png)
 
@@ -19,6 +19,7 @@ One file, about 550 KB, Windows 10/11 x64. No installation — download and run.
 | **Disk → Disk** | Clones a disk directly, sector by sector, with every partition |
 | **Verify image** | Reads an image end to end and checks every block |
 | **Disk health** | Shows health, temperature, running time, SSD wear and all S.M.A.R.T. attributes of every drive |
+| **Partitions** | Preview only: shows the partition tables as a map and plans changes on a virtual copy. Nothing is written to a disk |
 
 - **The system disk is copied while Windows is running.** NTFS volumes are read from a Volume Shadow Copy (VSS) snapshot, so the copy is consistent.
 - **Fits a larger disk**: when the target is bigger than the source, the main partition is extended to use all of it. One switch turns this off.
@@ -37,11 +38,11 @@ One file, about 550 KB, Windows 10/11 x64. No installation — download and run.
 
 ![Copy in progress](docs/run-en.png)
 
-## New in 2.5.0 (for users of 2.3.3)
+## New in 2.5.0 (for users of 2.4.0 and earlier)
 
 - **Rescue mode** for a clone or a backup of a disk with bad sectors, and **resume** of an interrupted clone: [A disk with read errors](#a-disk-with-read-errors-rescue-mode).
-- **A backup or a clone of a disk with bad sectors now ends with exit code 3, not 0**, and the window says "finished with data loss". In 2.3.3 the job finished as a success, with a warning about the zeros at the end of the output. Scripts that test for exit code 0 need to handle 3 (see [Exit codes](#exit-codes)).
-- **An unknown read error stops the job.** In 2.3.3 a read error that was not clearly a bad sector could become zeros in the copy without a stop; now the job stops with the error. Only damaged areas of a disk that still answers become zeros, and they are always reported.
+- **A backup or a clone of a disk with bad sectors now ends with exit code 3, not 0**, and the window says "finished with data loss". In 2.4.0 and earlier the job finished as a success, with a warning about the zeros at the end of the output. Scripts that test for exit code 0 need to handle 3 (see [Exit codes](#exit-codes)).
+- **An unknown read error stops the job.** In 2.4.0 and earlier a read error that was not clearly a bad sector could become zeros in the copy without a stop; now the job stops with the error. Only damaged areas of a disk that still answers become zeros, and they are always reported.
 - **A disk that stops answering is reported as gone**, instead of the rest of it being copied as zeros.
 - **The first sector of the target is cleared at the start of every new clone or restore to a physical disk** (together with its partition table), so an interrupted copy can never be mistaken for a finished disk, and an unfinished rescue copy cannot be resumed onto other data.
 - On a failing source disk a snapshot is replaced by a lock of the volume where possible: [Snapshots and a failing source disk](#snapshots-and-a-failing-source-disk).
@@ -71,6 +72,17 @@ For SSDs the card also shows the life left and the total amount written. A verdi
 The percentage shown next to the verdict, and on every disk card, is the program's own estimate from S.M.A.R.T. counters: the remaining life of an SSD; reallocated, pending and uncorrectable sectors; NVMe media errors and spare space. It is not a value reported by the drive and not a prediction of when a drive will fail. A drive that reports no health data shows no percentage.
 
 The verdict follows common rules of thumb. Raw values of vendor-specific attributes are shown as plain numbers and may need the manufacturer's documentation to interpret.
+
+## Partitions
+
+![Partitions](docs/partitions-en.png)
+
+The **Partitions** page is a preview. It works in read-only mode and changes nothing on your disks (the banner at the top of the page says so).
+
+- Every disk is shown with its partition style (GPT, MBR or RAW), sector sizes, health and any problems found in the partition table, and as a map: a bar whose segments are proportional to the partitions and the unallocated space. System and protected partitions carry a lock.
+- Click a segment to see its details and what could be done with it. An operation that is not possible is shown disabled, with the reason.
+- Operations (create, delete, format, shrink, extend, label, letter, hide, active) are added to a queue that works on a virtual copy of the disk; the map below shows the result. You can undo and redo, **Check** the plan against the disk as it is now, and **Simulate** it step by step.
+- **Apply** is switched off in this version: writing to disks is planned for a later version, after tests on virtual disks.
 
 ## Download
 
@@ -294,7 +306,7 @@ A snapshot (VSS) keeps the volume as it was by saving every later change to it, 
 - **A volume read partly from its snapshot and partly directly** gets one warning, and the job ends with exit code 3: the copy of that volume may be inconsistent. A volume read entirely one way gets no such warning. A resumed clone keeps this warning when an earlier run of the same copy read a volume both ways.
 - **A volume copied in two runs.** When an interrupted copy is continued, a volume that an earlier run read from a snapshot or without protection (neither locked nor from a snapshot) and that is read again now gets a warning, and the job ends with exit code 3: its copy may be inconsistent. A volume copied completely before the interruption is not affected.
 - **A copy resumed more than once.** If a volume was read without protection (neither locked nor from a snapshot) in an earlier run of a resumed copy, every later run that finishes warns that this volume may be inconsistent. A volume copied from a snapshot in one run and partly in a later run is warned in every run after that, even if the last run reads nothing of it.
-- **Snapshots turned off.** Turning snapshots off (--no-vss or the unticked box) means no snapshots are made, not that the source is unprotected: a resumed copy of a failing disk still locks its NTFS volumes, and an ordinary copy locks them when rescue mode starts. A volume that cannot be locked, or that was read (in part or in full) before its lock, is reported as possibly inconsistent (exit code 3). A backup of a failing disk with snapshots off takes no locks (the image may be stored on one of its volumes) and reads its volumes live, as in 2.3.3: if Windows writes to them during the backup, the image of such a volume may be inconsistent, and the program does not warn about it.
+- **Snapshots turned off.** Turning snapshots off (--no-vss or the unticked box) means no snapshots are made, not that the source is unprotected: a resumed copy of a failing disk still locks its NTFS volumes, and an ordinary copy locks them when rescue mode starts. A volume that cannot be locked, or that was read (in part or in full) before its lock, is reported as possibly inconsistent (exit code 3). A backup of a failing disk with snapshots off takes no locks (the image may be stored on one of its volumes) and reads its volumes live, as in 2.4.0 and earlier: if Windows writes to them during the backup, the image of such a volume may be inconsistent, and the program does not warn about it.
 - **If the health of the source disk is bad** (the status "bad", or a score in the red band, as shown in the window or read by the command line before the job), each volume is locked instead of getting a snapshot, for a clone and for a backup, and the log says why. A volume that cannot be locked gets its snapshot as usual. A disk whose health was not read is treated as before. Resuming an interrupted clone does not make snapshots: it locks the volumes.
 - **A volume read with neither a lock nor a snapshot** (its lock and its snapshot both failed on a disk in bad health, a resumed clone could not lock it, or a snapshot failed before the job switched to rescue mode) gets a warning, and the job ends with exit code 3: its copy may be inconsistent. A snapshot that fails on a healthy disk, with no rescue mode, keeps the old outcome: a warning, exit code 0.
 - **A locked volume cannot be used by other programs** until the job ends; the log tells which volumes are locked, and they are released however the job ends.
@@ -381,7 +393,7 @@ Writing to a disk then requires an explicit confirmation: a dialog naming the di
 
 ## Testing status
 
-Automated tests cover the image format and the copy engine (362 checks, run on plain files with simulated faults: bad areas, a lost source, a target that loses its write cache, an interrupted and resumed copy, snapshots and locks, the diagnostic log, error reports and statistics) and a real-disk run on virtual disks: clone, image, restore, file-by-file comparison and `chkdsk`. Writing to a larger disk was tested on virtual disks, 1 GB to 3 GB, with GPT (data partition followed by a recovery partition) and MBR layouts, with the option on and off. Verify after writing was exercised in these tests, and the engine test confirms that a deliberately damaged target is detected. A live 477 GB NVMe system disk was imaged and verified.
+Automated tests cover the image format and the copy engine (390 checks, run on plain files with simulated faults: bad areas, a lost source, a target that loses its write cache, an interrupted and resumed copy, snapshots and locks, the diagnostic log, error reports and statistics) and a real-disk run on virtual disks: clone, image, restore, file-by-file comparison and `chkdsk`. Writing to a larger disk was tested on virtual disks, 1 GB to 3 GB, with GPT (data partition followed by a recovery partition) and MBR layouts, with the option on and off. Verify after writing was exercised in these tests, and the engine test confirms that a deliberately damaged target is detected. A live 477 GB NVMe system disk was imaged and verified.
 
 For rescue mode the real-disk script has a section (`build\test-disks.ps1 -Rescue`, with the test build) that uses virtual disks: a clone with a bad area, a clone stopped part-way and continued, the same onto a larger target, and a refused continuation onto another disk. The read errors there are simulated by the test build; **no real failing disk has been used**.
 
@@ -518,6 +530,9 @@ This also builds `build\DiskDuplicator.test.exe`, a variant that starts without 
 | `src/DiagLog.cs` | Diagnostic log |
 | `src/ErrorReport.cs`, `src/Stats.cs` | Error reports and anonymous statistics (`server/` holds their receivers) |
 | `src/Health.cs` | S.M.A.R.T. and NVMe health reading |
+| `src/PartLayout.cs` | Read-only model of a disk's partition table (MBR, GPT) and its checks |
+| `src/PartPlan.cs` | Partition planner: rules, virtual copy, simulation, safety checks |
+| `src/PartDemo.cs`, `src/UiPartitions.cs` | Sample disks for screenshots; the Partitions page |
 | `src/Updater.cs` | Update check and self-replacement |
 | `src/Sounds.cs` | Start and finish signals, synthesized at run time |
 | `src/Ui.cs`, `src/MainWindow.xaml` | Interface |

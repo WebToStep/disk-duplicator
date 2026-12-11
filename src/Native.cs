@@ -32,6 +32,7 @@ namespace DiskDuplicator
         public const uint IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS = 0x00560000;
         public const uint IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400;
         public const uint IOCTL_STORAGE_CHECK_VERIFY = 0x002D4800;
+        public const uint IOCTL_STORAGE_GET_DEVICE_NUMBER = 0x002D1080;     // STORAGE_DEVICE_NUMBER { DeviceType, DeviceNumber, PartitionNumber }
 
         public const int ERROR_MORE_DATA = 234;
 

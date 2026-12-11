@@ -380,6 +380,7 @@ namespace DiskDuplicator
             A("badge.boot", "BOOT", "ЗАГРУЗОЧНЫЙ");
             A("badge.pagefile", "PAGE FILE", "ФАЙЛ ПОДКАЧКИ");
             A("badge.program", "PROGRAM", "ПРОГРАММА");
+            A("badge.protunknown", "PROTECTION UNKNOWN", "ЗАЩИТА НЕИЗВЕСТНА");
             A("badge.tip", "The running Windows or this program needs this disk, so it cannot be chosen as the disk to overwrite.",
                            "Этот диск нужен работающей Windows или самой программе, поэтому его нельзя выбрать для перезаписи.");
             A("err.boottarget", "Disk {0} holds the boot partition of the running Windows (the EFI system partition or the active partition with the Windows Boot Manager). Overwriting it would leave this computer unable to start. Nothing was written. To write to this disk, start the program from a rescue (WinPE) drive or connect the disk to another computer.",
@@ -559,6 +560,410 @@ namespace DiskDuplicator
                                     "Том {0} содержит образ этой резервной копии, поэтому он не блокируется: вместо этого создаётся его снимок.");
             A("log.vss.kept.target", "Rescue mode: volume {0} holds the image of this backup, so it is not locked: its snapshot is kept and the volume is still read from it.",
                                      "Режим спасения: том {0} содержит образ этой резервной копии, поэтому он не блокируется: его снимок сохраняется и том по-прежнему читается из него.");
+            AddPartStrings();
+        }
+
+        // ---------------------------------------------------------------- Partitions page (T17)
+
+        /// <summary>
+        /// Reason or check text for a code of PartPlan / PartLayout: the localized text, or the English text from the model when the code has no key.
+        /// </summary>
+        public static string Code(string code, string english)
+        {
+            string[] v;
+            if (code != null && d.TryGetValue("partcode." + code, out v)) return v[Ru ? 1 : 0];
+            return english ?? code ?? "";
+        }
+
+        static void AddPartStrings()
+        {
+            A("nav.parts", "Partitions", "Разделы");
+            A("title.parts", "Partitions", "Разделы");
+            A("sub.parts", "The partition tables of your disks and a plan of changes on a virtual copy. Pick a partition on the map, add operations to the queue, then check and simulate them.",
+                           "Таблицы разделов ваших дисков и план изменений на виртуальной копии. Выберите раздел на карте, добавьте операции в очередь, затем проверьте и смоделируйте их.");
+            A("part.banner", "Preview mode: physical disks are not changed", "Режим предварительного просмотра: физические диски не изменяются");
+            A("part.loading", "Reading partition tables…", "Чтение таблиц разделов…");
+            A("part.refresh", "Refresh disks", "Обновить диски");
+            A("part.readfail", "This disk could not be read.", "Этот диск не удалось прочитать.");
+
+            // disk card
+            A("part.style", "Style", "Стиль");
+            A("part.style.Gpt", "GPT", "GPT");
+            A("part.style.Mbr", "MBR", "MBR");
+            A("part.style.Raw", "RAW", "RAW");
+            A("part.style.Unknown", "unknown", "неизвестно");
+            A("part.style.whole", "no table, {0} on the whole disk", "без таблицы, {0} на всём диске");
+            A("part.style.rawdata", "no table, unknown data", "без таблицы, неизвестные данные");
+            A("part.sectors", "Sectors: {0} logical / {1} physical", "Секторы: {0} логический / {1} физический");
+            A("part.health", "Health {0}%", "Состояние {0}%");
+            A("part.health.unknown", "Health unknown", "Состояние неизвестно");
+            A("part.issues.none", "No problems found in the partition table", "Проблем в таблице разделов не найдено");
+            A("part.issues.sum", "Errors: {0}, warnings: {1}, notes: {2}", "Ошибок: {0}, предупреждений: {1}, заметок: {2}");
+            A("part.issues.more", "…and {0} more", "…и ещё {0}");
+            A("part.disk.select", "Operations for the whole disk", "Операции с диском целиком");
+
+            // map
+            A("part.map.now", "Now", "Сейчас");
+            A("part.map.after", "After the planned operations", "После запланированных операций");
+            A("part.leg.system", "System, protected", "Системный, защищённый");
+            A("part.leg.data", "Data", "Данные");
+            A("part.leg.other", "Other system, read-only", "Другая система, только чтение");
+            A("part.leg.unknown", "Unknown", "Неизвестно");
+            A("part.leg.free", "Unallocated", "Не распределено");
+            A("part.free", "Unallocated", "Не распределено");
+            A("part.system", "system", "системный");
+            A("part.free.short", "Free", "Свободно");
+            A("part.protected", "protected", "защищён");
+            A("part.rawdisk", "Not initialized", "Не инициализирован");
+            A("part.rawdisk.data", "Unknown data, no partition table", "Неизвестные данные без таблицы разделов");
+            A("part.rawdisk.fs", "{0} on the whole disk, no partition table", "{0} на всём диске, без таблицы разделов");
+            A("part.nomap", "No partitions to show", "Разделов для показа нет");
+            A("part.partno", "partition {0}", "раздел {0}");
+            A("part.created", "new", "новый");
+            A("part.short.Efi", "EFI", "EFI");
+            A("part.short.Msr", "MSR", "MSR");
+            A("part.short.Recovery", "Recovery", "Восстан.");
+            A("part.short.Oem", "OEM", "OEM");
+            A("part.short.BiosBoot", "BIOS", "BIOS");
+            A("part.short.LinuxData", "Linux", "Linux");
+            A("part.short.LinuxSwap", "Swap", "Swap");
+            A("part.short.LinuxLvm", "LVM", "LVM");
+            A("part.short.LinuxRaid", "RAID", "RAID");
+            A("part.short.Apple", "Apple", "Apple");
+            A("part.short.Dynamic", "Dynamic", "Динамич.");
+            A("part.short.StorageSpaces", "Spaces", "Пространства");
+            A("part.short.Extended", "Extended", "Расширенный");
+
+            // details
+            A("part.d.kind", "Type", "Тип");
+            A("part.d.fs", "File system", "Файловая система");
+            A("part.d.letter", "Drive letter", "Буква диска");
+            A("part.d.label", "Label", "Метка");
+            A("part.d.offset", "Offset", "Смещение");
+            A("part.d.size", "Size", "Размер");
+            A("part.d.aligned", "Aligned to 1 MB", "Выровнен по 1 МБ");
+            A("part.d.protect", "Protection", "Защита");
+            A("part.d.name", "Name", "Имя");
+            A("part.d.table", "Table slot", "Номер в таблице");
+            A("part.d.yes", "yes", "да");
+            A("part.d.no", "no", "нет");
+            A("part.d.unknown", "unknown", "неизвестно");
+            A("part.d.none", "none", "нет");
+            A("part.d.notprot", "not protected", "не защищён");
+            A("part.d.protunknown", "unknown, treated as protected", "неизвестно, считается защищённым");
+            A("part.d.free.title", "Unallocated space", "Не распределённое место");
+            A("part.d.free.ext.title", "Unallocated space in the extended container", "Не распределённое место в расширенном разделе");
+            A("part.d.disk.title", "Whole disk", "Диск целиком");
+            A("part.d.part.title", "Partition {0}", "Раздел {0}");
+            A("part.d.hidden", "hidden", "скрыт");
+            A("part.d.active", "active", "активный");
+            A("part.kind.Unknown", "Unknown type", "Неизвестный тип");
+            A("part.kind.Efi", "EFI system partition", "Системный раздел EFI");
+            A("part.kind.Msr", "Microsoft reserved (MSR)", "Зарезервировано Microsoft (MSR)");
+            A("part.kind.Recovery", "Windows recovery", "Среда восстановления Windows");
+            A("part.kind.Oem", "OEM / vendor utility", "Служебный раздел производителя");
+            A("part.kind.BasicData", "Windows data", "Данные Windows");
+            A("part.kind.LinuxData", "Linux data", "Данные Linux");
+            A("part.kind.LinuxSwap", "Linux swap", "Раздел подкачки Linux");
+            A("part.kind.LinuxLvm", "Linux LVM", "Linux LVM");
+            A("part.kind.LinuxRaid", "Linux RAID", "Linux RAID");
+            A("part.kind.BiosBoot", "BIOS boot (GRUB)", "Загрузочный раздел BIOS (GRUB)");
+            A("part.kind.Extended", "Extended container", "Расширенный раздел (контейнер)");
+            A("part.kind.Dynamic", "Windows dynamic disk", "Динамический диск Windows");
+            A("part.kind.StorageSpaces", "Storage Spaces", "Дисковые пространства");
+            A("part.kind.Apple", "Apple (HFS+ / APFS)", "Apple (HFS+ / APFS)");
+            A("part.kind.GptProtective", "GPT protective", "Защитный раздел GPT");
+            A("part.fs.Unknown", "unknown", "неизвестно");
+            A("part.fs.Raw", "unformatted (RAW)", "не отформатирован (RAW)");
+            A("part.fs.UnknownData", "unknown contents", "неизвестное содержимое");
+
+            // operations
+            A("part.ops", "Operations", "Операции");
+            A("part.ops.pick", "Click a partition or unallocated space on the map to see what can be done with it.", "Нажмите на раздел или свободное место на карте, чтобы увидеть доступные операции.");
+            A("part.ops.later", "Move, merge, split, copy, extend from a neighbour and MBR/GPT conversion are not available in this version.",
+                                "Перемещение, объединение, разделение, копирование, расширение за счёт соседа и преобразование MBR/GPT в этой версии недоступны.");
+            A("part.ops.none", "No operations are available here.", "Здесь нет доступных операций.");
+            A("part.op.CreatePartition", "Create partition…", "Создать раздел…");
+            A("part.op.DeletePartition", "Delete", "Удалить");
+            A("part.op.Format", "Format…", "Форматировать…");
+            A("part.op.Shrink", "Shrink…", "Уменьшить…");
+            A("part.op.Extend", "Extend…", "Увеличить…");
+            A("part.op.SetLabel", "Change label…", "Изменить метку…");
+            A("part.op.SetLetter", "Assign letter…", "Назначить букву…");
+            A("part.op.RemoveLetter", "Remove letter", "Убрать букву");
+            A("part.op.SetActive", "Make active", "Сделать активным");
+            A("part.op.Hide", "Hide", "Скрыть");
+            A("part.op.Unhide", "Show", "Показать");
+            A("part.op.InitializeDisk", "Initialize disk…", "Инициализировать диск…");
+            A("part.op.Move", "Move", "Переместить");
+            A("part.op.Merge", "Merge", "Объединить");
+            A("part.op.Split", "Split", "Разделить");
+            A("part.op.CopyPartition", "Copy", "Копировать");
+            A("part.op.ConvertMbrToGpt", "Convert MBR to GPT", "Преобразовать MBR в GPT");
+            A("part.op.ConvertGptToMbr", "Convert GPT to MBR", "Преобразовать GPT в MBR");
+            A("part.op.ExtendFromNeighbour", "Extend from a neighbour", "Расширить за счёт соседа");
+            A("part.op.DeleteExtended", "Delete the container", "Удалить контейнер");
+
+            A("part.f.newsize", "New size", "Новый размер");
+            A("part.f.size", "Size", "Размер");
+            A("part.f.now", "Now: {0}", "Сейчас: {0}");
+            A("part.f.maxinfo", "Up to {0}", "Не более {0}");
+            A("part.f.max", "Maximum", "Максимум");
+            A("part.f.mb", "MB", "МБ");
+            A("part.f.gb", "GB", "ГБ");
+            A("part.f.bytes", "bytes", "байт");
+            A("part.f.fs", "File system", "Файловая система");
+            A("part.f.nofmt", "Do not format", "Не форматировать");
+            A("part.f.label", "Label", "Метка");
+            A("part.f.letter", "Letter", "Буква");
+            A("part.f.style", "Partition style", "Стиль разделов");
+            A("part.f.add", "Add to queue", "Добавить в очередь");
+            A("part.f.cancel", "Cancel", "Отмена");
+            A("part.f.refused", "Not added: {0}", "Не добавлено: {0}");
+            A("part.f.dataloss", "All data in this partition will be lost.", "Все данные в этом разделе будут потеряны.");
+            A("part.f.noletter", "No free letters left.", "Свободных букв нет.");
+
+            // queue
+            A("part.q.title", "Operation queue", "Очередь операций");
+            A("part.q.empty", "No operations yet. Choose a partition and an operation; the result appears on the map under \"After\".",
+                              "Операций пока нет. Выберите раздел и операцию; результат появится на карте «После».");
+            A("part.q.risk", "Total risk: {0}", "Общий риск: {0}");
+            A("part.q.undo", "Undo", "Отменить");
+            A("part.q.redo", "Redo", "Повторить");
+            A("part.q.undoall", "Undo all", "Отменить все");
+            A("part.q.check", "Check", "Проверить");
+            A("part.q.simulate", "Simulate", "Симулировать");
+            A("part.q.apply", "Apply", "Применить");
+            A("part.q.apply.off", "Writing to disks is enabled in the next version, after tests on virtual disks", "Запись на диск включается в следующей версии после тестов на виртуальных дисках");
+            A("part.risk.Info", "Info", "Информация");
+            A("part.risk.Low", "Low", "Низкий");
+            A("part.risk.Elevated", "Elevated", "Повышенный");
+            A("part.risk.Critical", "Critical", "Критический");
+            A("part.risk.Forbidden", "Forbidden", "Запрещено");
+
+            // queue lines: {0} the partition, {1}.. parameters
+            A("part.opd.CreatePartition", "Create a partition of {1} at {0}", "Создать раздел {1} со смещением {0}");
+            A("part.opd.DeletePartition", "Delete {0}", "Удалить {0}");
+            A("part.opd.Format", "Format {0} as {1}", "Форматировать {0} в {1}");
+            A("part.opd.Format.label", "Format {0} as {1}, label \"{2}\"", "Форматировать {0} в {1}, метка «{2}»");
+            A("part.opd.Shrink", "Shrink {0} to {1}", "Уменьшить {0} до {1}");
+            A("part.opd.Extend", "Extend {0} to {1}", "Увеличить {0} до {1}");
+            A("part.opd.SetLabel", "Set the label of {0} to \"{1}\"", "Изменить метку {0} на «{1}»");
+            A("part.opd.SetLetter", "Assign letter {1} to {0}", "Назначить {0} букву {1}");
+            A("part.opd.RemoveLetter", "Remove the letter of {0}", "Убрать букву у {0}");
+            A("part.opd.SetActive", "Make {0} active", "Сделать {0} активным");
+            A("part.opd.Hide", "Hide {0}", "Скрыть {0}");
+            A("part.opd.Unhide", "Show {0}", "Показать {0}");
+            A("part.opd.InitializeDisk", "Initialize the disk as {0}", "Инициализировать диск как {0}");
+            A("part.opd.other", "{0}", "{0}");
+
+            // results
+            A("part.r.checking", "Checking the disk…", "Проверка диска…");
+            A("part.r.check.title", "Safety checks", "Проверки безопасности");
+            A("part.r.sim.title", "Simulation", "Симуляция");
+            A("part.r.passed", "passed", "пройдена");
+            A("part.r.failed", "failed", "не пройдена");
+            A("part.r.cannot", "cannot check", "проверить нельзя");
+            A("part.r.verdict.Failed", "Blocked: some checks failed or could not be done.", "Заблокировано: часть проверок не пройдена или не выполнена.");
+            A("part.r.verdict.NotEnabled", "All checks passed, but writing is not enabled in this version.", "Все проверки пройдены, но запись в этой версии не включена.");
+            A("part.r.verdict.Ok", "Ready to write.", "Можно записывать.");
+            A("part.r.sim.ok", "The simulation finished without errors.", "Симуляция выполнена без ошибок.");
+            A("part.r.sim.bad", "The simulation found problems.", "Симуляция нашла проблемы.");
+            A("part.r.step.ok", "ok", "выполнимо");
+            A("part.r.step.bad", "refused", "отказ");
+            A("part.r.step.size", "{0} → {1}", "{0} → {1}");
+            A("part.r.result", "Checks on the resulting layout", "Проверки итоговой раскладки");
+            A("part.r.pre", "Before writing, the program would require:", "Перед записью программа потребовала бы:");
+            A("part.r.risk", "Risk {0}", "Риск: {0}");
+            A("part.r.checkfail", "The check could not be done: {0}", "Проверку выполнить не удалось: {0}");
+            A("part.loadfail", "The disks could not be read: {0}", "Не удалось прочитать диски: {0}");
+
+            // codes: reasons and checks of the planner (PartPlan.cs)
+            A("partcode.active.already", "The partition is already active.", "Раздел уже активен.");
+            A("partcode.active.boot-disk", "The active partition of the disk Windows boots from cannot be changed.", "Активный раздел диска, с которого загружается Windows, менять нельзя.");
+            A("partcode.active.mbr-only", "Only MBR disks have an active partition.", "Активный раздел бывает только на дисках MBR.");
+            A("partcode.active.not-primary", "Only a primary partition can be active.", "Активным может быть только основной раздел.");
+            A("partcode.context.missing", "There is no partition layout to work with.", "Нет данных о разделах диска.");
+            A("partcode.create.misaligned", "A new partition starts on a 1 MB boundary.", "Новый раздел начинается на границе 1 МБ.");
+            A("partcode.create.not-free", "The new partition must lie in unallocated space.", "Новый раздел должен находиться в не распределённом месте.");
+            A("partcode.create.style", "New partitions need a GPT or MBR table.", "Для новых разделов нужна таблица GPT или MBR.");
+            A("partcode.disk.dynamic", "Dynamic disks are read-only here.", "Динамические диски здесь доступны только для чтения.");
+            A("partcode.disk.hybrid-mbr", "Disks with a hybrid MBR are read-only here.", "Диски с гибридным MBR здесь доступны только для чтения.");
+            A("partcode.disk.job-running", "A backup, restore or clone is running; partitions cannot be changed meanwhile.", "Идёт копирование, восстановление или клонирование; пока оно не закончится, менять разделы нельзя.");
+            A("partcode.disk.not-initialized", "The disk has no partition table; it can only be initialized.", "На диске нет таблицы разделов: его можно только инициализировать.");
+            A("partcode.disk.offline", "The disk must be online.", "Диск должен быть в состоянии «В сети».");
+            A("partcode.disk.read-only", "The disk must not be read-only.", "Диск не должен быть доступен только для чтения.");
+            A("partcode.disk.storage-spaces", "Storage Spaces members are read-only here.", "Диски из дисковых пространств здесь доступны только для чтения.");
+            A("partcode.disk.style-unknown", "The partition style of the disk is not known.", "Стиль разделов диска неизвестен.");
+            A("partcode.disk.superfloppy", "One file system covers the whole disk and there is no partition table; such a disk is read-only here.", "Весь диск занимает одна файловая система без таблицы разделов; такой диск здесь доступен только для чтения.");
+            A("partcode.disk.foreign-container", "The disk holds LVM or RAID members or a BitLocker or LUKS container; the whole disk is read-only here.", "На диске есть тома LVM или RAID либо контейнер BitLocker или LUKS; весь диск здесь доступен только для чтения.");
+            A("partcode.disk.unknown-data", "There is no partition table, but the disk is not empty: it holds data of an unknown kind.", "Таблицы разделов нет, но диск не пуст: на нём есть данные неизвестного вида.");
+            A("partcode.dryrun.internal", "Internal error in the simulation.", "Внутренняя ошибка симуляции.");
+            A("partcode.dryrun.not-applied", "The model could not apply this operation.", "Модель не смогла выполнить эту операцию.");
+            A("partcode.extend.beyond-free", "A partition can grow only to the end of the unallocated space right after it.", "Раздел можно увеличить только до конца свободного места сразу после него.");
+            A("partcode.extend.no-adjacent-free", "There must be unallocated space directly after the partition.", "Сразу после раздела должно быть не распределённое место.");
+            A("partcode.extend.not-larger", "The new size must be larger than the current one.", "Новый размер должен быть больше текущего.");
+            A("partcode.format.cluster", "This cluster size is not supported by the file system.", "Файловая система не поддерживает такой размер кластера.");
+            A("partcode.format.fat16-too-large", "FAT16 holds up to 4 GB only.", "FAT16 вмещает не более 4 ГБ.");
+            A("partcode.format.fat32-too-large", "Windows formats FAT32 only up to 32 GB.", "Windows форматирует в FAT32 только разделы до 32 ГБ.");
+            A("partcode.format.fs-unsupported", "Only NTFS, FAT32, exFAT, FAT16 and ReFS are possible.", "Можно только NTFS, FAT32, exFAT, FAT16 и ReFS.");
+            A("partcode.format.no-target", "The partition is too small for a file system.", "Раздел слишком мал для файловой системы.");
+            A("partcode.format.too-large", "The partition is larger than this file system can hold.", "Раздел больше, чем может вместить эта файловая система.");
+            A("partcode.format.too-small", "The partition is too small for this file system.", "Раздел слишком мал для этой файловой системы.");
+            A("partcode.fs.extend-unsupported", "Only NTFS and ReFS can be extended.", "Увеличить можно только NTFS и ReFS.");
+            A("partcode.fs.read-only", "Linux file systems, swap, BitLocker and LUKS are only recognized and stay read-only.", "Файловые системы Linux, swap, BitLocker и LUKS только распознаются и остаются доступными только для чтения.");
+            A("partcode.fs.shrink-unsupported", "Only NTFS can be shrunk.", "Уменьшить можно только NTFS.");
+            A("partcode.fs.unknown", "The contents of the partition could not be identified.", "Содержимое раздела определить не удалось.");
+            A("partcode.gpt.table-full", "The GPT has no free entry for a new partition.", "В таблице GPT нет свободной записи для нового раздела.");
+            A("partcode.hide.already", "The partition is already hidden.", "Раздел уже скрыт.");
+            A("partcode.hide.mbr-type", "This MBR partition type has no hidden variant.", "У этого типа раздела MBR нет скрытого варианта.");
+            A("partcode.init.mbr-too-large", "MBR cannot address this disk (more than 2^32 sectors); use GPT.", "MBR не может адресовать такой диск (больше 2^32 секторов); используйте GPT.");
+            A("partcode.init.not-raw", "Only a disk without a partition table can be initialized.", "Инициализировать можно только диск без таблицы разделов.");
+            A("partcode.init.protected-disk", "The disk is needed by the running Windows.", "Диск нужен работающей Windows.");
+            A("partcode.init.style", "Choose GPT or MBR.", "Выберите GPT или MBR.");
+            A("partcode.init.too-small", "The disk is too small for a partition table.", "Диск слишком мал для таблицы разделов.");
+            A("partcode.init.has-data", "The disk is not empty: a file system, a container or unknown data was found on it.", "Диск не пуст: на нём найдена файловая система, контейнер или неизвестные данные.");
+            A("partcode.init.read-failed", "Some sectors of the disk could not be read, so it cannot be shown to be empty.", "Часть секторов диска не читается, поэтому нельзя убедиться, что он пуст.");
+            A("partcode.label.fs-unsupported", "Only NTFS, ReFS, FAT and exFAT volumes have a label.", "Метку имеют только тома NTFS, ReFS, FAT и exFAT.");
+            A("partcode.label.invalid", "The label does not fit the file system (NTFS and ReFS: 32 characters, exFAT: 15, FAT: 11; no reserved characters).", "Метка не подходит для файловой системы (NTFS и ReFS: 32 символа, exFAT: 15, FAT: 11; без запрещённых символов).");
+            A("partcode.letter.fs-unsupported", "Only Windows volumes get a drive letter.", "Букву диска получают только тома Windows.");
+            A("partcode.letter.in-use", "This drive letter is already in use.", "Эта буква диска уже занята.");
+            A("partcode.letter.invalid", "The drive letter must be one of C to Z.", "Буква диска должна быть от C до Z.");
+            A("partcode.letter.none", "The volume has no drive letter.", "У тома нет буквы диска.");
+            A("partcode.letter.same", "The volume already has this letter.", "У тома уже есть эта буква.");
+            A("partcode.mbr.logical-limit", "There are too many logical partitions.", "Слишком много логических разделов.");
+            A("partcode.mbr.over-2tib", "On MBR a partition must end within the first 2 TB (2^32 sectors).", "На MBR раздел должен заканчиваться в пределах первых 2 ТБ (2^32 секторов).");
+            A("partcode.mbr.primary-limit", "MBR holds at most 4 primary partitions (the extended container counts as one).", "В MBR не больше 4 основных разделов (расширенный раздел считается за один).");
+            A("partcode.op.missing", "No operation was given.", "Операция не задана.");
+            A("partcode.op.unknown", "Unknown operation.", "Неизвестная операция.");
+            A("partcode.part.extended", "The extended container can only be deleted, and only when it is empty.", "Расширенный раздел можно только удалить, и только пустой.");
+            A("partcode.part.extended-not-empty", "The extended container still holds logical partitions.", "В расширенном разделе остались логические разделы.");
+            A("partcode.part.foreign-kind", "Only Windows data partitions can be changed; Linux, Apple and unknown types are read-only.", "Менять можно только разделы данных Windows; разделы Linux, Apple и неизвестных типов доступны только для чтения.");
+            A("partcode.part.invalid", "The partition must lie inside the disk.", "Раздел должен находиться внутри диска.");
+            A("partcode.part.protected-kind", "EFI system, Microsoft reserved, recovery, OEM and BIOS boot partitions are protected.", "Системные разделы EFI, MSR, раздел восстановления, служебные разделы производителя и загрузочные разделы BIOS защищены.");
+            A("partcode.plan.cannot-apply", "The operation cannot be applied to the planned layout.", "Операцию нельзя применить к запланированной раскладке.");
+            A("partcode.plan.empty", "The plan must contain at least one operation.", "В плане должна быть хотя бы одна операция.");
+            A("partcode.plan.steps", "Every operation must pass its checks on the state it meets.", "Каждая операция должна проходить проверки на том состоянии диска, которое ей достанется.");
+            A("partcode.pre.backup", "A verified image of the whole disk on another physical disk is required.", "Нужен проверенный образ всего диска на другом физическом диске.");
+            A("partcode.pre.backup-recommended", "An image of the disk on another physical disk is recommended.", "Рекомендуется образ диска на другом физическом диске.");
+            A("partcode.pre.confirm-text", "The confirmation text must be typed by hand.", "Текст подтверждения нужно набрать вручную.");
+            A("partcode.pre.health", "The health of the disk is bad: make an image of it first.", "Состояние диска плохое: сначала сделайте его образ.");
+            A("partcode.pre.not-enabled", "Writing these operations to a disk is not enabled in this version; the plan can only be simulated.", "Запись этих операций на диск в этой версии не включена; план можно только смоделировать.");
+            A("partcode.pre.recheck", "Right before writing, the disk is read again: its identity and the partition table must still match this plan.", "Прямо перед записью диск читается заново: его идентичность и таблица разделов должны по-прежнему соответствовать плану.");
+            A("partcode.pre.supported-size", "Windows' smallest possible size for the volume is checked before shrinking.", "Перед уменьшением проверяется наименьший размер тома, который допускает Windows.");
+            A("partcode.result.alignment", "New partitions start on 1 MB and end on a physical sector.", "Новые разделы начинаются на границе 1 МБ и заканчиваются на границе физического сектора.");
+            A("partcode.result.bounds", "Every partition lies inside the disk and the usable area of the table.", "Каждый раздел лежит внутри диска и рабочей области таблицы.");
+            A("partcode.result.fs-size", "Every changed volume is within the size limits of its file system.", "Каждый изменённый том укладывается в предельные размеры своей файловой системы.");
+            A("partcode.result.gpt-entries", "Every GPT partition has its own entry in the table.", "У каждого раздела GPT есть своя запись в таблице.");
+            A("partcode.result.mbr-2tib", "On MBR every partition ends within the first 2 TB.", "На MBR каждый раздел заканчивается в пределах первых 2 ТБ.");
+            A("partcode.result.mbr-logicals", "Logical partitions lie inside the extended container.", "Логические разделы лежат внутри расширенного раздела.");
+            A("partcode.result.mbr-primaries", "MBR holds at most 4 primary partitions.", "В MBR не больше 4 основных разделов.");
+            A("partcode.result.overlap", "No two partitions overlap.", "Разделы не пересекаются.");
+            A("partcode.safety.backup", "A Critical plan needs a verified image of the disk on another physical disk first.", "Для плана с критическим риском сначала нужен проверенный образ диска на другом физическом диске.");
+            A("partcode.safety.confirm", "A Critical plan needs a confirmation text typed by hand.", "Для плана с критическим риском нужно вручную набрать текст подтверждения.");
+            A("partcode.safety.disk-state", "The disk must be online and writable.", "Диск должен быть в сети и доступен для записи.");
+            A("partcode.safety.disk-type", "The disk must be a basic disk (not dynamic, not a Storage Spaces member, no LVM, RAID, BitLocker or LUKS container).", "Диск должен быть базовым (не динамическим, не из дисковых пространств, без LVM, RAID, BitLocker и LUKS).");
+            A("partcode.safety.duplicate-signature", "No other disk may have the same disk signature (GPT disk GUID or MBR signature).", "Ни у одного другого диска не должно быть такой же подписи (GUID диска GPT или подпись MBR).");
+            A("partcode.safety.dry-run", "The plan must simulate without errors on the disk as it is now.", "План должен без ошибок моделироваться на диске в его нынешнем состоянии.");
+            A("partcode.safety.feature", "Writing must be enabled in this version for every operation of the plan.", "Запись должна быть включена в этой версии для каждой операции плана.");
+            A("partcode.safety.fingerprint", "The partition table must be unchanged since the plan was made.", "Таблица разделов не должна измениться с тех пор, как составлен план.");
+            A("partcode.safety.health", "The health of the disk must be known and not bad.", "Состояние диска должно быть известно и не плохое.");
+            A("partcode.safety.identity-noserial", "The disk reports no serial number, so it cannot be told apart from an identical disk.", "Диск не сообщает серийный номер, поэтому его нельзя отличить от такого же диска.");
+            A("partcode.safety.protected-unknown", "Which volumes of the disk the running Windows needs could not be determined.", "Не удалось определить, какие тома диска нужны работающей Windows.");
+            A("partcode.safety.identity", "The disk (serial number, model, size, bus) must be the one the plan was made for.", "Это должен быть тот самый диск, для которого составлен план (серийный номер, модель, размер, шина).");
+            A("partcode.safety.job", "No backup, restore or clone may be running.", "Не должно идти копирование, восстановление или клонирование.");
+            A("partcode.safety.plan", "There is no plan.", "Плана нет.");
+            A("partcode.safety.plan-empty", "The plan must contain at least one operation.", "В плане должна быть хотя бы одна операция.");
+            A("partcode.safety.protected", "No operation may touch a volume the running Windows needs (system, boot, page file, this program).", "Операции не должны затрагивать тома, нужные работающей Windows (системный, загрузочный, файл подкачки, эта программа).");
+            A("partcode.safety.style", "The partition style must be known and must not be a hybrid MBR or a bare file system.", "Стиль разделов должен быть известен; гибридный MBR и файловая система без таблицы не подходят.");
+            A("partcode.safety.table", "The partition table must be consistent.", "Таблица разделов должна быть целой.");
+            A("partcode.shrink.not-smaller", "The new size must be smaller than the current one.", "Новый размер должен быть меньше текущего.");
+            A("partcode.shrink.too-small", "The partition is too small to shrink.", "Раздел слишком мал, чтобы его уменьшать.");
+            A("partcode.size.above-fs-max", "The file system cannot be that large.", "Файловая система не может быть настолько большой.");
+            A("partcode.size.below-fs-min", "The new size is below the minimum for the file system.", "Новый размер меньше минимального для этой файловой системы.");
+            A("partcode.size.empty", "No size was entered.", "Размер не введён.");
+            A("partcode.size.invalid", "The size is not a number.", "Размер не является числом.");
+            A("partcode.size.negative", "A size cannot be negative.", "Размер не может быть отрицательным.");
+            A("partcode.size.not-sector-multiple", "The size must be a whole number of sectors.", "Размер должен быть целым числом секторов.");
+            A("partcode.size.overflow", "The size is too large.", "Размер слишком велик.");
+            A("partcode.size.too-small", "The size must be at least 1 MB.", "Размер должен быть не меньше 1 МБ.");
+            A("partcode.size.unit", "Unknown unit of size.", "Неизвестная единица размера.");
+            A("partcode.stage.not-available", "This operation is not available in this version.", "Эта операция в этой версии недоступна.");
+            A("partcode.table.damaged", "The partition table has errors; every change is blocked until they are fixed.", "В таблице разделов есть ошибки; пока они не исправлены, любые изменения заблокированы.");
+            A("partcode.target.not-found", "The partition is not in the planned layout.", "Раздела нет в запланированной раскладке.");
+            A("partcode.unhide.not-hidden", "The partition is not hidden.", "Раздел не скрыт.");
+            A("partcode.volume.boot", "This partition is needed to boot the running Windows.", "Этот раздел нужен для загрузки работающей Windows.");
+            A("partcode.volume.pagefile", "This volume holds a page file of the running Windows.", "На этом томе лежит файл подкачки работающей Windows.");
+            A("partcode.volume.program", "This program runs from this volume.", "Эта программа запущена с этого тома.");
+            A("partcode.volume.protected", "The running Windows needs this volume.", "Этот том нужен работающей Windows.");
+            A("partcode.volume.system", "This is the system volume of the running Windows.", "Это системный том работающей Windows.");
+            A("partcode.volume.protection-unknown", "Which volumes of this disk the running Windows needs could not be determined; every partition is treated as protected.", "Не удалось определить, какие тома этого диска нужны работающей Windows; все разделы считаются защищёнными.");
+            A("partcode.volume.protected-unmatched", "A volume the running Windows needs is on this disk but cannot be matched to a partition; every partition is treated as protected.", "Нужный работающей Windows том находится на этом диске, но его не удалось сопоставить с разделом; все разделы считаются защищёнными.");
+
+            // codes: problems found in the partition table (PartLayout.cs)
+            A("partcode.disk.physical-sector", "The physical sector size is not plausible; the logical size is used.", "Размер физического сектора неправдоподобен; используется логический.");
+            A("partcode.disk.sector-size", "This logical sector size is not supported.", "Такой логический размер сектора не поддерживается.");
+            A("partcode.disk.size", "The disk size is not valid.", "Недопустимый размер диска.");
+            A("partcode.disk.size-not-multiple", "The disk size is not a whole number of sectors; the last bytes are ignored.", "Размер диска не кратен сектору; последние байты не учитываются.");
+            A("partcode.disk.too-small", "The disk is smaller than one sector.", "Диск меньше одного сектора.");
+            A("partcode.fs.probe-limit", "Only the first partitions are examined for a file system.", "Файловая система определяется только у первых разделов.");
+            A("partcode.gpt.backup-mismatch", "The primary and the backup GPT differ.", "Основная и резервная копии GPT различаются.");
+            A("partcode.gpt.backup-not-at-end", "The backup GPT is not at the end of the disk (the disk may have been enlarged).", "Резервная копия GPT не в конце диска (возможно, диск увеличили).");
+            A("partcode.gpt.disk-too-small", "The disk is too small for a GPT.", "Диск слишком мал для GPT.");
+            A("partcode.gpt.duplicate-guid", "Two partitions share the same GUID.", "У двух разделов одинаковый GUID.");
+            A("partcode.gpt.hybrid-mbr", "Hybrid MBR: the protective MBR also lists partitions. Treat this disk as read-only.", "Гибридный MBR: в защитном MBR есть ещё и разделы. Считайте такой диск доступным только для чтения.");
+            A("partcode.gpt.no-protective-mbr", "A GPT is present, but the protective MBR is missing.", "GPT есть, а защитного MBR нет.");
+            A("partcode.gpt.no-valid-table", "Neither copy of the GPT is usable; no partitions can be listed.", "Ни одна из копий GPT непригодна; список разделов получить нельзя.");
+            A("partcode.gpt.pmbr-size", "The protective MBR entry has an unusual size.", "Запись защитного MBR имеет необычный размер.");
+            A("partcode.gpt.pmbr-start", "The protective MBR entry does not start at sector 1.", "Запись защитного MBR начинается не с сектора 1.");
+            A("partcode.gpt.revision", "The GPT revision is not 1.0.", "Версия GPT не 1.0.");
+            A("partcode.gpt.too-many-entries", "The GPT declares too many entries to be read.", "В GPT заявлено слишком много записей, чтобы их прочитать.");
+            A("partcode.gpt.usable-range", "The usable range of the GPT is not valid for this disk.", "Рабочая область GPT не подходит для этого диска.");
+            A("partcode.gpt.using-backup", "The primary GPT is damaged; the partitions are read from the backup copy.", "Основная копия GPT повреждена; разделы прочитаны из резервной копии.");
+            A("partcode.gpt.zero-part-guid", "A partition has no unique GUID.", "У раздела нет уникального GUID.");
+            A("partcode.issues.truncated", "There are too many problems; the rest are not listed.", "Проблем слишком много; остальные не перечислены.");
+            A("partcode.mbr.bad-status", "A boot flag byte is neither 0x00 nor 0x80.", "Байт загрузочного флага не равен ни 0x00, ни 0x80.");
+            A("partcode.mbr.disk-over-2tib", "The disk is larger than MBR can address; the space beyond 2 TB cannot be used.", "Диск больше, чем может адресовать MBR; место свыше 2 ТБ использовать нельзя.");
+            A("partcode.mbr.ebr-bad-link", "A link in the extended partition chain has the wrong type; the chain ends there.", "Звено цепочки расширенных разделов имеет неверный тип; цепочка на нём обрывается.");
+            A("partcode.mbr.ebr-bad-signature", "An extended boot record has no 55AA signature.", "У записи EBR нет подписи 55AA.");
+            A("partcode.mbr.ebr-empty", "An extended boot record describes no partition.", "Запись EBR не описывает ни одного раздела.");
+            A("partcode.mbr.ebr-loop", "The chain of extended boot records loops back.", "Цепочка записей EBR зациклена.");
+            A("partcode.mbr.ebr-outside-extended", "An extended boot record lies outside the extended partition.", "Запись EBR лежит за пределами расширенного раздела.");
+            A("partcode.mbr.ebr-truncated", "An extended boot record is outside the disk or unreadable.", "Запись EBR вне диска или не читается.");
+            A("partcode.mbr.logical-outside-extended", "A logical partition is not inside the extended partition.", "Логический раздел лежит не внутри расширенного.");
+            A("partcode.mbr.multiple-active", "More than one partition is marked active.", "Активными отмечены несколько разделов.");
+            A("partcode.mbr.multiple-extended", "There is more than one extended partition; only the first is followed.", "Расширенных разделов больше одного; учтён только первый.");
+            A("partcode.mbr.nested-extended", "A logical partition has an extended type.", "У логического раздела расширенный тип.");
+            A("partcode.mbr.part-beyond-2tib", "A partition ends beyond the MBR limit of 2 TB.", "Раздел заканчивается за пределом MBR в 2 ТБ.");
+            A("partcode.mbr.protective-entry", "A GPT protective entry is present in an MBR that is read as MBR.", "В MBR, прочитанном как MBR, есть защитная запись GPT.");
+            A("partcode.mbr.stale-gpt", "A GPT header is left over on this MBR disk (from an earlier GPT?). The MBR is used.", "На этом диске MBR остался заголовок GPT (от прежней GPT?). Используется MBR.");
+            A("partcode.mbr.too-many-logicals", "The chain of logical partitions is too long; the rest is ignored.", "Цепочка логических разделов слишком длинная; остальное не учтено.");
+            A("partcode.parse.internal", "Internal error while reading the partition table.", "Внутренняя ошибка при чтении таблицы разделов.");
+            A("partcode.part.beyond-disk", "A partition ends beyond the end of the disk.", "Раздел заканчивается за концом диска.");
+            A("partcode.part.inverted", "A partition ends before it starts.", "Раздел заканчивается раньше, чем начинается.");
+            A("partcode.part.lba-overflow", "The sector numbers of a partition are too large to be valid.", "Номера секторов раздела слишком велики.");
+            A("partcode.part.misaligned", "A partition does not start on a physical sector boundary; writes to it will be slow.", "Раздел начинается не на границе физического сектора; запись в него будет медленной.");
+            A("partcode.part.not-1mib-aligned", "A partition does not start on a 1 MB boundary.", "Раздел начинается не на границе 1 МБ.");
+            A("partcode.part.outside-usable", "A partition lies outside the usable area of the table.", "Раздел лежит за пределами рабочей области таблицы.");
+            A("partcode.part.overlap", "Two partitions overlap.", "Два раздела пересекаются.");
+            A("partcode.part.overlaps-table", "A partition overlaps the partition table itself.", "Раздел пересекается с самой таблицей разделов.");
+            A("partcode.part.zero-length", "A partition has zero length.", "У раздела нулевая длина.");
+            A("partcode.read.failed", "Some sectors could not be read; the layout may be incomplete.", "Часть секторов прочитать не удалось; раскладка может быть неполной.");
+            A("partcode.read.mbr", "The first sector of the disk could not be read.", "Первый сектор диска не читается.");
+            A("partcode.read.no-reader", "There is no way to read the disk.", "Нет способа прочитать диск.");
+            A("partcode.read.open-failed", "The disk could not be opened for reading.", "Не удалось открыть диск для чтения.");
+            foreach (string who in new string[] { "primary", "backup" })
+            {
+                string en = who, ru = who == "primary" ? "основной" : "резервной";
+                A("partcode.gpt." + who + "-missing", "The " + en + " GPT header is missing or unreadable.", "Заголовок " + ru + " копии GPT отсутствует или не читается.");
+                A("partcode.gpt." + who + "-header-size", "The " + en + " GPT header has an invalid size.", "У заголовка " + ru + " копии GPT недопустимый размер.");
+                A("partcode.gpt." + who + "-header-crc", "The checksum (CRC) of the " + en + " GPT header is wrong.", "Контрольная сумма (CRC) заголовка " + ru + " копии GPT неверна.");
+                A("partcode.gpt." + who + "-header-lba", "The " + en + " GPT header says it is at a different place.", "Заголовок " + ru + " копии GPT указывает другое своё расположение.");
+                A("partcode.gpt." + who + "-entry-size", "The entry size in the " + en + " GPT is not valid.", "Недопустимый размер записи в " + ru + " копии GPT.");
+                A("partcode.gpt." + who + "-entries-truncated", "The partition entries of the " + en + " GPT do not fit on the disk or cannot be read.", "Записи разделов " + ru + " копии GPT не помещаются на диск или не читаются.");
+                A("partcode.gpt." + who + "-entries-location", "The partition entries of the " + en + " GPT overlap the usable area or the header.", "Записи разделов " + ru + " копии GPT пересекаются с рабочей областью или заголовком.");
+                A("partcode.gpt." + who + "-entries-crc", "The checksum (CRC) of the partition entries of the " + en + " GPT is wrong.", "Контрольная сумма (CRC) записей разделов " + ru + " копии GPT неверна.");
+            }
         }
 
         public static string T(string key)

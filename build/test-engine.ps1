@@ -1635,6 +1635,21 @@ try {
     Remove-Item "$Dir\v*.out" -Force -ErrorAction SilentlyContinue
 }
 "      T31 section: $($t31sw.ElapsedMilliseconds) ms"
+
+# T15
+# Partition layout parser (read-only model) on synthetic MBR/GPT images in memory: CRCs, EBR chains, overlaps, overflow, FS signatures, free space, fuzz.
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$rc = Run @('part-selftest','--log',"`"$Dir\pl.log`"")
+Check "T15 partition layout self-test ($($sw.ElapsedMilliseconds) ms)" (($rc -eq 0) -and (LogHas "$Dir\pl.log" 'selftest OK'))
+if ($rc -ne 0) { Get-Content "$Dir\pl.log" | Where-Object { $_ -notmatch '^ok ' } }
+
+# T16
+# Partition planner on synthetic layouts: capabilities, virtual model with undo/redo, Dry Run, Safety (nothing may pass to execution).
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$rc = Run @('plan-selftest','--log',"`"$Dir\pp.log`"")
+Check "T16 partition planner self-test ($($sw.ElapsedMilliseconds) ms)" (($rc -eq 0) -and (LogHas "$Dir\pp.log" 'selftest OK'))
+if ($rc -ne 0) { Get-Content "$Dir\pp.log" | Where-Object { $_ -notmatch '^ok ' } }
+
 # The release exe has no test hooks. Every hook of the test build is an environment variable named DDUP_TEST_<something> (the prefix
 # covers all of them), and the strings of a .NET assembly are stored as UTF-16 (ASCII is checked as well, for names in resources).
 $relPath = Join-Path (Split-Path $PSScriptRoot) 'dist\DiskDuplicator.exe'

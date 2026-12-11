@@ -10,6 +10,7 @@ namespace DiskDuplicator
     /// <summary>
     /// T11: the disks the running Windows depends on, besides the one with the Windows folder (DiskInfo.IsSystem). None of them
     /// may be a restore or clone target. Every query here only reads; a query that fails marks nothing, it never throws.
+    /// T18: Mark reports whether all of its queries succeeded, so that a failure is not mistaken for "nothing to protect".
     /// </summary>
     internal static class Protect
     {
@@ -18,12 +19,19 @@ namespace DiskDuplicator
 
         const string MemoryKey = @"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management";
 
-        /// <summary>Sets IsBoot, PageFiles and HoldsProgram on the listed disks (their Volumes must be filled in).</summary>
-        public static void Mark(List<DiskInfo> disks)
+        /// <summary>
+        /// Sets IsBoot, PageFiles and HoldsProgram on the listed disks (their Volumes must be filled in). Returns false when one of the
+        /// queries failed, so the flags may be incomplete (the flags that were found are set all the same).
+        /// </summary>
+        public static bool Mark(List<DiskInfo> disks)
         {
+            bool all = true;
+
             // 1. The system partition: the EFI system partition (GPT) or the active partition (MBR) holding the boot manager.
             List<string> boot = new List<string>();
-            try { boot = SystemVolumes(disks); } catch (Exception) { }
+            bool bootKnown = false;
+            try { boot = SystemVolumes(disks, out bootKnown); } catch (Exception) { bootKnown = false; }
+            if (!bootKnown) all = false;
             foreach (DiskInfo d in disks)
                 foreach (VolumeInfo v in d.Volumes)
                     if (boot.Contains(Key(v.Name))) d.IsBoot = true;
@@ -31,25 +39,48 @@ namespace DiskDuplicator
             // 2. Page files in use or configured.
             try
             {
+                List<string> mounted = MountedRoots();
                 foreach (string p in PageFilePaths())
                 {
                     FileLocation.Where w = FileLocation.DisksOf(p);
-                    if (!w.Known) continue;
+                    if (!w.Known)
+                    {
+                        // A configured page file on a drive that does not exist now is on no disk; anything else is a failure.
+                        if (mounted == null || mounted.Contains(char.ToUpperInvariant(p[0]) + ":")) all = false;
+                        continue;
+                    }
                     foreach (DiskInfo d in disks)
                         if (w.Disks.Contains(d.Number) && !ContainsPath(d.PageFiles, p)) d.PageFiles.Add(p);
                 }
             }
-            catch (Exception) { }
+            catch (Exception) { all = false; }
 
             // 3. The disk this program runs from (through a mounted VHD also the disk of its backing file).
             try
             {
                 FileLocation.Where w = FileLocation.DisksOf(ProgramPath);
                 if (w.Known)
+                {
                     foreach (DiskInfo d in disks)
                         if (w.Disks.Contains(d.Number)) d.HoldsProgram = true;
+                }
+                else all = false;
             }
-            catch (Exception) { }
+            catch (Exception) { all = false; }
+            return all;
+        }
+
+        /// <summary>The drive letters ("C:") that exist now; null when they cannot be listed.</summary>
+        static List<string> MountedRoots()
+        {
+            try
+            {
+                List<string> r = new List<string>();
+                foreach (DriveInfo di in DriveInfo.GetDrives())
+                    if (di.Name.Length >= 2 && di.Name[1] == ':') r.Add(char.ToUpperInvariant(di.Name[0]) + ":");
+                return r;
+            }
+            catch (Exception) { return null; }
         }
 
         public static string ProgramPath { get { return System.Reflection.Assembly.GetExecutingAssembly().Location; } }
@@ -82,8 +113,12 @@ namespace DiskDuplicator
         ///    started from, written by the kernel at every boot; matched to a volume through QueryDosDevice.
         ///  - WMI Win32_Volume.SystemVolume = TRUE: "the volume contains system-specific files (boot files)".
         /// </summary>
-        static List<string> SystemVolumes(List<DiskInfo> disks)
+        /// <remarks>known: the answer is complete. True when a volume was found, or when the WMI query ran to the end (it lists every
+        /// volume with boot files, so an empty answer means there is none). False when nothing was found and WMI failed.</remarks>
+        static List<string> SystemVolumes(List<DiskInfo> disks, out bool known)
         {
+            known = false;
+            bool wmiOk = false;
             List<string> found = new List<string>();
             string device = null;
             try
@@ -122,8 +157,10 @@ namespace DiskDuplicator
                         }
                         finally { m.Dispose(); }
                     }
+                wmiOk = true;
             }
             catch (Exception) { }
+            known = found.Count > 0 || wmiOk;
             return found;
         }
 
