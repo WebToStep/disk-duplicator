@@ -341,5 +341,12 @@ foreach ($it in @(2000001, 2147483647)) {
     Check "T13 header with $it iterations: refused fast ($ms ms) with a clear message" (($rc -eq 1) -and ($ms -lt 5000) -and (LogHas "$Dir\k11.log" 'damaged or not supported'))
 }
 
+# T15
+# Partition layout parser (read-only model) on synthetic MBR/GPT images in memory: CRCs, EBR chains, overlaps, overflow, FS signatures, free space, fuzz.
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$rc = Run @('part-selftest','--log',"`"$Dir\pl.log`"")
+Check "T15 partition layout self-test ($($sw.ElapsedMilliseconds) ms)" (($rc -eq 0) -and (LogHas "$Dir\pl.log" 'selftest OK'))
+if ($rc -ne 0) { Get-Content "$Dir\pl.log" | Where-Object { $_ -notmatch '^ok ' } }
+
 "--- log of first backup ---"; Get-Content "$Dir\a.log"
 "FAILED: $fail"
