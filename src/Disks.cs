@@ -970,6 +970,12 @@ namespace DiskDuplicator
         void Touch(long pos, long n)
         {
             foreach (VolRead v in volReads) Add(v, pos, n);
+            TouchWatched(pos, n);
+        }
+
+        /// <summary>T30: counts [pos, pos + n) into the watched extents only (Read calls it for every span it decides about).</summary>
+        void TouchWatched(long pos, long n)
+        {
             VolRead[] w = watched;
             foreach (VolRead v in w) Add(v, pos, n);
         }
@@ -1091,6 +1097,9 @@ namespace DiskDuplicator
             // T29: DDUP_TEST_VSS_VOLLEN = bytes: the volume covers only the start of the file; the rest lies outside any volume.
             long vl = SnapshotTestHooksEnv("DDUP_TEST_VSS_VOLLEN");
             if (vl > 0 && vl < Length) r.Length = vl;
+            // T30: DDUP_TEST_VSS_VOLSTART = bytes: the volume starts there (DDUP_TEST_VSS_SNAPFILE then holds the volume only).
+            long vs = SnapshotTestHooksEnv("DDUP_TEST_VSS_VOLSTART");
+            if (vs > 0 && vs < Length) { r.Start = vs; r.Length = Math.Min(r.Length, Length - vs); }
             Guard(r, plan, log, delegate(Region x)
             {
                 log(L.F("log.vss", x.Label));
@@ -1396,6 +1405,9 @@ namespace DiskDuplicator
         {
             long pos = offset, end = offset + len;
             bool any = false;
+            // T30: whatever this read decides about a watched extent counts, also "free, nothing to read" (the copy then keeps
+            // an earlier run's view of that area). Watched extents only: the volume counters stay real reads.
+            TouchWatched(offset, len);
             // First pass decides whether anything has to be read at all.
             if (regions.Count > 0 && IsAllFree(offset, len)) return false;
             while (pos < end)

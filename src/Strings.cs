@@ -547,6 +547,11 @@ namespace DiskDuplicator
                                       "Том {0} скопирован частично в предыдущем запуске этого копирования (из снимка), частично сейчас: копия этого тома может быть несогласованной.");
             A("warn.vss.across.live", "Volume {0} was copied partly in an earlier run of this copy, without protection (neither locked nor from a snapshot), and partly now: the copy of this volume may be inconsistent.",
                                       "Том {0} скопирован частично в предыдущем запуске этого копирования (без защиты: без блокировки и без снимка), частично сейчас: копия этого тома может быть несогласованной.");
+            // T30: audit A4 (a copy resumed more than once).
+            A("warn.vss.across.later", "Volume {0} was copied partly from a snapshot in an earlier run of this copy and partly in a later run: the copy of this volume may be inconsistent.",
+                                       "Том {0} скопирован частично из снимка в одном из предыдущих запусков этого копирования, частично в более позднем запуске: копия этого тома может быть несогласованной.");
+            A("warn.vss.earlier.live", "Volume {0} was read in an earlier run of this copy without protection (neither locked nor from a snapshot): the copy of this volume may be inconsistent.",
+                                       "Том {0} читался в предыдущем запуске этого копирования без защиты (без блокировки и без снимка): копия этого тома может быть несогласованной.");
             A("log.vss.targetsnap", "Volume {0} holds the image of this backup, so it is not locked: a snapshot of it is made instead.",
                                     "Том {0} содержит образ этой резервной копии, поэтому он не блокируется: вместо этого создаётся его снимок.");
             A("log.vss.kept.target", "Rescue mode: volume {0} holds the image of this backup, so it is not locked: its snapshot is kept and the volume is still read from it.",
