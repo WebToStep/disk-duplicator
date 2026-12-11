@@ -62,6 +62,7 @@ namespace DiskDuplicator
                 Token();
                 Markers();
                 Folder(dir);
+                T29SelfTest.Run(Expect);        // T29: audit A3
             }
             catch (Exception ex) { Expect("no exception: " + ex, false); }
             log(failed ?? "selftest OK");

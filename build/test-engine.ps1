@@ -1274,7 +1274,8 @@ try {
     $relExe = Join-Path $PSScriptRoot '..\dist\DiskDuplicator.exe'
     if (Test-Path $relExe) {
         $rb = [IO.File]::ReadAllBytes($relExe)
-        $ra = [Text.Encoding]::ASCII.GetString($rb); $ru16 = [Text.Encoding]::Unicode.GetString($rb)
+        # T29: a UTF-16 string of the #US heap may start at an odd offset (its length prefix is 1 or 2 bytes): both alignments.
+        $ra = [Text.Encoding]::ASCII.GetString($rb); $ru16 = [Text.Encoding]::Unicode.GetString($rb) + "`n" + [Text.Encoding]::Unicode.GetString($rb, 1, $rb.Length - 1)
         Check 'T27 release exe: no DDUP_TEST strings, has the statistics host' (-not $ra.Contains('DDUP_TEST') -and -not $ru16.Contains('DDUP_TEST') -and $ru16.Contains('disk-duplicator-stats.webstep-677.workers.dev'))
     }
 } finally {
@@ -1421,6 +1422,83 @@ try {
     Remove-Item "$Dir\w*.out","$Dir\w*.ddup","$Dir\w*.rout",$snap26 -Force -ErrorAction SilentlyContinue
 }
 "      T26 section: $($t26sw.ElapsedMilliseconds) ms"
+
+# --- T29 audit A3 fixes ---
+# Audit A3 of rescue mode. New hooks: DDUP_TEST_VSS_VOLLEN = bytes: the pretend volume T: covers only the start of the file
+# (the rest lies outside any volume); DDUP_TEST_VSS_TARGETVOL=1: the image of a backup counts as stored on the pretend volume.
+# The unit checks (map keys, warnings, markers, maps of a disk without a serial number, read-only probe) run in rescue-selftest.
+$t29sw = [Diagnostics.Stopwatch]::StartNew()
+$t29hooks = 'DDUP_TEST_RESCUE','DDUP_TEST_MAPDIR','DDUP_TEST_BAD','DDUP_TEST_BAD_ONCE','DDUP_TEST_CANCEL_AT','DDUP_TEST_MARKER','DDUP_TEST_VSS','DDUP_TEST_VSS_SNAPFILE','DDUP_TEST_VSS_OLDFREE','DDUP_TEST_VSS_NEWFREE','DDUP_TEST_VSS_LOCK','DDUP_TEST_VSS_SNAPFAIL','DDUP_TEST_VSS_VOLLEN','DDUP_TEST_VSS_TARGETVOL','DDUP_TEST_HEALTH','DDUP_TEST_SNAP_FAIL','DDUP_TEST_SNAP_FAIL_CODE'
+$maps29 = "$Dir\maps29"
+function Maps29 { @(Get-ChildItem $maps29 -Filter 'rescue-*.map' -ErrorAction SilentlyContinue) }
+function Map29 { if ((Maps29).Count -ne 1) { return '' }; [IO.File]::ReadAllText((Maps29)[0].FullName) }
+function C29($name, [string[]]$more) { $a = @('clone',"`"$src`"","`"$Dir\$name.out`"",'--lang','en','--log',"`"$Dir\$name.log`""); if ($more) { $a += $more }; Run $a }
+function B29($name) { Run @('backup',"`"$src`"","`"$Dir\$name.ddup`"",'--no-compress','--lang','en','--log',"`"$Dir\$name.log`"") }
+function Restored29($name) { Remove-Item "$Dir\$name.rout" -ErrorAction SilentlyContinue; if ((Run @('restore',"`"$Dir\$name.ddup`"","`"$Dir\$name.rout`"")) -ne 0) { return 'restore failed' }; $x = Hash "$Dir\$name.rout"; Remove-Item "$Dir\$name.rout"; $x }
+function Unset29([string[]]$names) { foreach ($v in $names) { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue } }
+function First29 { $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_BAD_ONCE = '1'; $env:DDUP_TEST_SNAP_FAIL = '5243000'; $env:DDUP_TEST_SNAP_FAIL_CODE = '23'; $env:DDUP_TEST_CANCEL_AT = '31457280'; $env:DDUP_TEST_VSS_LOCK = 'fail' }
+$across29 = 'a volume was copied partly in an earlier run (from a snapshot or unguarded) and partly in this run'
+$snap29 = "$Dir\snap29.img"
+[IO.File]::WriteAllBytes($snap29, (Patched @(,@($MiB, $MiB, 0xAA))))
+try {
+    New-Item -ItemType Directory -Force $maps29 | Out-Null
+    $env:DDUP_TEST_RESCUE = '1'; $env:DDUP_TEST_MAPDIR = $maps29; $env:DDUP_TEST_MARKER = 'A'
+    $env:DDUP_TEST_VSS = '1'; $env:DDUP_TEST_VSS_SNAPFILE = $snap29
+
+    # Finding 1, scenario A: the first run reads T: from its snapshot; at the rescue switch T: cannot be locked, so it keeps the
+    # snapshot (not mixed). Cancelled. The resume locks T: and reads the rest live: two moments in time, so exit 3 with a warning.
+    First29
+    Check 'T29 A: first run cancelled, snapshot kept: exit 1, not mixed, the map names T: as read from a snapshot' (((C29 'y1') -eq 1) -and (LogHas "$Dir\y1.log" 'its snapshot is kept') -and (Map29).Contains("source-mixed=`n") -and (Map29).Contains("source-snapread=T:`n") -and (Map29).Contains("source-unguarded=`n"))
+    Unset29 'DDUP_TEST_BAD','DDUP_TEST_BAD_ONCE','DDUP_TEST_SNAP_FAIL','DDUP_TEST_SNAP_FAIL_CODE','DDUP_TEST_CANCEL_AT','DDUP_TEST_VSS_LOCK'
+    Check 'T29 A: resume (T: locked, read live): one warning naming T:, exit 3, may be inconsistent' (((C29 'y1' @('--resume')) -eq 3) -and ((Count "$Dir\y1.log" 'Volume T: was copied partly in an earlier run of this copy, from a snapshot, and partly now') -eq 2) -and (LastDiag).Contains($across29) -and (LastDiag).Contains('RESULT: partial: 0 bytes lost in 0 areas'))
+    Remove-Item "$Dir\y1.out" -ErrorAction SilentlyContinue; Remove-Item "$maps29\*" -Force -ErrorAction SilentlyContinue
+
+    # The same first run, its map without the new keys (an older map): source-snapshots=yes counts as mixed, exit 3.
+    First29
+    [void](C29 'y2')
+    Unset29 'DDUP_TEST_BAD','DDUP_TEST_BAD_ONCE','DDUP_TEST_SNAP_FAIL','DDUP_TEST_SNAP_FAIL_CODE','DDUP_TEST_CANCEL_AT','DDUP_TEST_VSS_LOCK'
+    $m2 = (Maps29)[0].FullName; [IO.File]::WriteAllText($m2, ([IO.File]::ReadAllText($m2) -replace "source-snapread=[^\n]*\n", '' -replace "source-unguarded=[^\n]*\n", ''))
+    Check 'T29 older map without the new keys, first run with snapshots: counts as mixed, exit 3' (((C29 'y2' @('--resume')) -eq 3) -and (LogHas "$Dir\y2.log" 'Volume of the source disk was read partly from a snapshot') -and -not (LogHas "$Dir\y2.log" 'in an earlier run'))
+    Remove-Item "$Dir\y2.out" -ErrorAction SilentlyContinue; Remove-Item "$maps29\*" -Force -ErrorAction SilentlyContinue
+
+    # Scenario B: the first run reads T: live with neither a lock nor a snapshot (the snapshot fails); the resume locks T:.
+    $env:DDUP_TEST_VSS_SNAPFAIL = '1'; $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_CANCEL_AT = '31457280'
+    Check 'T29 B: first run unguarded, cancelled: exit 1, the map names T: as read unguarded' (((C29 'y3') -eq 1) -and (Map29).Contains("source-unguarded=T:`n") -and (Map29).Contains("source-snapread=`n"))
+    Unset29 'DDUP_TEST_VSS_SNAPFAIL','DDUP_TEST_BAD','DDUP_TEST_CANCEL_AT'
+    Check 'T29 B: resume (T: locked): warning naming T: (without protection), exit 3, data right' (((C29 'y3' @('--resume')) -eq 3) -and (LogHas "$Dir\y3.log" 'Volume T: was copied partly in an earlier run of this copy, without protection') -and (LastDiag).Contains($across29) -and ((Hash "$Dir\y3.out") -eq $h))
+    Remove-Item "$Dir\y3.out" -ErrorAction SilentlyContinue; Remove-Item "$maps29\*" -Force -ErrorAction SilentlyContinue
+
+    # A volume copied completely before the stop and not read by the resume stays clean: T: is [0, 4) MiB, the error at 5 MiB.
+    Unset29 'DDUP_TEST_VSS_SNAPFILE'
+    $env:DDUP_TEST_VSS_VOLLEN = "$(4 * $MiB)"; $env:DDUP_TEST_VSS_LOCK = 'fail'; $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_CANCEL_AT = '31457280'
+    Check 'T29 volume copied before the stop: first run exit 1, the map names T: as read from a snapshot' (((C29 'y4') -eq 1) -and (Map29).Contains("source-snapread=T:`n"))
+    Unset29 'DDUP_TEST_VSS_LOCK','DDUP_TEST_BAD','DDUP_TEST_CANCEL_AT'
+    Check 'T29 volume copied before the stop, not read by the resume: no warning, exit 0, identical' (((C29 'y4' @('--resume')) -eq 0) -and -not (LogHas "$Dir\y4.log" 'earlier run') -and (LastDiag).Contains('RESULT: ok') -and ((Hash "$Dir\y4.out") -eq $h))
+    Unset29 'DDUP_TEST_VSS_VOLLEN'
+    Remove-Item "$Dir\y4.out" -ErrorAction SilentlyContinue; Remove-Item "$maps29\*" -Force -ErrorAction SilentlyContinue
+
+    # Finding 2: a backup of a disk in bad health whose image is on a volume of the source: that volume is never locked; it gets
+    # a snapshot, and keeps it when rescue mode starts.
+    $env:DDUP_TEST_VSS_SNAPFILE = $snap29; $env:DDUP_TEST_VSS_OLDFREE = "$(2 * $MiB):$(2 * $MiB)"; $env:DDUP_TEST_VSS_NEWFREE = "$(2 * $MiB):$(2 * $MiB)"
+    $env:DDUP_TEST_HEALTH = 'bad'; $env:DDUP_TEST_VSS_TARGETVOL = '1'
+    Check 'T29 image on a volume of the source, bad health: not locked, snapshot instead, exit 0, image = snapshot' (((B29 'y5') -eq 0) -and (LogHas "$Dir\y5.log" 'Volume T: holds the image of this backup, so it is not locked: a snapshot of it is made instead') -and (LogHas "$Dir\y5.log" 'Creating a snapshot of volume T:') -and -not (LogHas "$Dir\y5.log" 'is locked until') -and (LastDiag).Contains('RESULT: ok;') -and ((Restored29 'y5') -eq $hHealthy))
+    $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_SNAP_FAIL = '5243000'; $env:DDUP_TEST_SNAP_FAIL_CODE = '23'
+    Check 'T29 image on a volume of the source, rescue mode: the volume keeps its snapshot, never locked, not mixed' (((B29 'y6') -eq 3) -and (LogHas "$Dir\y6.log" 'Rescue mode') -and (LogHas "$Dir\y6.log" 'holds the image of this backup, so it is not locked: its snapshot is kept') -and -not (LogHas "$Dir\y6.log" 'is locked until') -and -not (LogHas "$Dir\y6.log" 'the snapshot of volume T: is deleted') -and -not (LogHas "$Dir\y6.log" 'partly'))
+    Unset29 'DDUP_TEST_BAD','DDUP_TEST_SNAP_FAIL','DDUP_TEST_SNAP_FAIL_CODE','DDUP_TEST_VSS_TARGETVOL'
+    Check 'T29 image elsewhere, bad health: the volume is still locked (as before)' (((B29 'y7') -eq 0) -and (LogHas "$Dir\y7.log" 'Volume T: is locked until the end of the job') -and -not (LogHas "$Dir\y7.log" 'holds the image'))
+    Unset29 'DDUP_TEST_HEALTH','DDUP_TEST_VSS','DDUP_TEST_VSS_SNAPFILE','DDUP_TEST_VSS_OLDFREE','DDUP_TEST_VSS_NEWFREE'
+    Remove-Item "$Dir\y5.ddup","$Dir\y6.ddup","$Dir\y7.ddup" -ErrorAction SilentlyContinue
+
+    # Finding 4: --resume without a map creates no folder of rescue maps and no target.
+    $none29 = "$Dir\maps29none"; $exeMaps29 = Join-Path $PSScriptRoot 'DiskDuplicator-rescue'; $exeHad29 = Test-Path $exeMaps29
+    $env:DDUP_TEST_MAPDIR = $none29
+    Check 'T29 --resume without a map: refused, no folder created, no target' (((C29 'y9' @('--resume')) -eq 1) -and -not (Test-Path $none29) -and ((Test-Path $exeMaps29) -eq $exeHad29) -and -not (Test-Path "$Dir\y9.out"))
+} finally {
+    Unset29 $t29hooks
+    Remove-Item $maps29, "$Dir\maps29none" -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item "$Dir\y*.out","$Dir\y*.ddup","$Dir\y*.rout",$snap29 -Force -ErrorAction SilentlyContinue
+}
+"      T29 section: $($t29sw.ElapsedMilliseconds) ms"
 
 "--- log of first backup ---"; Get-Content "$Dir\a.log"
 "FAILED: $fail"
