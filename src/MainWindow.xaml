@@ -535,6 +535,12 @@
               <StackPanel x:Name="RowGrow" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkGrow" IsChecked="True" Style="{StaticResource Toggle}" Foreground="{StaticResource Text}"/><Border x:Name="InfoGrow" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border></StackPanel>
               <StackPanel x:Name="RowVerifyWrite" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkVerifyWrite" IsChecked="False" Style="{StaticResource Toggle}" Foreground="{StaticResource Text}"/><Border x:Name="InfoVerifyWrite" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border></StackPanel>
               <StackPanel x:Name="RowCheckFirst" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkCheckFirst" IsChecked="True" Style="{StaticResource Toggle}" Foreground="{StaticResource Text}"/><Border x:Name="InfoCheckFirst" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border></StackPanel>
+              <!-- T25: time for damaged areas (rescue mode of a clone or a backup) -->
+              <StackPanel x:Name="RowRescue" Orientation="Horizontal" Margin="0,0,0,10">
+                <TextBox x:Name="TxtRescueBudget" Text="30" Width="56" Height="28" MaxLength="6" TextAlignment="Center" VerticalAlignment="Center" VerticalContentAlignment="Center" FontFamily="{StaticResource Mono}" FontSize="12.5" Padding="4,0"/>
+                <TextBlock x:Name="LblRescueBudget" Foreground="{StaticResource Text}" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                <Border x:Name="InfoRescue" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border>
+              </StackPanel>
               <StackPanel x:Name="RowSound" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkSound" IsChecked="True" Style="{StaticResource Toggle}" Foreground="{StaticResource Text}"/></StackPanel>
               <StackPanel x:Name="RowShutdown" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkShutdown" IsChecked="False" Style="{StaticResource Toggle}" Foreground="{StaticResource Text}"/></StackPanel>
               <!-- Error reports: ask / always / never (HKCU\Software\DiskDuplicator\SendReports), and the reset of the install number -->
@@ -585,6 +591,8 @@
         <TextBlock x:Name="TxtRunTitle" FontSize="24" FontWeight="SemiBold"/>
         <StackPanel Grid.Row="1" Margin="0,8,0,26">
           <TextBlock x:Name="TxtRunStatus" TextWrapping="Wrap" Foreground="{StaticResource Muted}"/>
+          <!-- T25: rescue mode: what has not been read so far; at the end, what was lost -->
+          <TextBlock x:Name="TxtRescue" Visibility="Collapsed" TextWrapping="Wrap" Foreground="{StaticResource Warn}" FontSize="12.5" Margin="0,6,0,0"/>
           <!-- Error report: the question, then the result line. Hidden unless a job failed. -->
           <StackPanel x:Name="ReportRow" Visibility="Collapsed" Margin="0,12,0,0">
             <TextBlock x:Name="TxtReportAsk" Foreground="{StaticResource Text}" TextWrapping="Wrap"/>
@@ -731,6 +739,21 @@
           </Border>
           <Button x:Name="BtnReportClose" Grid.Row="3" Style="{StaticResource Ghost}" HorizontalAlignment="Center" Margin="0,18,0,0"/>
         </Grid>
+      </Border>
+    </Grid>
+
+    <!-- T25: continue an unfinished rescue copy? (or: the source changed since) -->
+    <Grid x:Name="ResumeOverlay" Grid.ColumnSpan="2" Background="#D9141413" Visibility="Collapsed">
+      <Border Background="{StaticResource Card}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="14" Padding="28" Width="500" VerticalAlignment="Center" HorizontalAlignment="Center">
+        <StackPanel>
+          <TextBlock x:Name="TxtResumeTitle" FontSize="19" FontWeight="SemiBold" TextWrapping="Wrap"/>
+          <TextBlock x:Name="TxtResumeBody" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,12,0,22" LineHeight="20"/>
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button x:Name="BtnResumeCancel" Style="{StaticResource Ghost}"/>
+            <Button x:Name="BtnResumeAlt" Style="{StaticResource Ghost}" Margin="10,0,0,0"/>
+            <Button x:Name="BtnResumeMain" Style="{StaticResource Primary}" Margin="10,0,0,0"/>
+          </StackPanel>
+        </StackPanel>
       </Border>
     </Grid>
 
