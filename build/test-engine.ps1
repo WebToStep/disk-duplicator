@@ -1521,6 +1521,61 @@ try {
     Remove-Item "$Dir\y*.out","$Dir\y*.ddup","$Dir\y*.rout",$snap29 -Force -ErrorAction SilentlyContinue
 }
 "      T29 section: $($t29sw.ElapsedMilliseconds) ms"
+
+# --- T30 audit A4 fixes ---
+# Audit A4 of rescue mode: a copy resumed more than once, free space inside a watched volume, map names of targets without a
+# serial number. New hooks: DDUP_TEST_VSS_VOLSTART = bytes: the pretend volume T: starts there (DDUP_TEST_VSS_SNAPFILE then holds
+# the volume only); DDUP_TEST_TARGET_NOSERIAL=1: a file target counts as a disk without a serial number. Unit checks (source-across,
+# warnings, free decisions, names, the choice among several maps) run in rescue-selftest.
+$t30sw = [Diagnostics.Stopwatch]::StartNew()
+$t30hooks = 'DDUP_TEST_RESCUE','DDUP_TEST_MAPDIR','DDUP_TEST_BAD','DDUP_TEST_CANCEL_AT','DDUP_TEST_MARKER','DDUP_TEST_VSS','DDUP_TEST_VSS_SNAPFILE','DDUP_TEST_VSS_NEWFREE','DDUP_TEST_VSS_LOCK','DDUP_TEST_VSS_VOLLEN','DDUP_TEST_VSS_VOLSTART','DDUP_TEST_TARGET_NOSERIAL','DDUP_TEST_SNAP_FAIL','DDUP_TEST_SNAP_FAIL_CODE'
+$maps30 = "$Dir\maps30"
+function Maps30 { @(Get-ChildItem $maps30 -Filter 'rescue-*.map' -ErrorAction SilentlyContinue) }
+function Map30 { if ((Maps30).Count -ne 1) { return '' }; [IO.File]::ReadAllText((Maps30)[0].FullName) }
+function C30($name, [string[]]$more) { $a = @('clone',"`"$src`"","`"$Dir\$name.out`"",'--lang','en','--log',"`"$Dir\$name.log`""); if ($more) { $a += $more }; Run $a }
+function Unset30([string[]]$names) { foreach ($v in $names) { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue } }
+$slice30 = "$Dir\slice30.img"
+$sb30 = New-Object byte[] (30 * $MiB); [Buffer]::BlockCopy($srcBytes, 10 * $MiB, $sb30, 0, 30 * $MiB); [IO.File]::WriteAllBytes($slice30, $sb30); $sb30 = $null
+try {
+    New-Item -ItemType Directory -Force $maps30 | Out-Null
+    $env:DDUP_TEST_RESCUE = '1'; $env:DDUP_TEST_MAPDIR = $maps30; $env:DDUP_TEST_MARKER = 'A'; $env:DDUP_TEST_VSS = '1'
+
+    # Finding 1: three runs. T: is [10, 40) MiB, the media error at 5 MiB lies before it. Run 1 reads [10, 30) MiB of T: from its
+    # snapshot (kept: T: cannot be locked) and is cancelled at 30 MiB. Run 2 locks T:, reads the rest of it live and is cancelled at
+    # 50 MiB. Run 3 reads nothing of T: (only the area at 5 MiB and what lies after 50 MiB) and must still warn.
+    $env:DDUP_TEST_VSS_VOLSTART = "$(10 * $MiB)"; $env:DDUP_TEST_VSS_VOLLEN = "$(30 * $MiB)"; $env:DDUP_TEST_VSS_SNAPFILE = $slice30
+    $env:DDUP_TEST_VSS_LOCK = 'fail'; $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_CANCEL_AT = '31457280'
+    Check 'T30 three runs, run 1: exit 1, the map holds T: as read from a snapshot' (((C30 'z1') -eq 1) -and (Map30).Contains("source-snapread=10485760+31457280:T:`n") -and (Map30).Contains("source-across=`n"))
+    Unset30 'DDUP_TEST_VSS_LOCK','DDUP_TEST_BAD'; $env:DDUP_TEST_CANCEL_AT = '52428800'
+    Check 'T30 three runs, run 2 (reads the rest of T: live, cancelled): exit 1, the map keeps T: in source-across' (((C30 'z1' @('--resume')) -eq 1) -and (Map30).Contains("source-across=10485760+31457280:T:`n"))
+    Unset30 'DDUP_TEST_CANCEL_AT'
+    Check 'T30 three runs, run 3 (reads nothing of T:): warning naming T:, exit 3, data right' (((C30 'z1' @('--resume')) -eq 3) -and (LogHas "$Dir\z1.log" 'Volume T: was copied partly from a snapshot in an earlier run of this copy and partly in a later run') -and ((Hash "$Dir\z1.out") -eq $h))
+    Unset30 'DDUP_TEST_VSS_VOLSTART','DDUP_TEST_VSS_SNAPFILE'
+    Remove-Item "$Dir\z1.out" -ErrorAction SilentlyContinue; Remove-Item "$maps30\*" -Force -ErrorAction SilentlyContinue
+
+    # Finding 2: T: is [0, 40) MiB. Run 1 reads part of it from its snapshot and is cancelled at 30 MiB; the resume finds every
+    # area of T: still to do free in the live bitmap and reads nothing of it. The copy still holds run 1's view of T:: exit 3.
+    $env:DDUP_TEST_VSS_VOLLEN = "$(40 * $MiB)"; $env:DDUP_TEST_VSS_LOCK = 'fail'; $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_CANCEL_AT = '31457280'
+    $env:DDUP_TEST_SNAP_FAIL = '5243000'; $env:DDUP_TEST_SNAP_FAIL_CODE = '23'
+    Check 'T30 free space: run 1 exit 1, the map holds T: as read from a snapshot' (((C30 'z2') -eq 1) -and (Map30).Contains("source-snapread=0+41943040:T:`n"))
+    Unset30 'DDUP_TEST_VSS_LOCK','DDUP_TEST_BAD','DDUP_TEST_CANCEL_AT','DDUP_TEST_SNAP_FAIL','DDUP_TEST_SNAP_FAIL_CODE'; $env:DDUP_TEST_VSS_NEWFREE = "5242880:$(35 * $MiB)"
+    Check 'T30 free space: resume where all of T: left to do is free: warning naming T:, exit 3' (((C30 'z2' @('--resume')) -eq 3) -and (LogHas "$Dir\z2.log" 'Volume T: was copied partly in an earlier run of this copy, from a snapshot, and partly now'))
+    Unset30 'DDUP_TEST_VSS_VOLLEN','DDUP_TEST_VSS_NEWFREE'
+    Remove-Item "$Dir\z2.out" -ErrorAction SilentlyContinue; Remove-Item "$maps30\*" -Force -ErrorAction SilentlyContinue
+
+    # Finding 3: a target without a serial number: the map name carries part of the copy's random token; resume finds it.
+    Unset30 'DDUP_TEST_VSS'
+    $env:DDUP_TEST_TARGET_NOSERIAL = '1'; $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_CANCEL_AT = '31457280'
+    Check 'T30 target without a serial number: exit 1, map named rescue-<id>-<token16>.map' (((C30 'z3') -eq 1) -and ((Maps30).Count -eq 1) -and ((Maps30)[0].Name -match '^rescue-[0-9a-f]{16}-[0-9a-f]{16}\.map$') -and (Test-Path ([IO.Path]::ChangeExtension((Maps30)[0].FullName, '.head'))))
+    Unset30 'DDUP_TEST_BAD','DDUP_TEST_CANCEL_AT'
+    Check 'T30 target without a serial number: resume finds the map, exit 0, identical, map deleted' (((C30 'z3' @('--resume')) -eq 0) -and ((Hash "$Dir\z3.out") -eq $h) -and ((Maps30).Count -eq 0))
+    Remove-Item "$Dir\z3.out" -ErrorAction SilentlyContinue
+} finally {
+    Unset30 $t30hooks
+    Remove-Item $maps30 -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item "$Dir\z*.out",$slice30 -Force -ErrorAction SilentlyContinue
+}
+"      T30 section: $($t30sw.ElapsedMilliseconds) ms"
 # The release exe has no test hooks. Every hook of the test build is an environment variable named DDUP_TEST_<something> (the prefix
 # covers all of them), and the strings of a .NET assembly are stored as UTF-16 (ASCII is checked as well, for names in resources).
 $relPath = Join-Path (Split-Path $PSScriptRoot) 'dist\DiskDuplicator.exe'

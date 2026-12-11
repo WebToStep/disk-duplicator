@@ -101,7 +101,8 @@ namespace DiskDuplicator
             RescueSession s = Session();
             s.EarlierSnap.Add(new VolExtent(0, 100, "T:")); s.EarlierLive.Add(new VolExtent(200, 100, "U:")); s.EarlierLive.Add(new VolExtent(0, 100, "T:"));
             JobContext c = Ctx();
-            expect("t29 across: nothing read now, no warning", RescueRun.AcrossRuns(s, delegate(long a, long n0) { return 0; }, c) == 0 && c.Warnings.Count == 0);
+            // T30: an extent an earlier run read unguarded (U:) is warned whether or not this run reads it.
+            expect("t29 across: nothing read now, only the unguarded one warned", RescueRun.AcrossRuns(s, delegate(long a, long n0) { return 0; }, c) == 1 && c.Warnings.Count == 1 && c.Warnings[0] == L.F("warn.vss.earlier.live", "U:"));
             c = Ctx();
             int n = RescueRun.AcrossRuns(s, delegate(long a, long n0) { return 1; }, c);
             expect("t29 across: one warning per extent read again (" + n + ")", n == 2 && c.Warnings.Count == 2 && c.Warnings[0] == L.F("warn.vss.across.snap", "T:") && c.Warnings[1] == L.F("warn.vss.across.live", "U:"));
@@ -109,7 +110,8 @@ namespace DiskDuplicator
             s.Mixed.Add("T:");
             expect("t29 across: a volume already warned as mixed is not warned twice", RescueRun.AcrossRuns(s, delegate(long a, long n0) { return 1; }, c) == 1 && c.Warnings.Count == 1 && c.Warnings[0].Contains("U:"));
             c = Ctx();
-            expect("t29 across: an extent not read now stays clean", RescueRun.AcrossRuns(s, delegate(long a, long n0) { return a == 0 ? 1 : 0; }, c) == 0);
+            s.EarlierLive.Clear();
+            expect("t29 across: an extent read from a snapshot and not read now stays clean", RescueRun.AcrossRuns(s, delegate(long a, long n0) { return a == 0 ? 0 : 1; }, c) == 0);
             // Matched by extent, not by name: another name for the same extent is still caught.
             s.Mixed.Clear(); s.EarlierLive.Clear(); s.EarlierSnap.Clear(); s.EarlierSnap.Add(new VolExtent(4096, 100, ""));
             c = Ctx();
@@ -127,7 +129,7 @@ namespace DiskDuplicator
                     src.ReadChunk(0, b, b.Length);
                     expect("t29 watch: a read beside the extent is not counted", src.ReadFrom(1L << 20, 1L << 20) == 0);
                     src.ReadChunk(1L << 20, b, 4096);
-                    expect("t29 watch: a read of the extent is counted without any volume", src.ReadFrom(1L << 20, 1L << 20) == 4096);
+                    expect("t29 watch: a read of the extent is counted without any volume", src.ReadFrom(1L << 20, 1L << 20) >= 4096);     // T30: the decision and the device read both count
                     src.ForgetReads();
                     expect("t29 watch: ForgetReads starts it again", src.ReadFrom(1L << 20, 1L << 20) == 0);
                 }
