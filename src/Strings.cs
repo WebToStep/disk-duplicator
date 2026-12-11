@@ -525,6 +525,16 @@ namespace DiskDuplicator
             A("resume.changed.safe", "Starting over is the safe choice.", "Безопаснее начать заново.");
             A("resume.anyway", "Continue anyway", "Всё равно продолжить");
             A("resume.checking", "Looking for an unfinished copy…", "Поиск незавершённого копирования…");
+            // T27: anonymous usage statistics
+            A("stats.title", "Anonymous usage statistics", "Анонимная статистика использования");
+            A("stats.notice", "Disk Duplicator sends anonymous usage statistics: that the program was started, the result of each operation, the Windows version. No disk, file or personal data. You can turn this off in Options.",
+                              "Disk Duplicator отправляет анонимную статистику использования: что программа запущена, результат каждой операции, версию Windows. Никаких данных о дисках, файлах и личных данных. Отключить можно в Параметрах.");
+            A("stats.ok", "OK", "OK");
+            A("stats.off", "Turn off", "Отключить");
+            A("opt.stats", "Send anonymous usage statistics", "Отправлять анонимную статистику использования");
+            A("hint.stats", "Sent when the program starts: a random installation number (not the one of error reports), the program version, the Windows version and edition, the interface language. Sent once after each operation: its kind (backup, restore, clone, check), the result (done, done with data loss, failed, cancelled, disk disconnected, crash), the error code if there is one, and short technical flags (error type, options that were on, bus type such as USB or NVMe, roughly how much data could not be read). Never sent: disk, file or folder names, volume labels, serial numbers, disk models, sizes, user or computer name, message texts. The server stores no IP addresses. Nothing is sent before the notice at the first start was answered. On the command line: --no-stats, or the environment variable DISKDUPLICATOR_NO_STATS=1.",
+                              "Отправляется при запуске программы: случайный номер установки (не тот, что у отчётов об ошибках), версия программы, версия и редакция Windows, язык интерфейса. После каждой операции отправляется один раз: её вид (копия, восстановление, клонирование, проверка), результат (готово, готово с потерей данных, ошибка, отмена, диск отключился, сбой программы), код ошибки, если он есть, и короткие технические пометки (тип ошибки, включённые параметры, тип шины, например USB или NVMe, примерно сколько данных не удалось прочитать). Никогда не отправляются: имена дисков, файлов и папок, метки томов, серийные номера, модели и размеры дисков, имя пользователя и компьютера, тексты сообщений. Сервер не хранит IP-адреса. До ответа на уведомление при первом запуске ничего не отправляется. В командной строке: --no-stats или переменная среды DISKDUPLICATOR_NO_STATS=1.");
+            A("hint.resetid.stats", "The number of the usage statistics is reset too.", "Номер статистики использования тоже сбрасывается.");
         }
 
         public static string T(string key)

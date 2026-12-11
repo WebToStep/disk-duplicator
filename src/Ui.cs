@@ -174,6 +174,7 @@ namespace DiskDuplicator
                 }
             };
             if (Program.DemoDonate && donateOk) donateOverlay.Visibility = Visibility.Visible;
+            if (Program.DemoStatsNotice) Get<FrameworkElement>("StatsOverlay").Visibility = Visibility.Visible;     // T27: frame of the first-run notice
 
             rowRescue = Get<FrameworkElement>("RowRescue"); txtRescueBudget = Get<TextBox>("TxtRescueBudget"); lblRescueBudget = Get<TextBlock>("LblRescueBudget");
             txtRescue = Get<TextBlock>("TxtRescue");
@@ -482,7 +483,10 @@ namespace DiskDuplicator
             Get<TextBlock>("LblReports").Text = L.T("opt.reports");
             radReportsAsk.Content = L.T("opt.reports.ask"); radReportsAlways.Content = L.T("opt.reports.always"); radReportsNever.Content = L.T("opt.reports.never");
             Get<FrameworkElement>("InfoReports").ToolTip = L.T("hint.reports");
-            Get<Button>("BtnResetId").Content = L.T("opt.resetid"); Get<FrameworkElement>("InfoResetId").ToolTip = L.T("hint.resetid");
+            Get<Button>("BtnResetId").Content = L.T("opt.resetid"); Get<FrameworkElement>("InfoResetId").ToolTip = L.T("hint.resetid") + " " + L.T("hint.resetid.stats");
+            Get<CheckBox>("ChkStats").Content = L.T("opt.stats"); Get<FrameworkElement>("InfoStats").ToolTip = L.T("hint.stats");
+            Get<TextBlock>("TxtStatsTitle").Text = L.T("stats.title"); Get<TextBlock>("TxtStatsBody").Text = L.T("stats.notice");
+            Get<Button>("BtnStatsOk").Content = L.T("stats.ok"); Get<Button>("BtnStatsOff").Content = L.T("stats.off");
             Get<TextBlock>("TxtResetDone").Text = "";
             tglSound.Content = L.T("run.tgl.sound"); tglShutdown.Content = L.T("run.tgl.shutdown");
             btnBrowseSrc.Content = L.T("btn.browse"); btnBrowseDst.Content = L.T("btn.browse");
@@ -1456,6 +1460,7 @@ namespace DiskDuplicator
             bool lost = !cancelled && err == null && ctx != null && ctx.DataLost;       // T25: data lost, or the copy may be inconsistent
             string endName = lost ? "Danger" : warned ? "Warn" : "Good";
             DiagLog.EndJob(cancelled ? null : err, cancelled, ctx);
+            Stats.JobEnded(runSpec, ctx, err, cancelled);       // T27: one anonymous event per job (nothing unless statistics are on)
             if (cancelled)
             {
                 SetTaskbar(System.Windows.Shell.TaskbarItemProgressState.None, 0);
@@ -1591,10 +1596,38 @@ namespace DiskDuplicator
             radReportsNever.Checked += delegate { SetReportSetting("never"); };
             Get<Button>("BtnResetId").Click += delegate
             {
-                if (!Program.Demo) { try { ErrorReport.ResetInstallId(); } catch (Exception) { } }
+                if (!Program.Demo) { try { ErrorReport.ResetInstallId(); } catch (Exception) { } try { Stats.ResetId(); } catch (Exception) { } }
                 Get<TextBlock>("TxtResetDone").Text = L.T("opt.resetid.done");
             };
             reportSettingReady = true;
+            // T27: the statistics switch writes StatsOn at once; screenshots show it on and change nothing
+            CheckBox chkStats = Get<CheckBox>("ChkStats");
+            chkStats.IsChecked = Program.Demo || Stats.Enabled;
+            chkStats.Click += delegate { if (!Program.Demo) Stats.Enabled = chkStats.IsChecked == true; };
+        }
+
+        /// <summary>
+        /// T27: at the start of the window. The first time (the notice was never answered) a card explains the statistics and nothing is sent
+        /// until it is answered: OK keeps them on and sends the start ping, Turn off switches them off. Afterwards the ping goes out at once.
+        /// </summary>
+        public void StartStats()
+        {
+            try
+            {
+                if (Program.Demo) return;
+                if (Stats.NoticeAcknowledged) { Stats.Ping(); return; }
+                FrameworkElement ov = Get<FrameworkElement>("StatsOverlay");
+                Button ok = Get<Button>("BtnStatsOk"), off = Get<Button>("BtnStatsOff");
+                ok.Click += delegate { Stats.AcknowledgeNotice(); ov.Visibility = Visibility.Collapsed; Stats.Ping(); };
+                off.Click += delegate
+                {
+                    Stats.Enabled = false; Stats.AcknowledgeNotice(); ov.Visibility = Visibility.Collapsed;
+                    Get<CheckBox>("ChkStats").IsChecked = false;
+                };
+                ov.Visibility = Visibility.Visible;
+                ok.Focus();
+            }
+            catch (Exception) { }
         }
 
         void SetReportSetting(string how)
