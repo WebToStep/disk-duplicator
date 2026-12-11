@@ -1,0 +1,12 @@
+name = "disk-duplicator-stats"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "disk-duplicator-stats"
+database_id = "c398d1fb-cb04-482a-b30f-8ebc481d7481"
+
+[observability]
+enabled = true
