@@ -29,6 +29,8 @@ namespace DiskDuplicator
         // T24: the health of the source disk as the command line read it before the job (the window notes it in DiagLog instead).
         public bool HealthRead;
         public int HealthStatus = -1, HealthScore = -1;
+        // T26: the job runs from the command line (messages may name its options); false: the window (the default).
+        public bool FromCli;
     }
 
     internal sealed class JobContext
@@ -92,6 +94,17 @@ namespace DiskDuplicator
 
         /// <summary>T22: the job finished, but data was lost or the copy may be inconsistent (command line exit code 3).</summary>
         public bool DataLost { get { RescueResult r = Rescue; return r != null && (r.HasLoss || r.Inconsistent); } }
+
+        /// <summary>
+        /// T26: a job that did not enter rescue mode finished, but its copy may be inconsistent (a volume read live with neither a
+        /// lock nor a snapshot): a result is attached so that the exit code (3) and the RESULT line say so.
+        /// </summary>
+        public void MarkInconsistent(string why)
+        {
+            if (Rescue == null) Rescue = new RescueResult();
+            Rescue.AddInconsistent(why);
+            DiagLog.Warn("result: the copy may be inconsistent: " + why);
+        }
 
         /// <summary>The lines that close the log of a job that finished with warnings; empty without warnings.</summary>
         public List<string> WarningSummary()
@@ -201,7 +214,7 @@ namespace DiskDuplicator
                 string refused = RescueTestHooks.TargetRefusal();
                 if (refused != null) { DiagLog.Warn("target refused by the protection rules (test hook): " + refused); throw new IOException(refused); }
 #endif
-                return DiskTarget.OpenFile(spec.Target, required);
+                return DiskTarget.OpenFile(spec.Target, required, resume, delegate { RescueSession.ForgetTarget(spec, null); });
             }
             DiskInfo d = CheckTargetDisk(spec);
             ctx.Secrets.AddDisk(d);
@@ -209,7 +222,9 @@ namespace DiskDuplicator
             if (d.Size < required) throw new IOException(L.F("err.small", Fmt.Size(d.Size), Fmt.Size(required)));
             ctx.Log(L.F("log.target", d.Title, Fmt.Size(d.Size)));
             if (d.Size > required && !spec.Grow) ctx.Log(L.T("log.larger"));
-            return DiskTarget.OpenDisk(d, spec.TargetId ?? DiskIdentity.Of(d), sectorSize, required, spec.Grow, resume, ctx.Log);
+            // T26 (F4): a new job to this target ends every interrupted rescue copy to it: its maps are deleted before the target
+            // is erased, and sector 0 (the marker of such a copy) is zeroed before anything else is written.
+            return DiskTarget.OpenDisk(d, spec.TargetId ?? DiskIdentity.Of(d), sectorSize, required, spec.Grow, resume, ctx.Log, delegate { RescueSession.ForgetTarget(spec, spec.TargetId ?? DiskIdentity.Of(d)); });
         }
 
         /// <summary>
@@ -575,6 +590,12 @@ namespace DiskDuplicator
                 src.ReportFallbacks(ctx);
                 if (src.BadBytes > 0) ctx.Warn(L.F("log.bad", Fmt.Size(src.BadBytes)));
                 if (rescue != null) rescue.Report();
+                else
+                {
+                    // T26: a volume read live with neither a lock nor a snapshot (the warning was given when it was opened).
+                    string why = src.UnguardedWhy(false);
+                    if (why != null) ctx.MarkInconsistent(why);
+                }
             }
             finally
             {
@@ -698,6 +719,9 @@ namespace DiskDuplicator
                 if (dst.Verified) ctx.Log(L.F("log.gone.verified", reconnects));
                 else ctx.Warn(L.F("log.gone.noverify", reconnects));
             }
+            // T26: a volume read live with neither a lock nor a snapshot (the warning was given when it was opened).
+            string why = src.UnguardedWhy(false);
+            if (why != null) ctx.MarkInconsistent(why);
         }
 
         /// <summary>Restores an image. With openTarget == null it only verifies the image.</summary>

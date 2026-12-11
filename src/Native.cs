@@ -236,6 +236,12 @@ namespace DiskDuplicator
         /// <summary>An error that the table leaves to the question whether the device still answers (31, 121, 995).</summary>
         public static bool DecidedByAnswer(int code) { return Array.IndexOf(AskDevice, code) >= 0; }
 
+        /// <summary>
+        /// T26 (F9): a failure of IOCTL_STORAGE_CHECK_VERIFY that only says the driver does not support the request: 1
+        /// INVALID_FUNCTION, 50 NOT_SUPPORTED. RawDevice.Answers then asks for the length instead; any other code is no answer.
+        /// </summary>
+        public static bool CheckVerifyUnsupported(int code) { return code == 1 || code == 50; }
+
         public static bool IsGone(int code) { return Classify(code) == IoClass.Gone; }
 
         /// <summary>The error code says the device is gone, or a tolerant read found that the device no longer answers.</summary>
@@ -368,6 +374,7 @@ namespace DiskDuplicator
         public static readonly int TransientReadMs = (int)Env("DDUP_TEST_TRANSIENT_MS", -1);  // each injected transient read failure "took" this long
         public static readonly bool NoAnswer = Env("DDUP_TEST_NO_ANSWER", 0) != 0;            // a source asked after an error does not answer
         public static readonly int FailFlushCode = (int)Env("DDUP_TEST_FAIL_FLUSH", 0);       // FlushFileBuffers fails with this Windows error
+        public static readonly int AnswerMs = (int)Env("DDUP_TEST_ANSWER_MS", -1);            // T26: asking the device after a media error "took" this long
 
         /// <summary>A source read of n bytes at offset o is to fail (DDUP_TEST_FAIL_READ, ..._LEN).</summary>
         public static bool FailsRead(long o, int n) { return FailReadAt >= 0 && FailReadAt < o + n && FailReadAt + FailReadLen > o; }
@@ -661,14 +668,22 @@ namespace DiskDuplicator
             try { ReadAt(offset, buf, bufOffset, count); }
             catch (RawIOException e)
             {
+                // T26 (F7): the question after the error takes time as well (a disk that hangs for seconds); it counts into the budget.
+                int t0 = Environment.TickCount;
                 TolerantRead.Judge(e, Answers);         // throws unless the failed range would have become zeros
-                throw new MediaErrorException(e);
+                int asked = Environment.TickCount - t0;
+#if VERIFYTEST
+                if (TestHooks.AnswerMs >= 0) asked = TestHooks.AnswerMs;
+#endif
+                throw new MediaErrorException(e, asked);
             }
         }
 
         /// <summary>
         /// After an error only: does the device still answer? IOCTL_STORAGE_CHECK_VERIFY, then IOCTL_DISK_GET_LENGTH_INFO, which
-        /// must give the length the device had when it was opened. A plain file always answers. Never throws.
+        /// must give the length the device had when it was opened. T26 (F9): a failed CHECK_VERIFY falls through to the length
+        /// query only when the driver does not support the request (DeviceErrors.CheckVerifyUnsupported); any other failure means
+        /// the device does not answer. A plain file always answers. Never throws.
         /// </summary>
         public bool Answers()
         {
@@ -682,9 +697,9 @@ namespace DiskDuplicator
                 if (!Native.Ioctl(Handle, Native.IOCTL_STORAGE_CHECK_VERIFY))
                 {
                     int err = Marshal.GetLastWin32Error();
-                    // The device is gone, or the question itself timed out or failed: no answer. Any other refusal (the request
-                    // not supported by the driver, for one) leaves the decision to the length query.
-                    if (DeviceErrors.IsGone(err) || DeviceErrors.DecidedByAnswer(err)) return false;
+                    // Only a driver that does not know the request leaves the decision to the length query; any other failure
+                    // (the device gone, the question timed out or failed, anything unknown) is no answer.
+                    if (!DeviceErrors.CheckVerifyUnsupported(err)) return false;
                 }
                 byte[] len = new byte[8];
                 if (!Native.IoctlOut(Handle, Native.IOCTL_DISK_GET_LENGTH_INFO, len)) return false;

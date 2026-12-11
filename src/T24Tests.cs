@@ -141,18 +141,20 @@ namespace DiskDuplicator
             Expect("window: the chunk holds the data, zeros at the lost sectors", same);
             Expect("window: the rest of the disk is untouched", map.Bytes(RState.Untried) == size - MiB);
 
-            // Budget 0: no time for failed reads; a failure leaves the next skip size unread (zeros), as pass 1 does.
+            // Budget 0: no time for failed reads; a failure leaves the next skip unread (zeros), as pass 1 does. T26: the skip is
+            // the largest size (64 MiB) at once.
             FakeSource g = new FakeSource();
             g.Bad.Add(new long[] { 2 * MiB, 2 * MiB + 10, 5 });
-            RescueMap m2 = new RescueMap(size);
+            long size2 = 128 * MiB;
+            RescueMap m2 = new RescueMap(size2);
             RescueJob r2 = new RescueJob(g, m2, Ctx(), 0);
             Expect("budget 0: no time left", !r2.BudgetLeft);
             RescueSink none = delegate(long o, byte[] b, int bo, int n) { };
             r2.Pass1Range(none, rbuf, 2 * MiB, 3 * MiB);
-            Expect("budget 0: the failed chunk and the 1 MiB after it unread", m2.Bytes(RState.Unread) == 2 * MiB && m2.Ranges(RState.Unread, 0, size)[0][0] == 2 * MiB);
+            Expect("budget 0: the failed chunk and the 64 MiB after it unread", m2.Bytes(RState.Unread) == 65 * MiB && m2.Ranges(RState.Unread, 0, size2)[0][0] == 2 * MiB);
             r2.Pass1Range(none, rbuf, 3 * MiB, 4 * MiB);
             Expect("budget 0: the skipped chunk is not read", g.Reads.Count == 1);
-            r2.Pass1Range(none, rbuf, 4 * MiB, 5 * MiB);
+            r2.Pass1Range(none, rbuf, 67 * MiB, 68 * MiB);
             Expect("budget 0: reading goes on after the skip", g.Reads.Count == 2 && m2.Bytes(RState.Copied) == MiB);
         }
 

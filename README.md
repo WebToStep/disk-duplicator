@@ -215,14 +215,16 @@ Everything on the target disk is replaced.
 
 ### Snapshots and a failing source disk
 
-A snapshot (VSS) keeps the volume as it was by saving every later change to it, so a snapshot makes the source disk **write** - which a failing disk should not be asked to do. So:
+A snapshot (VSS) keeps the volume as it was by saving every later change to it, so a snapshot makes the source disk **write** - which a failing disk should not be asked to do. A snapshot is therefore avoided or removed, but only where a **lock** of the volume can take its place: a locked volume cannot change while it is read. So:
 
 - **Windows deletes a snapshot by itself** (for example, when it runs out of room for it): the job stops with a message. Nothing is mixed in silently.
-- **A clone meets a damaged area** and switches to rescue mode: the program deletes the snapshots itself and the copy goes on. Each volume that had a snapshot is **locked** until the job ends, and its list of used clusters is read again; areas that were taken for free space before but are in use now are copied after all. A volume that cannot be locked (it is in use, such as the system volume) is read as it is, with a warning.
-- **A volume read partly from its snapshot and partly directly** gets one warning, and the clone ends with exit code 3: the copy of that volume may be inconsistent. A volume read entirely one way gets no such warning.
-- **If the health of the source disk is bad** (the status "bad", or a score in the red band, as shown in the window), no snapshots are made at all, for a clone or a backup, and the log says why. A clone locks the volumes instead; a backup reads them as they are. A disk whose health was not read in this session is treated as before. Resuming an interrupted clone does not make snapshots either.
+- **A clone or a backup meets a damaged area** and switches to rescue mode: each volume that has a snapshot is **locked** first; once the lock holds, the program deletes the snapshot itself and the copy goes on. The list of used clusters of the volume is read again; areas that were taken for free space before but are in use now are copied after all. A volume that cannot be locked (it is in use, such as the system volume) **keeps its snapshot** and is still read from it; the log says so.
+- **A volume read partly from its snapshot and partly directly** gets one warning, and the job ends with exit code 3: the copy of that volume may be inconsistent. A volume read entirely one way gets no such warning. A resumed clone keeps this warning when an earlier run of the same copy read a volume both ways.
+- **If the health of the source disk is bad** (the status "bad", or a score in the red band, as shown in the window or read by the command line before the job), each volume is locked instead of getting a snapshot, for a clone and for a backup, and the log says why. A volume that cannot be locked gets its snapshot as usual. A disk whose health was not read is treated as before. Resuming an interrupted clone does not make snapshots: it locks the volumes.
+- **A volume read with neither a lock nor a snapshot** (its lock and its snapshot both failed on a disk in bad health, a resumed clone could not lock it, or a snapshot failed before the job switched to rescue mode) gets a warning, and the job ends with exit code 3: its copy may be inconsistent. A snapshot that fails on a healthy disk, with no rescue mode, keeps the old outcome: a warning, exit code 0.
 - **A locked volume cannot be used by other programs** until the job ends; the log tells which volumes are locked, and they are released however the job ends.
 - **Resuming** a copy whose first run read volumes through snapshots almost always finds the source "changed", because Windows kept writing to it; the message explains this.
+- **A new job to the same target** (a fresh clone or a restore) ends an interrupted rescue copy to it: its saved progress is deleted and the first sector of the target is cleared before anything else is written, so that copy cannot be resumed onto other data.
 
 ### A target larger than the source
 
