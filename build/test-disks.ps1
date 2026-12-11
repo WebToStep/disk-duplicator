@@ -275,7 +275,7 @@ public static class DdRaw {
         $cluster = (Get-CimInstance Win32_Volume | Where-Object { $_.DeviceID -eq $svol }).BlockSize
         $ext = (fsutil file queryextents "$($sroot)random.bin") -join "`n"
         $badAt = -1; $lcn = -1; $clusters = 0; $fstart = 0
-        if ($ext -match 'VCN:\s*0x([0-9a-fA-F]+)\s+Clusters:\s*0x([0-9a-fA-F]+)\s+LCN:\s*0x([0-9a-fA-F]+)') {
+        if ($ext -match 'VCN:\s*0x([0-9a-fA-F]+)\s+[^:\s]+:\s*0x([0-9a-fA-F]+)\s+LCN:\s*0x([0-9a-fA-F]+)') {
             $clusters = [Convert]::ToInt64($Matches[2], 16); $lcn = [Convert]::ToInt64($Matches[3], 16)
             if ([long]$cluster * $clusters -ge 7MB) { $fstart = [long]$sp.Offset + $lcn * $cluster; $badAt = [long]([math]::Ceiling(($fstart + 4MB) / 1MB) * 1MB) }
         }
