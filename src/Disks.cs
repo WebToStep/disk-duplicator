@@ -654,6 +654,9 @@ namespace DiskDuplicator
             }
         }
 
+        /// <summary>Where the BadBytes are: { disk offset, length } of every area replaced with zeros, ascending.</summary>
+        public List<long[]> BadRanges { get { return disk.BadRanges; } }
+
         public static DiskSource OpenFile(string path)
         {
             DiskSource s = new DiskSource();
@@ -926,10 +929,11 @@ namespace DiskDuplicator
             if (ex is EndOfStreamException) return reachesEnd ? SnapshotError.Tail : SnapshotError.Other;
             Win32Exception w = ex as Win32Exception;
             if (w == null) return SnapshotError.Other;
-            int c = w.NativeErrorCode;
-            if (DeviceErrors.IsGone(c)) return SnapshotError.Lost;
-            // 23 CRC, 25 SEEK, 27 SECTOR_NOT_FOUND, 1117 IO_DEVICE: a damaged place of the disk, the same under the snapshot and on the disk.
-            if (c == 23 || c == 25 || c == 27 || c == 1117) return SnapshotError.Medium;
+            // The shared table (DeviceErrors.Classify): a media error is a damaged place of the disk, the same under the snapshot and
+            // on the disk. 31 / 121 / 995 are Unknown there, so Other: read from the disk only while the snapshot still exists.
+            IoClass k = DeviceErrors.Classify(w.NativeErrorCode);
+            if (k == IoClass.Gone) return SnapshotError.Lost;
+            if (k == IoClass.Media) return SnapshotError.Medium;
             return SnapshotError.Other;
         }
 

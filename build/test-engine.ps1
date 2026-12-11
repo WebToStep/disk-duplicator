@@ -592,6 +592,72 @@ if (-not (Test-Path $rel)) { $rel = Join-Path $PSScriptRoot 'DiskDuplicator.exe'
 $rb2 = [IO.File]::ReadAllBytes($rel)
 Check 'T20 release exe contains no DDUP_TEST strings' (-not ([Text.Encoding]::ASCII.GetString($rb2).Contains('DDUP_TEST')) -and -not ([Text.Encoding]::Unicode.GetString($rb2).Contains('DDUP_TEST')))
 # --- end T20 ---
+# --- T21 io errors ---
+# One I/O error layer. Transient errors are repeated first; what is left is classified: media error (23 25 27 30 1117 1127)
+# on a device that answers -> zeros; device gone, or a device that does not answer -> the job fails as "disk gone";
+# 31 / 121 / 995 are decided by the answer; anything else -> the job fails. Limits: a failed read over 10 s or 16 bad sectors
+# in a row give up the rest of the 64 KiB piece. Hooks (test build only):
+#   DDUP_TEST_FAIL_READ_LEN = bytes from DDUP_TEST_FAIL_READ that fail (default 1); DDUP_TEST_FAIL_READ_MS = how long the
+#   injected failure "took" (no real wait); DDUP_TEST_TRANSIENT_MS = the same for an injected transient failure;
+#   DDUP_TEST_NO_ANSWER = 1: the source does not answer when asked after an error; DDUP_TEST_FAIL_FLUSH = Windows error of every flush.
+# 5 MiB + 120 lies in random data; its sector starts at 5242880.
+$t21hooks = 'DDUP_TEST_FAIL_READ','DDUP_TEST_FAIL_READ_CODE','DDUP_TEST_FAIL_READ_LEN','DDUP_TEST_FAIL_READ_MS','DDUP_TEST_NO_ANSWER','DDUP_TEST_FAIL_FLUSH','DDUP_TEST_TRANSIENT_READ','DDUP_TEST_TRANSIENT_READ_TIMES','DDUP_TEST_TRANSIENT_MS','DDUP_TEST_RETRY_MS'
+$srcBytes = [IO.File]::ReadAllBytes($src)
+function HashZeroed([long]$off, [int]$len) {
+    $c = [byte[]]$srcBytes.Clone(); [Array]::Clear($c, $off, $len)
+    $sha = [Security.Cryptography.SHA256]::Create(); [BitConverter]::ToString($sha.ComputeHash($c)).Replace('-', '')
+}
+function T21Clone($name) { Run @('clone',"`"$src`"","`"$Dir\$name.out`"",'--lang','en','--log',"`"$Dir\$name.log`"") }
+$t21sw = [Diagnostics.Stopwatch]::StartNew()
+try {
+    Check 'T21 io-selftest: table, tolerant read rules and limits, messages' (((Run @('io-selftest','--log',"`"$Dir\io1.log`"")) -eq 0) -and (LogHas "$Dir\io1.log" 'selftest OK'))
+    $env:DDUP_TEST_TRANSIENT_READ = '0'; $env:DDUP_TEST_TRANSIENT_READ_TIMES = '2'; $env:DDUP_TEST_TRANSIENT_MS = '8000'; $env:DDUP_TEST_RETRY_MS = '1'
+    $env:DDUP_TEST_FAIL_READ = '0'; $env:DDUP_TEST_FAIL_READ_CODE = '23'; $env:DDUP_TEST_FAIL_READ_MS = '100'; $env:DDUP_TEST_FAIL_FLUSH = '1784'
+    Check 'T21 io-selftest on a file: last attempt timed, FlushStrict throws, Flush does not' (((Run @('io-selftest',"`"$src`"",'--log',"`"$Dir\io2.log`"")) -eq 0) -and (LogHas "$Dir\io2.log" 'selftest OK'))
+    foreach ($v in $t21hooks) { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue }
+    $env:DDUP_TEST_FAIL_FLUSH = '1784'
+    Check 'T21 flush refused by the target: clone still succeeds, identical (Flush stays soft)' (((T21Clone 'n0') -eq 0) -and ((Hash "$Dir\n0.out") -eq $h))
+    Remove-Item Env:\DDUP_TEST_FAIL_FLUSH
+
+    $env:DDUP_TEST_FAIL_READ = '5243000'; $env:DDUP_TEST_FAIL_READ_CODE = '23'
+    $z512 = HashZeroed 5242880 512
+    Check 'T21 media error, device answers: clone succeeds with warning, only that sector zero' (((T21Clone 'n1') -eq 0) -and (LogMatch "$Dir\n1.log" 'Warnings \(1\):\s+- Unreadable areas replaced with zeros: 512 B') -and ((Hash "$Dir\n1.out") -eq $z512))
+    Check 'T21 media error, device answers: backup succeeds with warning' (((Run @('backup',"`"$src`"","`"$Dir\n1.ddup`"",'--lang','en','--log',"`"$Dir\n1b.log`"")) -eq 0) -and (LogHas "$Dir\n1b.log" 'Unreadable areas replaced with zeros: 512 B'))
+    $env:DDUP_TEST_NO_ANSWER = '1'
+    Check 'T21 media error, device does not answer: clone fails as disk gone, no zeros' (((T21Clone 'n2') -eq 1) -and (LogHas "$Dir\n2.log" $hint) -and (LogHas "$Dir\n2.log" 'no longer answered') -and -not (LogHas "$Dir\n2.log" 'Unreadable areas replaced'))
+    Check 'T21 error message: Win32 code and byte offset' (LogHas "$Dir\n2.log" 'Windows error code 23, byte offset 5242880.')
+    Check 'T21 media error, device does not answer: backup fails, no image' (((Run @('backup',"`"$src`"","`"$Dir\n2.ddup`"",'--lang','en','--log',"`"$Dir\n2b.log`"")) -eq 1) -and -not (Test-Path "$Dir\n2.ddup") -and -not (Test-Path "$Dir\n2.ddup.partial") -and (LogHas "$Dir\n2b.log" $hint))
+    Remove-Item Env:\DDUP_TEST_NO_ANSWER
+    $env:DDUP_TEST_FAIL_READ_CODE = '87'
+    Check 'T21 unknown error (87), device answers: clone fails, not as disk gone, no zeros' (((T21Clone 'n3') -eq 1) -and (LogHas "$Dir\n3.log" 'not a known sign of a damaged sector') -and (LogHas "$Dir\n3.log" 'Windows error code 87') -and -not (LogHas "$Dir\n3.log" $hint) -and -not (LogHas "$Dir\n3.log" 'Unreadable areas replaced'))
+    foreach ($code in '31','121','995') {
+        $env:DDUP_TEST_FAIL_READ_CODE = $code
+        Check "T21 error $code, device answers: bad sector, zeros, success" (((T21Clone "n4_$code") -eq 0) -and (LogHas "$Dir\n4_$code.log" 'Unreadable areas replaced with zeros: 512 B') -and ((Hash "$Dir\n4_$code.out") -eq $z512))
+        $env:DDUP_TEST_NO_ANSWER = '1'
+        Check "T21 error $code, device does not answer: disk gone, no zeros" (((T21Clone "n5_$code") -eq 1) -and (LogHas "$Dir\n5_$code.log" $hint) -and -not (LogHas "$Dir\n5_$code.log" 'Unreadable areas replaced'))
+        Remove-Item Env:\DDUP_TEST_NO_ANSWER
+    }
+    $env:DDUP_TEST_FAIL_READ_CODE = '433'
+    Check 'T21 device gone by code (433): fails as before, code and offset in the message' (((T21Clone 'n6') -eq 1) -and (LogHas "$Dir\n6.log" $hint) -and (LogHas "$Dir\n6.log" 'Windows error code 433, byte offset 5242880.'))
+
+    # limits: 16 bad sectors in a row (20 failing from the piece start) give up the 64 KiB piece; 15 do not
+    $env:DDUP_TEST_FAIL_READ = '5242880'; $env:DDUP_TEST_FAIL_READ_CODE = '27'; $env:DDUP_TEST_FAIL_READ_LEN = '10240'
+    Check 'T21 16 bad sectors in a row: rest of the 64 KiB piece zero-filled, counted' (((T21Clone 'n7') -eq 0) -and (LogMatch "$Dir\n7.log" 'replaced with zeros: 64[.,]0 KB') -and ((Hash "$Dir\n7.out") -eq (HashZeroed 5242880 65536)))
+    $env:DDUP_TEST_FAIL_READ_LEN = '7680'
+    Check 'T21 15 bad sectors in a row: only they are zero-filled' (((T21Clone 'n8') -eq 0) -and (LogMatch "$Dir\n8.log" 'replaced with zeros: 7[.,]5 KB') -and ((Hash "$Dir\n8.out") -eq (HashZeroed 5242880 7680)))
+    Remove-Item Env:\DDUP_TEST_FAIL_READ_LEN
+    # limits: a failed read that "took" over 10 s (simulated, no real wait) gives up the 64 KiB piece; 9 s does not
+    $env:DDUP_TEST_FAIL_READ = '5243000'; $env:DDUP_TEST_FAIL_READ_CODE = '23'; $env:DDUP_TEST_FAIL_READ_MS = '12000'
+    Check 'T21 failed read over 10 s: the 64 KiB piece zero-filled unread' (((T21Clone 'n9') -eq 0) -and (LogMatch "$Dir\n9.log" 'replaced with zeros: 64[.,]0 KB') -and ((Hash "$Dir\n9.out") -eq (HashZeroed 5242880 65536)))
+    $env:DDUP_TEST_FAIL_READ_MS = '9000'
+    Check 'T21 failed read of 9 s: sector by sector as usual' (((T21Clone 'n10') -eq 0) -and (LogHas "$Dir\n10.log" 'replaced with zeros: 512 B') -and ((Hash "$Dir\n10.out") -eq $z512))
+    Remove-Item Env:\DDUP_TEST_FAIL_READ; Remove-Item Env:\DDUP_TEST_FAIL_READ_CODE; Remove-Item Env:\DDUP_TEST_FAIL_READ_MS
+
+    # the transient repeat comes before classification: a device that would not answer is never asked, nothing is lost
+    $env:DDUP_TEST_TRANSIENT_READ = '5243000'; $env:DDUP_TEST_TRANSIENT_READ_TIMES = '2'; $env:DDUP_TEST_RETRY_MS = '20'; $env:DDUP_TEST_NO_ANSWER = '1'
+    Check 'T21 transient error repeated before classification: clone identical, no zeros' (((T21Clone 'n11') -eq 0) -and ((Hash "$Dir\n11.out") -eq $h) -and -not (LogHas "$Dir\n11.log" 'Unreadable areas replaced'))
+} finally { foreach ($v in $t21hooks) { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue } }
+"      T21 section: $($t21sw.ElapsedMilliseconds) ms"
 
 "--- log of first backup ---"; Get-Content "$Dir\a.log"
 "FAILED: $fail"
