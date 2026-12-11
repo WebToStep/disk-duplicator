@@ -14,6 +14,24 @@ namespace DiskDuplicator
     // on the rest of the job is the rescue copy (RescueRun): a map of the source (RescueMap), three passes (RescueJob), a map
     // file kept only for states the target has confirmed (RescueSession), and resume (RescueSession.Check / ProbeClone).
 
+    // T23: snapshots and locks of a failing source.
+    //
+    // A VSS snapshot is held by copy-on-write: every write Windows makes to the volume is first copied to the shadow storage, so
+    // a snapshot WRITES to the disk it protects, and so does making one. On a failing disk that is not wanted. The rules:
+    //  A. Windows deleted the snapshot by itself: the job stops with SnapshotLostException, as before. Also in rescue mode.
+    //  B. The program itself removes the snapshots when rescue mode starts (DiskSource.LeaveSnapshots): the copy continues. Each
+    //     volume that had a snapshot is locked (FSCTL_LOCK_VOLUME, no dismount) until the job ends; its cluster bitmap is read again
+    //     from the locked live volume; areas that the snapshot bitmap called free (skipped) and the new bitmap calls used go back
+    //     to "untried" (RescueRun.Requeue, one pass with the map's ordered ranges, no rescan). A volume that cannot be locked (in
+    //     use, the system volume) is read live without the lock, with a warning.
+    //  C. A volume read partly from its snapshot and partly directly: one warning (ctx.Warn) with the volume's name, and the result
+    //     counts as possibly inconsistent (RescueResult.Inconsistent, exit code 3). A volume read entirely one way gets none.
+    //  D. A source whose health is bad gets no snapshots at all (clone and backup); a clone locks its volumes instead (as in B).
+    //     The same for a resumed clone, which is rescue mode from its first read. Unknown health: as before.
+    //  E. A locked volume is unavailable to other programs: the log says so when the lock is taken; the locks are released when the
+    //     source is disposed (every way a job ends).
+    //  G. Resuming a copy whose first run used snapshots: the markers say "changed" almost always; the refusal says why.
+
     /// <summary>A media error of the source in rescue mode: a damaged place of a device that still answers. Never zero-filled.</summary>
     internal sealed class MediaErrorException : IOException
     {
@@ -321,7 +339,8 @@ namespace DiskDuplicator
         public long BadBytes, BudgetBytes, Largest, CopiedBytes, FreeBytes;
         public int Areas;
         public List<long[]> Losses = new List<long[]>();
-        public bool Inconsistent;       // resumed although the source had changed: the copy may be inconsistent
+        public bool Inconsistent;       // the copy may be inconsistent: resumed although the source had changed, or a volume was read partly from a snapshot (T23)
+        public string InconsistentWhy = "the source changed between runs";      // for the diagnostic log
         public string MapPath;
         public long Lost { get { return BadBytes + BudgetBytes; } }
         public bool HasLoss { get { return Lost > 0; } }
@@ -337,24 +356,30 @@ namespace DiskDuplicator
     /// </summary>
     internal static class SourceMarkers
     {
-        public static string Query(List<VolumeInfo> vols)
+        public static string Query(List<VolumeInfo> vols) { return Query(vols, null); }
+
+        /// <summary>
+        /// held: the volume handle this process keeps locked for a volume (T23), or null. A locked volume cannot be opened a second
+        /// time, so its markers are read through the locking handle.
+        /// </summary>
+        public static string Query(List<VolumeInfo> vols, Func<string, SafeFileHandle> held)
         {
             SortedDictionary<string, string> m = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (vols != null)
                 foreach (VolumeInfo v in vols)
                 {
                     if (v.FileSystem != "NTFS" || string.IsNullOrEmpty(v.Name) || m.ContainsKey(v.Name)) continue;
-                    m[v.Name] = One(v);
+                    m[v.Name] = One(v, held != null ? held(v.Name) : null);
                 }
             return Join(m);
         }
 
-        static string One(VolumeInfo v)
+        static string One(VolumeInfo v, SafeFileHandle given)
         {
-            SafeFileHandle h = null;
+            SafeFileHandle h = given;
             try
             {
-                h = Native.CreateFileW(v.Name.TrimEnd('\\'), Native.GENERIC_READ, Native.SHARE_RW, IntPtr.Zero, Native.OPEN_EXISTING, 0, IntPtr.Zero);
+                if (h == null) h = Native.CreateFileW(v.Name.TrimEnd('\\'), Native.GENERIC_READ, Native.SHARE_RW, IntPtr.Zero, Native.OPEN_EXISTING, 0, IntPtr.Zero);
                 if (h.IsInvalid) return "?";
                 byte[] nt = new byte[128], u = new byte[128];
                 bool ntOk = Native.IoctlOut(h, Native.FSCTL_GET_NTFS_VOLUME_DATA, nt);
@@ -369,7 +394,7 @@ namespace DiskDuplicator
                 return "?";
             }
             catch (Exception) { return "?"; }
-            finally { if (h != null) h.Dispose(); }
+            finally { if (h != null && h != given) h.Dispose(); }
         }
 
         static SortedDictionary<string, string> Parse(string s)
@@ -795,6 +820,7 @@ namespace DiskDuplicator
         public byte[] Head;
         public int HeadMode;            // 1 the first chunk was read whole, 2 it is put together piece by piece (sector for sector copy)
         public bool Resumed, SourceChanged, Unconfirmed;
+        public bool Snapshots;          // T23: the first run read volumes through snapshots (Windows kept writing to them meanwhile)
         public string Markers = "";     // change markers of the source volumes (SourceMarkers)
         public DiskTarget Target;
         public DiskSource Source;
@@ -1047,6 +1073,7 @@ namespace DiskDuplicator
             sb.Append("source-size=").Append(Size.ToString(CultureInfo.InvariantCulture)).Append('\n');
             sb.Append("source-markers=").Append(OneLine(Markers)).Append('\n');
             sb.Append("source-changed=").Append(SourceChanged ? "yes" : "no").Append('\n');
+            sb.Append("source-snapshots=").Append(Snapshots ? "yes" : "no").Append('\n');
             sb.Append("target=").Append(OneLine(TargetText)).Append('\n');
             sb.Append("target-key=").Append(OneLine(TargetKey)).Append('\n');
             sb.Append("target-token=").Append(Token).Append('\n');
@@ -1164,6 +1191,7 @@ namespace DiskDuplicator
             s.TargetText = Get(h, "target"); s.TargetKey = Get(h, "target-key");
             s.Markers = Get(h, "source-markers");
             s.SourceChanged = Get(h, "source-changed") == "yes";
+            s.Snapshots = Get(h, "source-snapshots") == "yes";
             s.Token = Get(h, "target-token");
             s.Samples = Get(h, "target-samples");
             s.Grow = Get(h, "grow") == "yes";
@@ -1408,6 +1436,15 @@ namespace DiskDuplicator
                 }
                 MarkFree(map, pos, off);
             }
+            // T23, rule B: the snapshots are removed now (they write to the failing disk), the volumes locked, the bitmaps read again
+            // from the live volumes; what the snapshot bitmaps called free but the live ones call used is read after all.
+            rs.Snapshots = src.UsedSnapshots;
+            if (src.LeaveSnapshots(ctx))
+            {
+                long requeued = Requeue(map, firstLen, src.UsedRuns);
+                DiagLog.Info("rescue: the bitmaps were read again from the live volumes: " + requeued + " bytes skipped as free before are used now and go back to untried");
+                if (requeued > 0) ctx.Log(L.F("log.vss.requeued", Fmt.Size(requeued)));
+            }
             rs.Map = map;
             if (head != null) { rs.Head = head; rs.HeadMode = 1; }
             else { rs.Head = new byte[firstLen]; rs.HeadMode = 2; ctx.Log(L.T("log.rescue.notable")); }
@@ -1447,8 +1484,9 @@ namespace DiskDuplicator
             if (!rc.Ok) throw new IOException(L.F("err.rescue.cannot", rc.Reason));
             if (rc.SourceChanged && !spec.ResumeChanged)
             {
-                DiagLog.Warn("resume: refused: the source changed and --resume-changed was not given; nothing was written");
-                throw new IOException(L.T("err.rescue.changed"));
+                DiagLog.Warn("resume: refused: the source changed and --resume-changed was not given; nothing was written" +
+                             (rc.Session.Snapshots ? " (the first run read volumes through snapshots, so a change is to be expected)" : ""));
+                throw new IOException(L.T(rc.Session.Snapshots ? "err.rescue.changedsnap" : "err.rescue.changed"));
             }
             RescueSession rs = rc.Session;
             long size = src.Length;
@@ -1481,16 +1519,27 @@ namespace DiskDuplicator
             }
         }
 
-        /// <summary>A resumed copy: free space of the earlier run that may hold data now (this run's bitmaps) is copied after all.</summary>
-        static void Revalidate(RescueMap map, DiskSource src, int firstLen)
+        /// <summary>
+        /// Free space (skipped as free) from <paramref name="from"/> on that the given bitmaps call used is set back to untried. One
+        /// pass over the ordered free ranges, each looked up once (usedRuns: the used parts of [a, b), ascending); the map is
+        /// changed in ascending order, which is cheap. Returns the bytes set back.
+        /// </summary>
+        internal static long Requeue(RescueMap map, long from, Func<long, long, List<long[]>> usedRuns)
         {
             long n = 0;
-            foreach (long[] f in map.Ranges(RState.Free, firstLen, map.Size))
-                foreach (long[] u in src.UsedRuns(f[0], f[1]))
+            foreach (long[] f in map.Ranges(RState.Free, from, map.Size))
+                foreach (long[] u in usedRuns(f[0], f[1]))
                 {
                     map.Set(u[0], u[1] - u[0], RState.Untried);
                     n += u[1] - u[0];
                 }
+            return n;
+        }
+
+        /// <summary>A resumed copy: free space of the earlier run that may hold data now (this run's bitmaps) is copied after all.</summary>
+        static void Revalidate(RescueMap map, DiskSource src, int firstLen)
+        {
+            long n = Requeue(map, firstLen, src.UsedRuns);
             DiagLog.Info("resume: free space re-checked against this run's allocation bitmaps: " + n + " bytes classed free before may hold data now and are copied");
         }
 
@@ -1647,6 +1696,18 @@ namespace DiskDuplicator
                          r.Areas + " areas, largest " + r.Largest + " bytes; failed-read time " + rj.SpentMs + " ms; target reconnects " + reconnects);
             ctx.Log(L.F("log.clonesummary", Fmt.Size(r.CopiedBytes), Fmt.Size(r.FreeBytes)));
             src.ReportFallbacks(ctx);
+            // T23, rule C: a volume read partly from its snapshot and partly directly may be inconsistent.
+            List<string> mixed = src.MixedVolumes();
+            foreach (string v in mixed)
+            {
+                ctx.Warn(L.F("warn.vss.mixed", v));
+                DiagLog.Warn("result: volume " + v + " was read partly from its snapshot and partly directly from the disk; the copy of this volume may be inconsistent");
+            }
+            if (mixed.Count > 0)
+            {
+                r.Inconsistent = true;
+                r.InconsistentWhy = rs.SourceChanged ? "the source changed between runs; a volume was read partly from a snapshot and partly directly" : "a volume was read partly from a snapshot and partly directly";
+            }
             if (r.HasLoss)
             {
                 if (rs.SaveFinal()) r.MapPath = rs.MapPath;
@@ -1666,7 +1727,7 @@ namespace DiskDuplicator
                 if (dst.Verified) ctx.Log(L.F("log.gone.verified", reconnects));
                 else ctx.Warn(L.F("log.gone.noverify", reconnects));
             }
-            if (r.Inconsistent)
+            if (rs.SourceChanged)
             {
                 ctx.Warn(L.T("warn.rescue.inconsistent"));
                 DiagLog.Warn("result: the source changed between runs; the copy may be inconsistent");
@@ -1726,7 +1787,8 @@ namespace DiskDuplicator
     /// </summary>
     internal sealed class RescueTestFaults
     {
-        readonly List<long[]> bad = new List<long[]>();     // { offset, length, ms }
+        readonly List<long[]> bad = new List<long[]>();     // { offset, length, ms, failed once }
+        bool once;                                          // T23: DDUP_TEST_BAD_ONCE=1: a range fails the first read touching it only
         long lostAt = -1;
         int code = 23;
         bool lost;
@@ -1741,12 +1803,13 @@ namespace DiskDuplicator
                 foreach (string part in b.Split(','))
                 {
                     string[] p = part.Split(':');
-                    long[] r = new long[3];
+                    long[] r = new long[4];
                     for (int i = 0; i < p.Length && i < 3; i++) r[i] = long.Parse(p[i], CultureInfo.InvariantCulture);
                     f.bad.Add(r);
                 }
             if (!string.IsNullOrEmpty(l)) f.lostAt = long.Parse(l, CultureInfo.InvariantCulture);
             f.code = (int)RescueTestHooks.Long("DDUP_TEST_BAD_CODE", 23);
+            f.once = Environment.GetEnvironmentVariable("DDUP_TEST_BAD_ONCE") == "1";
             return f;
         }
 
@@ -1765,7 +1828,13 @@ namespace DiskDuplicator
             err = 0; ms = 0;
             if (lost || (lostAt >= 0 && off + n > lostAt)) { lost = true; err = 1167; return true; }
             foreach (long[] r in bad)
-                if (off < r[0] + r[1] && off + n > r[0]) { err = code; ms = (int)r[2]; return true; }
+                if (off < r[0] + r[1] && off + n > r[0])
+                {
+                    if (once && r[3] != 0) continue;
+                    r[3] = 1;
+                    err = code; ms = (int)r[2];
+                    return true;
+                }
             return false;
         }
 

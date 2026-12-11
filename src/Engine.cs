@@ -148,12 +148,20 @@ namespace DiskDuplicator
 
         static DiskSource OpenSource(JobSpec spec, JobContext ctx)
         {
-            if (!IsDisk(spec.Source)) return DiskSource.OpenFile(spec.Source);
+            // T23, rule D: a failing source (or a resumed copy) gets no snapshots, which write to it; the user is told why.
+            if (!IsDisk(spec.Source))
+            {
+                SnapshotPlan fp = SnapshotPlan.For(spec, -1);
+                if (fp.Why.Length > 0) ctx.Log(L.T(fp.Why));
+                return DiskSource.OpenFile(spec.Source, fp, ctx.Log);
+            }
             DiskInfo d = FindDisk(spec.Source, spec.SourceId);
             ctx.Secrets.AddDisk(d);
             DiagLog.Disk("source", d);
             ctx.Log(L.F("log.source", d.Title, Fmt.Size(d.Size)));
-            return DiskSource.OpenDisk(d, spec.Vss, spec.Vss && spec.Smart, ctx.Log);
+            SnapshotPlan plan = SnapshotPlan.For(spec, d.Number);
+            if (plan.Why.Length > 0) ctx.Log(L.T(plan.Why));
+            return DiskSource.OpenDisk(d, spec.Vss, spec.Vss && spec.Smart, ctx.Log, plan);
         }
 
         /// <summary>

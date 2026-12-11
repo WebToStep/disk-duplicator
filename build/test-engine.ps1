@@ -764,5 +764,130 @@ try {
 }
 "      T22 section: $($t22sw.ElapsedMilliseconds) ms"
 
+# --- T23 vss ---
+# Snapshots and locks of a failing source. A plain file stands for a disk with one NTFS volume "T:" that has a "snapshot":
+#   DDUP_TEST_VSS=1; DDUP_TEST_VSS_SNAPFILE = a file with the content of the snapshot (it differs from the live file);
+#   DDUP_TEST_VSS_OLDFREE / DDUP_TEST_VSS_NEWFREE = offset:length,... free areas of the bitmap of the snapshot / of the live volume;
+#   DDUP_TEST_VSS_LOCK=fail: the volume cannot be locked; DDUP_TEST_HEALTH=bad|caution|ok: the health of the source disk;
+#   DDUP_TEST_BAD_ONCE=1: the bad areas fail on the first read only (a read error that goes away); DDUP_TEST_SNAP_FAIL: as in the snapshot section.
+$t23sw = [Diagnostics.Stopwatch]::StartNew()
+$t23hooks = 'DDUP_TEST_VSS','DDUP_TEST_VSS_SNAPFILE','DDUP_TEST_VSS_OLDFREE','DDUP_TEST_VSS_NEWFREE','DDUP_TEST_VSS_LOCK','DDUP_TEST_HEALTH','DDUP_TEST_BAD_ONCE','DDUP_TEST_BAD','DDUP_TEST_SNAP_FAIL','DDUP_TEST_SNAP_FAIL_CODE','DDUP_TEST_SNAP_GONE','DDUP_TEST_RESCUE','DDUP_TEST_MAPDIR','DDUP_TEST_CANCEL_AT','DDUP_TEST_MARKER'
+function V23($name, [string[]]$more) { $a = @('clone',"`"$src`"","`"$Dir\$name.out`"",'--lang','en','--log',"`"$Dir\$name.log`""); if ($more) { $a += $more }; Run $a }
+function Fill([byte]$v, [int]$n) { $f = New-Object byte[] $n; $f[0] = $v; $k = 1; while ($k -lt $n) { $c = [Math]::Min($k, $n - $k); [Buffer]::BlockCopy($f, 0, $f, $k, $c); $k += $c }; , $f }
+function HashOf([byte[]]$bytes) { $sha = [Security.Cryptography.SHA256]::Create(); [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') }
+function Patched($patches) {      # @(offset, length, value) ...: the source with these areas replaced (value 0: zeros)
+    $c = [byte[]]$srcBytes.Clone()
+    foreach ($p in $patches) { $f = Fill ([byte]$p[2]) ([int]$p[1]); [Buffer]::BlockCopy($f, 0, $c, [int]$p[0], [int]$p[1]) }
+    , $c
+}
+function Count($f, $s) { if (-not (Test-Path $f)) { return 0 }; ([IO.File]::ReadAllText($f, [Text.Encoding]::UTF8).Split(@($s), [StringSplitOptions]::None).Count) - 1 }
+function CanOpenExclusively($f) { try { $x = [IO.File]::Open($f, 'Open', 'ReadWrite', 'None'); $x.Close(); $true } catch { $false } }
+$MiB = 1048576
+$snap = "$Dir\snap.img"
+[IO.File]::WriteAllBytes($snap, (Patched @(,@($MiB, $MiB, 0xAA))))        # the snapshot shows the old state: 0xAA in [1, 2) MiB
+$hSnap = Hash $snap
+$hLive = HashOf (Patched @(,@((2 * $MiB), (2 * $MiB), 0)))                # [2, 4) MiB free per bitmap: not copied (zeros)
+$hHealthy = HashOf (Patched @(@($MiB, $MiB, 0xAA), @((2 * $MiB), (2 * $MiB), 0)))     # the snapshot, free chunks of its bitmap not copied
+$hMixed = HashOf (Patched @(@($MiB, $MiB, 0xAA), @((2 * $MiB), $MiB, 0)))  # first 5 MiB from the snapshot, free [2, 3) MiB zeros, the rest live
+$hLive4 = HashOf (Patched @(,@((2 * $MiB), $MiB, 0)))                      # all live; [2, 3) MiB are free per the live bitmap
+$t23maps = "$Dir\maps23"
+function Maps23 { @(Get-ChildItem $t23maps -Filter 'rescue-*.map' -ErrorAction SilentlyContinue) }
+try {
+    New-Item -ItemType Directory -Force $t23maps | Out-Null
+    $env:DDUP_TEST_RESCUE = '1'; $env:DDUP_TEST_MAPDIR = $t23maps; $env:DDUP_TEST_VSS = '1'; $env:DDUP_TEST_VSS_SNAPFILE = $snap
+    $env:DDUP_TEST_VSS_OLDFREE = "$(2 * $MiB):$(2 * $MiB)"
+
+    # Healthy source, no media error: as before. Snapshot made and read, bitmap from the snapshot, no lock, no rescue mode.
+    Check 'T23 healthy: exit 0, image is the snapshot (free chunks of its bitmap skipped), snapshot made' (((V23 'v1') -eq 0) -and ((Hash "$Dir\v1.out") -eq $hHealthy) -and (LogHas "$Dir\v1.log" 'Creating a snapshot of volume T:'))
+    $d = LastDiag
+    Check 'T23 healthy: no lock, no rescue mode, no warnings' (-not (LogHas "$Dir\v1.log" 'locked') -and -not (LogHas "$Dir\v1.log" 'Rescue mode') -and -not (LogHas "$Dir\v1.log" 'inconsistent') -and -not $d.Contains('locked until') -and $d.Contains('RESULT: ok;'))
+    Remove-Item "$Dir\v1.out"
+
+    # B: a media error in the ordinary phase; the program deletes the snapshot itself, locks the volume, reads the bitmap again.
+    # [2, 4) MiB were free in the snapshot's bitmap (skipped); the live bitmap says [3, 4) MiB are used: they are copied after all.
+    $env:DDUP_TEST_VSS_NEWFREE = "$(2 * $MiB):$MiB"
+    $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_BAD_ONCE = '1'; $env:DDUP_TEST_SNAP_FAIL = '5243000'; $env:DDUP_TEST_SNAP_FAIL_CODE = '23'
+    Check 'T23 snapshot dropped by the program: the copy goes on, nothing lost, exit 3 because the volume is mixed' (((V23 'v2') -eq 3) -and (LogHas "$Dir\v2.log" 'Rescue mode') -and (LogHas "$Dir\v2.log" 'is deleted') -and -not (LogHas "$Dir\v2.log" 'Windows deleted the snapshot'))
+    Check 'T23 mixed: image = snapshot before the error, live bitmap and data after it' ((Hash "$Dir\v2.out") -eq $hMixed)
+    $d = LastDiag
+    Check 'T23 mixed: one warning naming the volume, result may be inconsistent' (((Count "$Dir\v2.log" 'was read partly from a snapshot and partly directly') -eq 2) -and $d.Contains('warnings 1;') -and $d.Contains('RESULT: partial: 0 bytes lost in 0 areas, the copy may be inconsistent (a volume was read partly from a snapshot and partly directly)'))
+    Check 'T23 volume locked until the end (told in the log), unlocked in the end, bytes re-queued logged' ((LogHas "$Dir\v2.log" 'Volume T: is locked until the end of the job') -and $d.Contains('locked until the job ends') -and $d.Contains('T: - unlocked') -and $d.Contains('1048576 bytes skipped as free before are used now') -and (LogHas "$Dir\v2.log" 'are in use now and are copied after all'))
+    Check 'T23 snapshot dropped: diag says who removed it' ($d.Contains('the program removes the snapshot of volume T: itself'))
+    Remove-Item "$Dir\v2.out"; ClearMaps
+
+    # The volume cannot be locked (in use): warned, read live, the bitmap is read anyway; same data, one more warning.
+    $env:DDUP_TEST_VSS_LOCK = 'fail'
+    Check 'T23 lock fails: copy goes on, warning, exit 3' (((V23 'v3') -eq 3) -and (LogHas "$Dir\v3.log" 'could not be locked') -and -not (LogHas "$Dir\v3.log" 'is locked until') -and ((Hash "$Dir\v3.out") -eq $hMixed))
+    $d = LastDiag
+    Check 'T23 lock fails: two warnings (not locked, mixed), diag has the failed lock' ($d.Contains('warnings 2;') -and $d.Contains('not locked; it is read while Windows may be writing'))
+    Remove-Item "$Dir\v3.out"; ClearMaps; Remove-Item Env:\DDUP_TEST_VSS_LOCK
+
+    # An unmixed volume: the error is in the very first chunk, nothing was read from the snapshot. No warning, exit 0, all data live.
+    $env:DDUP_TEST_BAD = '100:10:5'; $env:DDUP_TEST_SNAP_FAIL = '100'
+    Check 'T23 error before anything was read from the snapshot: no mixed warning, exit 0, image is the live data' (((V23 'v4') -eq 0) -and ((Hash "$Dir\v4.out") -eq $hLive4) -and -not (LogHas "$Dir\v4.log" 'partly') -and (LogHas "$Dir\v4.log" 'is deleted') -and (LastDiag).Contains('RESULT: ok;'))
+    Remove-Item "$Dir\v4.out"; ClearMaps
+
+    # A: Windows deleted the snapshot by itself: the job stops, as before, also when rescue mode would have started.
+    $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_SNAP_FAIL = '4194400'; $env:DDUP_TEST_SNAP_FAIL_CODE = '433'
+    Check 'T23 snapshot lost (error 433): job stops, no rescue mode, no lock' (((V23 'v5') -eq 1) -and (LogHas "$Dir\v5.log" 'Windows deleted the snapshot of volume T:') -and -not (LogHas "$Dir\v5.log" 'Rescue mode') -and -not (LogHas "$Dir\v5.log" 'locked') -and (LastDiag).Contains('SnapshotLost'))
+    Remove-Item "$Dir\v5.out" -ErrorAction SilentlyContinue; ClearMaps
+    $env:DDUP_TEST_SNAP_FAIL_CODE = '31'; $env:DDUP_TEST_SNAP_GONE = '1'
+    Check 'T23 snapshot gone after a read error: job stops, as before' (((V23 'v5') -eq 1) -and (LogHas "$Dir\v5.log" 'Windows deleted the snapshot of volume T:') -and -not (LogHas "$Dir\v5.log" 'Rescue mode'))
+    Remove-Item "$Dir\v5.out" -ErrorAction SilentlyContinue; ClearMaps; Remove-Item Env:\DDUP_TEST_SNAP_GONE; Remove-Item Env:\DDUP_TEST_SNAP_FAIL; Remove-Item Env:\DDUP_TEST_SNAP_FAIL_CODE
+
+    # D: bad health: no snapshot for a clone, the volume is locked instead, its live bitmap is used; a media error is rescue mode as usual.
+    $env:DDUP_TEST_HEALTH = 'bad'; $env:DDUP_TEST_VSS_NEWFREE = "$(2 * $MiB):$(2 * $MiB)"; $env:DDUP_TEST_BAD = $bad
+    Check 'T23 bad health, clone: no snapshot, volume locked, one line why, rescue copy exact (exit 0)' (((V23 'v6') -eq 0) -and ((Hash "$Dir\v6.out") -eq $hLive) -and (LogHas "$Dir\v6.log" 'health of the source disk is bad') -and (LogHas "$Dir\v6.log" 'Volume T: is locked until the end of the job') -and -not (LogHas "$Dir\v6.log" 'Creating a snapshot') -and (LogHas "$Dir\v6.log" 'Rescue mode'))
+    $d = LastDiag
+    Check 'T23 bad health, clone: diag has no snapshot, no mixed, lock and unlock' (-not $d.Contains('snapshot of volume T: created') -and -not $d.Contains('partly') -and $d.Contains('T: - unlocked') -and $d.Contains('RESULT: ok;'))
+    Remove-Item "$Dir\v6.out"; ClearMaps
+    $env:DDUP_TEST_VSS_LOCK = 'fail'
+    Check 'T23 bad health, clone, volume cannot be locked: warned, read live, same data' (((V23 'v7') -eq 0) -and (LogHas "$Dir\v7.log" 'could not be locked') -and ((Hash "$Dir\v7.out") -eq $hLive) -and (LastDiag).Contains('RESULT: ok with warnings (1)'))
+    Remove-Item "$Dir\v7.out"; ClearMaps; Remove-Item Env:\DDUP_TEST_VSS_LOCK
+    Remove-Item Env:\DDUP_TEST_BAD; Remove-Item Env:\DDUP_TEST_BAD_ONCE
+    $a = @('backup',"`"$src`"","`"$Dir\v8.ddup`"",'--no-compress','--lang','en','--log',"`"$Dir\v8.log`"")
+    Check 'T23 bad health, backup: no snapshot, no lock, one line why, image holds the live data in full' (((Run $a) -eq 0) -and (LogHas "$Dir\v8.log" 'health of the source disk is bad') -and -not (LogHas "$Dir\v8.log" 'Creating a snapshot') -and -not (LogHas "$Dir\v8.log" 'locked') -and ((Run @('restore',"`"$Dir\v8.ddup`"","`"$Dir\v8.out`"")) -eq 0) -and ((Hash "$Dir\v8.out") -eq $h))
+    Remove-Item "$Dir\v8.out", "$Dir\v8.ddup"
+    $env:DDUP_TEST_HEALTH = 'caution'
+    Check 'T23 caution is not bad: snapshot made as before (clone)' (((V23 'v9') -eq 0) -and (LogHas "$Dir\v9.log" 'Creating a snapshot of volume T:') -and -not (LogHas "$Dir\v9.log" 'health of the source disk is bad') -and ((Hash "$Dir\v9.out") -eq $hHealthy))
+    Remove-Item "$Dir\v9.out"
+    Remove-Item Env:\DDUP_TEST_HEALTH
+    $a = @('backup',"`"$src`"","`"$Dir\v10.ddup`"",'--no-compress','--lang','en','--log',"`"$Dir\v10.log`"")
+    Check 'T23 health unknown, backup: snapshot made as before' (((Run $a) -eq 0) -and (LogHas "$Dir\v10.log" 'Creating a snapshot of volume T:') -and ((Run @('restore',"`"$Dir\v10.ddup`"","`"$Dir\v10.out`"")) -eq 0) -and ((Hash "$Dir\v10.out") -eq $hHealthy))
+    Remove-Item "$Dir\v10.out", "$Dir\v10.ddup"
+
+    # E and G: a job cancelled in rescue mode keeps its map and releases the lock; resuming after the source "changed" is refused with the
+    # reason; the resumed run makes no snapshot, locks the volume, and finishes with the right data.
+    Remove-Item Env:\DDUP_TEST_VSS_SNAPFILE; Remove-Item Env:\DDUP_TEST_VSS_OLDFREE; Remove-Item Env:\DDUP_TEST_VSS_NEWFREE
+    $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_SNAP_FAIL = '5243000'; $env:DDUP_TEST_SNAP_FAIL_CODE = '23'; $env:DDUP_TEST_CANCEL_AT = '31457280'; $env:DDUP_TEST_MARKER = 'A'
+    Check 'T23 cancelled in rescue mode after the snapshot was dropped: exit 1, map kept' (((V23 'v11') -eq 1) -and (LogHas "$Dir\v11.log" 'run the same clone with --resume') -and ((Maps23).Count -eq 1))
+    $d = LastDiag
+    Check 'T23 cancelled: lock taken once, released once; map remembers the snapshots' (((Count "$Dir\v11.log" 'is locked until the end of the job') -eq 1) -and $d.Contains('T: - unlocked') -and ([IO.File]::ReadAllText((Maps23)[0].FullName)).Contains('source-snapshots=yes'))
+    Remove-Item Env:\DDUP_TEST_CANCEL_AT; Remove-Item Env:\DDUP_TEST_SNAP_FAIL; Remove-Item Env:\DDUP_TEST_SNAP_FAIL_CODE
+    $h11 = Hash "$Dir\v11.out"
+    $env:DDUP_TEST_MARKER = 'B'
+    Check 'T23 resume after snapshots: refused, the message says why, nothing written' (((V23 'v11' @('--resume')) -eq 1) -and (LogHas "$Dir\v11.log" 'The source was changed') -and (LogHas "$Dir\v11.log" 'through snapshots while Windows kept writing') -and ((Hash "$Dir\v11.out") -eq $h11))
+    $env:DDUP_TEST_MARKER = 'A'
+    Check 'T23 resume: no snapshot made, volume locked, exit 3 (lost area), data right' (((V23 'v11' @('--resume')) -eq 3) -and (LogHas "$Dir\v11.log" 'Resuming a copy of a failing disk: no snapshots') -and -not (LogHas "$Dir\v11.log" 'Creating a snapshot') -and (LogHas "$Dir\v11.log" 'is locked until the end of the job') -and ((Hash "$Dir\v11.out") -eq $hBad))
+    $d = LastDiag
+    Check 'T23 resume: lock released at the end, no mixed warning' ($d.Contains('T: - unlocked') -and -not $d.Contains('partly'))
+    Remove-Item "$Dir\v11.out"; ClearMaps
+    # Without snapshots in the first run the message stays the one of release 2.4.
+    Remove-Item Env:\DDUP_TEST_VSS; $env:DDUP_TEST_CANCEL_AT = '31457280'; $env:DDUP_TEST_MARKER = 'A'
+    [void](V23 'v12'); Remove-Item Env:\DDUP_TEST_CANCEL_AT; $env:DDUP_TEST_MARKER = 'B'
+    Check 'T23 resume refused without snapshots in the first run: no sentence about snapshots' (((V23 'v12' @('--resume')) -eq 1) -and (LogHas "$Dir\v12.log" 'The source was changed') -and -not (LogHas "$Dir\v12.log" 'through snapshots'))
+    Remove-Item "$Dir\v12.out" -ErrorAction SilentlyContinue; ClearMaps
+
+    # Unit checks: grades, plans, the re-queue (one lookup per range, linear time), locks and their release, volume bookkeeping.
+    $stCode = Run @('vss-selftest',"`"$Dir`"",'--log',"`"$Dir\vst.log`"")
+    Get-Content "$Dir\vst.log" | Where-Object { $_ -match '^(FAIL|      )' }
+    Check 'T23 vss self-test: grades, plans, re-queue, lock release, mixed volumes, locked bitmap' (($stCode -eq 0) -and (LogHas "$Dir\vst.log" 'selftest OK'))
+} finally {
+    foreach ($v in $t23hooks) { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue }
+    Remove-Item $t23maps -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item "$Dir\v*.out","$Dir\v*.ddup","$snap" -Force -ErrorAction SilentlyContinue
+}
+"      T23 section: $($t23sw.ElapsedMilliseconds) ms"
+
 "--- log of first backup ---"; Get-Content "$Dir\a.log"
 "FAILED: $fail"

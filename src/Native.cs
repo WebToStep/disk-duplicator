@@ -18,6 +18,7 @@ namespace DiskDuplicator
         public const uint OPEN_ALWAYS = 4;
 
         public const uint FSCTL_LOCK_VOLUME = 0x00090018;
+        public const uint FSCTL_UNLOCK_VOLUME = 0x0009001C;        // T23
         public const uint FSCTL_DISMOUNT_VOLUME = 0x00090020;
         public const uint FSCTL_GET_NTFS_VOLUME_DATA = 0x00090064;
         public const uint FSCTL_GET_VOLUME_BITMAP = 0x0009006F;
@@ -151,6 +152,12 @@ namespace DiskDuplicator
             int ret;
             return DeviceIoControl(h, code, null, 0, null, 0, out ret, IntPtr.Zero);
         }
+
+        /// <summary>T23: FSCTL_LOCK_VOLUME on an open volume handle (no dismount). While the lock is held, nothing else can open files there.</summary>
+        public static bool LockVolume(SafeFileHandle h) { return Ioctl(h, FSCTL_LOCK_VOLUME); }
+
+        /// <summary>T23: releases the lock of the handle (closing the handle does the same).</summary>
+        public static bool UnlockVolume(SafeFileHandle h) { return Ioctl(h, FSCTL_UNLOCK_VOLUME); }
 
         public static bool IoctlOut(SafeFileHandle h, uint code, byte[] output)
         {
