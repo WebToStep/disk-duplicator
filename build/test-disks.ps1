@@ -225,6 +225,14 @@ public static class DdRaw {
         # Folders of this section: the maps of the program (never on a test disk) and its diagnostic logs.
         $mapDir = Join-Path $Dir 'maps'; $diagDir = Join-Path $Dir 'diag'
         New-Item -ItemType Directory $mapDir, $diagDir | Out-Null
+        # Takes the disk of one of this script's own VHDs offline (Windows then mounts no volume of it, writes no metadata to it and
+        # the program has no mounted volume to read live or to lock). Raw access by the program and by this script still works.
+        function Set-Offline($n, $what) {
+            Assert-Ours $n
+            Set-Disk -Number $n -IsOffline $true
+            Start-Sleep -Seconds 1
+            Log "      disk $n ($what) offline: $((Get-Disk -Number $n).IsOffline)"
+        }
         function Reset-Hooks {
             Get-ChildItem Env: | Where-Object { $_.Name -like 'DDUP_TEST_*' } | ForEach-Object { Remove-Item "Env:\$($_.Name)" }
             $env:DDUP_TEST_MAPDIR = $mapDir; $env:DDUP_TEST_LOGDIR = $diagDir
@@ -293,6 +301,7 @@ public static class DdRaw {
         ClearMaps; Reset-Hooks
         New-Vhd $b
         $ns = Attach $a -ReadOnly; $nd = Attach $b
+        Set-Offline $nd 'target'        # no mounting of the new volume by Windows before the byte comparison
         Set-BadRange $badAt 1MB
         $c = RunLogged 'rescue1' @('clone', "disk:$ns", "disk:$nd", '--yes', '--no-vss')
         Reset-Hooks
@@ -313,9 +322,11 @@ public static class DdRaw {
         ClearMaps; Reset-Hooks
         New-Vhd $c2; New-Vhd $b
         $ns = Attach $a -ReadOnly; $nd = Attach $c2
+        Set-Offline $nd 'target of the straight clone'
         Check 'straight clone (test build): exit 0' ((RunLogged 'rescue2-straight' @('clone', "disk:$ns", "disk:$nd", '--yes', '--no-vss')) -eq 0)
         Detach $c2
         $nd = Attach $b
+        Set-Offline $nd 'target of the stopped and continued clone'
         Set-BadRange $badAt 1MB; $env:DDUP_TEST_CANCEL_AT = "$(512MB)"
         $c = RunLogged 'rescue2a' @('clone', "disk:$ns", "disk:$nd", '--yes', '--no-vss')
         Reset-Hooks
@@ -327,7 +338,12 @@ public static class DdRaw {
         # the source disk is healthy again for the continuation (no fault hook): the damaged area is read now
         $c = RunLogged 'rescue2b' @('clone', "disk:$ns", "disk:$nd", '--yes', '--no-vss', '--resume')
         $t = TextOf 'rescue2b'
-        Check 'continued: exit 0, really continued' ($c -eq 0 -and $t.Contains('Resuming the interrupted copy') -and -not $t.Contains('cannot be resumed'))
+        # The source stays mounted (read-only) here: run 1 read its NTFS volume live (--no-vss) until rescue mode locked it, so the
+        # resumed run must finish with exit 3 and the "copied partly in an earlier run, without protection" warning (T29-T31), and
+        # with no lost area (the damaged area reads fine now).
+        $across = $t -match 'Volume \S+ was copied partly in an earlier run of this copy, without protection' -or $t -match 'Volume \S+ was read in an earlier run of this copy without protection'
+        $noLoss = $t -notmatch '\(\d+ bytes\) in \d+ areas'
+        Check 'continued: exit 3 (volume read live in the earlier run), warned, really continued, nothing lost' ($c -eq 3 -and $across -and $noLoss -and $t.Contains('Resuming the interrupted copy') -and -not $t.Contains('cannot be resumed'))
         Check 'continued: protective MBR, backup GPT, map deleted' ((Sector0Kind $nd) -eq 'protective-mbr' -and (BackupGptOk $nd) -and (MapOf) -eq '')
         Detach $b; Detach $a
         Check 'continued: whole disk identical to the straight clone, backup GPT included' (SameRaw $c2 $b 1GB)
@@ -337,10 +353,14 @@ public static class DdRaw {
         # 3.3 the same with the partitions enlarged onto a 2 GB target (grow is on by default)
         ClearMaps; Reset-Hooks
         New-Vhd $c3 2048; New-Vhd $g 2048
-        $ns = Attach $a -ReadOnly; $nd = Attach $c3 2GB
+        # The source disk is OFFLINE in this scenario and the next resume one: no mounted volume, so nothing is read live and the
+        # resume has no unguarded volume to warn about (exit 0 as for a clean copy).
+        $ns = Attach $a -ReadOnly; Set-Offline $ns 'source'
+        Check 'grow: the source disk is offline (no volume to read live)' ((Get-Disk -Number $ns).IsOffline)
+        $nd = Attach $c3 2GB; Set-Offline $nd 'target of the straight clone'
         Check 'straight clone to 2 GB (grow): exit 0' ((RunLogged 'rescue3-straight' @('clone', "disk:$ns", "disk:$nd", '--yes', '--no-vss')) -eq 0)
         Detach $c3
-        $nd = Attach $g 2GB
+        $nd = Attach $g 2GB; Set-Offline $nd 'target of the stopped and continued clone'
         Set-BadRange $badAt 1MB; $env:DDUP_TEST_CANCEL_AT = "$(512MB)"
         $c = RunLogged 'rescue3a' @('clone', "disk:$ns", "disk:$nd", '--yes', '--no-vss')
         Reset-Hooks
@@ -401,7 +421,8 @@ public static class DdRaw {
         # 3.5 the target swapped for another VHD of the same size: the continuation is refused and writes nothing
         ClearMaps; Reset-Hooks
         New-Vhd $b
-        $ns = Attach $a -ReadOnly; $nd = Attach $b
+        # As in 3.3: the source disk is offline, so the continuation of the real target is a clean exit 0.
+        $ns = Attach $a -ReadOnly; Set-Offline $ns 'source'; $nd = Attach $b
         Set-BadRange $badAt 1MB; $env:DDUP_TEST_CANCEL_AT = "$(512MB)"
         $c = RunLogged 'rescue5a' @('clone', "disk:$ns", "disk:$nd", '--yes', '--no-vss')
         Reset-Hooks
