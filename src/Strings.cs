@@ -452,6 +452,25 @@ namespace DiskDuplicator
             A("rescue.why.head", "the saved data of the copy is missing or damaged.", "сохранённые данные копирования отсутствуют или повреждены.");
             A("cli.rescue", "Clone of a failing disk: --rescue-budget <minutes> (time for damaged areas, default 30, 0 = skip them), --resume (continue an interrupted copy), --resume-changed (continue even if the source changed).",
                             "Клонирование сбойного диска: --rescue-budget <минуты> (время на повреждённые области, по умолчанию 30, 0 = пропустить), --resume (продолжить прерванное копирование), --resume-changed (продолжить, даже если источник изменился).");
+            // T23: snapshots and locks of a failing source.
+            A("log.vss.badclone", "The health of the source disk is bad: no snapshots are made (a snapshot writes to the disk it protects). Its volumes are locked instead, so no other program can use them until the job ends.",
+                                  "Состояние диска-источника плохое: снимки не создаются (снимок пишет на защищаемый диск). Вместо этого тома блокируются, и другие программы не смогут ими пользоваться до конца задания.");
+            A("log.vss.badbackup", "The health of the source disk is bad: no snapshots are made (a snapshot writes to the disk it protects). The volumes are read as they are, while Windows may be writing to them.",
+                                   "Состояние диска-источника плохое: снимки не создаются (снимок пишет на защищаемый диск). Тома читаются как есть, пока Windows может в них писать.");
+            A("log.vss.resume", "Resuming a copy of a failing disk: no snapshots are made (a snapshot writes to the disk it protects). The volumes are locked instead, so no other program can use them until the job ends.",
+                                "Продолжение копирования сбойного диска: снимки не создаются (снимок пишет на защищаемый диск). Вместо этого тома блокируются, и другие программы не смогут ими пользоваться до конца задания.");
+            A("log.vss.dropped", "Rescue mode: the snapshot of volume {0} is deleted, so that nothing more is written to the failing disk. The rest of the volume is read directly.",
+                                 "Режим спасения: снимок тома {0} удаляется, чтобы больше ничего не писалось на сбойный диск. Остальная часть тома читается напрямую.");
+            A("log.vss.locked", "Volume {0} is locked until the end of the job: other programs cannot use it meanwhile.",
+                                "Том {0} заблокирован до конца задания: другие программы пока не могут им пользоваться.");
+            A("warn.vss.nolock", "Volume {0} could not be locked (it is in use): it is read while Windows may be writing to it, so its copy may be inconsistent.",
+                                 "Том {0} не удалось заблокировать (он используется): он читается, пока Windows может в него писать, поэтому его копия может быть несогласованной.");
+            A("warn.vss.mixed", "Volume {0} was read partly from a snapshot and partly directly from the disk: the copy of this volume may be inconsistent.",
+                                "Том {0} прочитан частично из снимка, частично напрямую с диска: копия этого тома может быть несогласованной.");
+            A("log.vss.requeued", "{0} that were taken for free space before the snapshot was deleted are in use now and are copied after all.",
+                                  "{0}, которые до удаления снимка считались свободным местом, теперь заняты и всё же копируются.");
+            A("err.rescue.changedsnap", "The source was changed since the copy was interrupted, so the copy may come out inconsistent. This is expected here: the first run read the volumes through snapshots while Windows kept writing to them. Nothing was written. To continue anyway, add --resume-changed; or run the clone again from the start.",
+                                        "Источник изменился после прерывания копирования, копия может получиться несогласованной. Здесь это ожидаемо: первый запуск читал тома через снимки, пока Windows продолжал в них писать. Ничего не записано. Чтобы всё же продолжить, добавьте --resume-changed; или запустите клонирование заново с начала.");
             A("cli.exitcode3", "Exit code 3: the clone finished, but some data could not be read or the copy may be inconsistent.",
                                "Код выхода 3: клонирование завершено, но часть данных не прочитана или копия может быть несогласованной.");
         }

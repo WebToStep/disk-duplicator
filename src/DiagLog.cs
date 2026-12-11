@@ -39,6 +39,7 @@ namespace DiskDuplicator
         static readonly List<string> secrets = new List<string>();
         static readonly List<string> early = new List<string>();        // events before a job opened the log (the cleanup at program start)
         static readonly Dictionary<int, string> health = new Dictionary<int, string>();
+        static readonly Dictionary<int, int[]> healthRaw = new Dictionary<int, int[]>();     // T23: { status, score } as given to NoteHealth
 
         /// <summary>The file of the last job (still set after it was closed), or null.</summary>
         public static string LastPath { get { lock (sync) return last; } }
@@ -432,7 +433,24 @@ namespace DiskDuplicator
         public static void NoteHealth(int disk, int status, int score)
         {
             string s = status == 0 ? "good" : status == 1 ? "caution" : status == 2 ? "bad" : "unknown";
-            lock (sync) health[disk] = s + (score >= 0 ? ", score " + score : ", no score");
+            lock (sync)
+            {
+                health[disk] = s + (score >= 0 ? ", score " + score : ", no score");
+                healthRaw[disk] = new int[] { status, score };
+            }
+        }
+
+        /// <summary>
+        /// T23: the health of a disk as the window last read it in this session: status (-1 unknown, 0 good, 1 caution, 2 bad) and
+        /// score (-1 unknown). False when the disk's health was not read in this session (a command-line job never reads it).
+        /// </summary>
+        public static bool HealthStatus(int disk, out int status, out int score)
+        {
+            status = -1; score = -1;
+            int[] v;
+            lock (sync) { if (!healthRaw.TryGetValue(disk, out v)) return false; }
+            status = v[0]; score = v[1];
+            return true;
         }
 
         /// <summary>A disk of the job: model, bus, size, sector size, health if known. No serial number.</summary>
@@ -500,7 +518,7 @@ namespace DiskDuplicator
                     RescueResult rr = ctx != null ? ctx.Rescue : null;      // T22
                     if (!cancelled && err == null && rr != null && (rr.HasLoss || rr.Inconsistent))
                         Write("WARN", "RESULT: partial: " + rr.Lost.ToString(Inv) + " bytes lost in " + rr.Areas.ToString(Inv) + " areas" +
-                                      (rr.Inconsistent ? ", the copy may be inconsistent (the source changed between runs)" : "") +
+                                      (rr.Inconsistent ? ", the copy may be inconsistent (" + rr.InconsistentWhy + ")" : "") +
                                       "; warnings " + warnings.ToString(Inv) + "; total time " + time);
                     else if (cancelled) Write("INFO", "RESULT: cancelled; total time " + time);
                     else if (err != null)
