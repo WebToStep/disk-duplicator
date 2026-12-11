@@ -144,6 +144,38 @@ reg add HKCU\Software\DiskDuplicator /v SendReports /t REG_SZ /d never /f
 
 From the command line, `--send-report` sends a report when a command fails. The flag is the consent for that run when the setting is `ask` or `always`; with `never` nothing is sent even with the flag. Without the flag nothing is sent, but the local copy is still written.
 
+## Anonymous statistics
+
+Separately from error reports, the program sends a few anonymous numbers so the developer can see which versions are in use and how often operations fail. **It is on by default.** At the first start after this feature appeared, the program shows a notice in the window (**OK** / **Turn off**); nothing is sent until you answer it.
+
+What is sent, as exactly these fields and nothing else:
+
+- once when the program starts (the window, or a command-line run that does a job; not for `list`, `health`, `update` or wrong arguments):
+
+  ```json
+  {"id":"3f9c0a7be1d24c58a6d0b1e97c42f5a0","v":"2.5.0","os":"Windows 11 Pro 10.0.26100.4351","lang":"en"}
+  ```
+
+- once when an operation ends (and when the program crashes):
+
+  ```json
+  {"id":"3f9c0a7be1d24c58a6d0b1e97c42f5a0","v":"2.5.0","kind":"job_failed","mode":"clone","code":1450,"detail":"type:diskioexception,vss,src:usb,dst:nvme"}
+  ```
+
+  `kind` is `job_ok`, `job_partial` (finished with data loss, or the copy may be inconsistent), `job_failed`, `job_cancelled`, `device_lost` (the source or target disk disappeared) or `crash`. `mode` is `backup`, `restore`, `clone`, `verify` or empty. `code` is the Windows error code of the failure, if there is one. `detail` is a short line made only from a fixed vocabulary: the name of the exception type (for a crash, only this), the key of the program's own error message, the options that were on (`rescue`, `resume`, `vss`, `verifywrite`), the pass of rescue mode, the bus type of the source and target (`usb`, `sata`, `nvme`, or `file`) and, when data could not be read, only the order of magnitude (`lost<1mb`, `lost<1gb`, `lost>=1gb`). Anything else is dropped before sending.
+
+- `id` is a random installation number (32 hex digits) stored in the registry under `HKCU\Software\DiskDuplicator` as `StatsId`. It is not the number used by error reports. **Reset install number** under **Options** deletes both.
+
+**Never sent:** disk serial numbers, disk models or sizes, file or folder names, volume labels, the user name, the computer name, the text of any message, or anything typed in the window. The server does not store IP addresses (its code is in [`server/`](server/), you can read exactly what it keeps). Sending runs in the background with a few seconds of timeout, never repeats, and never changes the result of an operation or delays it; if the server cannot be reached, nothing happens. This is different from [error reports](#error-reports): they contain far more (disk details, log lines, the error text), are sent only with your consent, and go to a different server.
+
+To turn it off:
+
+- in the window: **Options**, switch **Send anonymous usage statistics** off (or press **Turn off** in the first-start notice); the setting is the registry value `StatsOn` (`on` / `off`);
+- for one command-line run: `--no-stats`;
+- always, for everything: set the environment variable `DISKDUPLICATOR_NO_STATS=1`.
+
+The command line sends statistics only if the notice was already answered in the window on this computer for this user (otherwise it sends nothing), and the setting above applies to it as well.
+
 ## How to use
 
 ### Back up a disk to a file
@@ -223,7 +255,7 @@ Windows cannot be overwritten from inside itself, and the program refuses to try
 
 The options are folded away under **Options**; click the heading to open them. The small **i** next to an option explains it when you point at it. The password field has an eye button that shows what you typed.
 
-At the end of **Options** are the [error report](#error-reports) setting (**ask**, **send always**, **don't send**) and the **Reset install number** button. They are kept for the program as a whole, not per job.
+At the end of **Options** are the [error report](#error-reports) setting (**ask**, **send always**, **don't send**) and the **Reset install number** button, then the **Send anonymous usage statistics** switch (see [Anonymous statistics](#anonymous-statistics)). They are kept for the program as a whole, not per job.
 
 ### Verify after writing
 
@@ -301,6 +333,7 @@ DiskDuplicator.exe verify  D:\backup.ddup --password-stdin < password.txt
 | `--shutdown` | Shut the computer down one minute after a successful run. Not done if the run finished with warnings (the log says so; the exit code stays 0) |
 | `--yes` | Required to overwrite a disk |
 | `--send-report` | Send an error report if the command fails (see [Error reports](#error-reports)) |
+| `--no-stats` | Send no anonymous usage statistics in this run (see [Anonymous statistics](#anonymous-statistics)) |
 | `--log file` | Write the log to a file |
 | `--lang en\|ru` | Language of messages |
 

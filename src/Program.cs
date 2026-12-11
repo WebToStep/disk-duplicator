@@ -14,6 +14,7 @@ namespace DiskDuplicator
         public const string Version = "2.3.3";
 #endif
         public static bool Demo, DemoUpdate, DemoOptions, DemoDonate, DemoSpace;
+        public static bool DemoStatsNotice;     // T27: screenshot of the first-run notice about anonymous statistics
         public static bool DemoStage;           // screenshot of the run screen during stage 1 of a restore with a check first
         public static string DemoRun = "";      // screenshot of the run screen: "", "verifyok", "verifyfail", "report...", "rescue", "rescuedone", "resume" or "resumechanged"
 
@@ -37,6 +38,8 @@ namespace DiskDuplicator
             if (Interlocked.Increment(ref crashDepth) > 3) return;      // a crash inside the crash handler
             try
             {
+                Stats.Crash(ex);        // T27: the type only; a no-op unless statistics are on
+                if (!onUiThread) Stats.Flush(2000);      // the process may be dying: up to 2 seconds
                 ErrorReport r = null;
                 string how = "never";
                 try
@@ -79,7 +82,12 @@ namespace DiskDuplicator
                 try { if (File.Exists(args[0])) openImage = Path.GetFullPath(args[0]); }
                 catch (Exception) { }
             }
-            if (openImage == null && args.Length > 0 && args[0] != "--screenshot") return Cli.Run(args);
+            if (openImage == null && args.Length > 0 && args[0] != "--screenshot")
+            {
+                int rc = Cli.Run(args);
+                Stats.FlushAtExit();        // T27: an event still on its way gets up to 2 seconds
+                return rc;
+            }
 
             // The window always runs elevated: without administrator rights Windows refuses raw disk access.
             if ((args.Length == 0 || openImage != null) && !IsAdmin())
@@ -128,12 +136,14 @@ namespace DiskDuplicator
             DemoOptions = Demo && args.Length > 4 && args[4] == "options";
             DemoDonate = Demo && args.Length > 4 && args[4] == "donate";
             DemoSpace = Demo && args.Length > 4 && args[4] == "space";
+            DemoStatsNotice = Demo && args.Length > 4 && args[4] == "statsnotice";
             DemoStage = Demo && args.Length > 4 && args[4] == "stage1";
             if (Demo && args.Length > 4 && (args[4].StartsWith("verify") || args[4].StartsWith("report") || args[4].StartsWith("rescue") || args[4].StartsWith("resume"))) DemoRun = args[4];
             Updater.CleanupOld();
             if (!Demo) ErrorReport.SendOutboxInBackground();        // reports that could not be sent last time
             MainUi ui = new MainUi();
             Ui = ui;
+            if (!Demo) ui.StartStats();         // T27: the first-run notice, or the start ping
             if (openImage != null) ui.OpenImage(openImage, false);
             else if (args.Length > 1)
             {
@@ -144,6 +154,7 @@ namespace DiskDuplicator
                 ui.ScreenshotAndExit(Path.GetFullPath(args[1]), view == "run");
             }
             app.Run(ui.Window);
+            Stats.FlushAtExit();
             return 0;
         }
     }
@@ -159,7 +170,8 @@ namespace DiskDuplicator
     ///   verify  &lt;image.ddup&gt; [password]
     /// password: --password-env NAME (environment variable), --password-stdin (one line from standard input), or
     /// --password P (kept for compatibility; visible to other processes, so it prints a warning). Only one of them.
-    /// Common: --log &lt;file&gt;, --lang en|ru, --send-report (send an error report if the command fails).
+    /// Common: --log &lt;file&gt;, --lang en|ru, --send-report (send an error report if the command fails). --no-stats (no anonymous usage statistics in this run;
+    /// DISKDUPLICATOR_NO_STATS=1 turns them off always; the command line sends them only after the window's notice was acknowledged).
     /// Rescue mode (clone and backup of a disk that has read errors; automatic): --rescue-budget N = minutes for reading damaged areas again, all
     /// passes together (default 30, 0 = one pass only). Clone only: --resume continues an interrupted rescue copy of the same source to the same
     /// target (nothing is written unless every check passes; do not open the volumes of the target disk before that); --resume-changed does so
@@ -291,6 +303,7 @@ namespace DiskDuplicator
             bool diagOpen = false;
             string passwordFrom = null;
             bool resume = false, resumeChanged = false;     // T22
+            bool noStats = false;       // T27
             int rescueBudget = 30;
             for (int i = 0; i < args.Length; i++)
             {
@@ -302,6 +315,7 @@ namespace DiskDuplicator
                 else if (a == "--lang" && i + 1 < args.Length) L.Ru = args[++i] == "ru";
                 else if (a == "--yes") yes = true;
                 else if (a == "--send-report") sendReport = true;
+                else if (a == "--no-stats") noStats = true;        // T27
                 else if (a == "--no-compress") compress = false;
                 else if (a == "--no-vss") vss = false;
                 else if (a == "--no-smart") smart = false;
@@ -319,6 +333,7 @@ namespace DiskDuplicator
                 }
                 else pos.Add(a);
             }
+            Stats.Configure(noStats);
             passwordFrom = passwordArg ? "argument" : passwordEnv != null ? "environment" : passwordStdin ? "stdin" : null;
             // T13: the password from an environment variable or from standard input, so it is not on the command line.
             // Standard input is read before the console is attached, while it is still the pipe or file the caller gave.
@@ -389,6 +404,7 @@ namespace DiskDuplicator
 
                 if (cmd == "health-selftest") return HealthSelfTest(log);
 #if VERIFYTEST
+                if (cmd == "stats-selftest") return T27SelfTest.Run(log);       // T27
                 if (cmd == "diaglog-selftest" && pos.Count == 2) return DiagLog.SelfTest(pos[1], log);       // T20
                 // T9, test builds only: disk identity rules, and the physical disks a path is stored on (read-only queries).
                 if (cmd == "identity-selftest") return DiskIdentity.SelfTest(log);
@@ -433,7 +449,7 @@ namespace DiskDuplicator
                 {
                     log("Usage: list | health | update [check] | backup <disk:N|file> <image.ddup> | restore <image.ddup> <disk:N|file> --yes | clone <src> <dst> --yes | verify <image.ddup>");
                     log("Password: --password-env NAME (from an environment variable) | --password-stdin (one line from standard input) | --password P (visible to other programs)");
-                    log("Options: --no-compress  --no-vss  --no-smart  --no-grow  --verify-write  --check-first  --shutdown  --send-report  --log file  --lang en|ru");
+                    log("Options: --no-compress  --no-vss  --no-smart  --no-grow  --verify-write  --check-first  --shutdown  --send-report  --no-stats  --log file  --lang en|ru");
                     log("Rescue mode: --rescue-budget N  (clone and backup)   --resume  --resume-changed  (clone only)");
                     log(L.T("cli.rescue"));
                     log(L.T("cli.exitcodes"));
@@ -448,6 +464,7 @@ namespace DiskDuplicator
                     return 2;
                 }
 
+                Stats.Ping();       // T27: once per run that does a job (not for list, health, update or wrong arguments)
                 JobContext ctx = new JobContext();
                 ctx.Cancel = CancellationToken.None;
                 ctx.Log = DiagLog.Tee(log);         // every line shown to the user also goes into the diagnostic log, marked [shown]
@@ -456,6 +473,7 @@ namespace DiskDuplicator
                 ReadSourceHealth(spec);
                 DateTime t0 = DateTime.UtcNow;
                 using (new KeepAwake()) Jobs.Run(spec, ctx);
+                Stats.JobEnded(spec, ctx, null, false);       // T27: one event at the end of the job
                 // T25: data lost or a possibly inconsistent copy is not a plain success: no "OK" line, its own line before the warnings that list the areas
                 if (ctx.DataLost) log(L.T(ctx.Rescue.HasLoss ? "cli.dataloss" : "cli.inconsistent") + "  " + Fmt.Time(DateTime.UtcNow - t0));
                 foreach (string line in ctx.WarningSummary()) log(line);       // success with warnings still exits with 0
@@ -476,6 +494,7 @@ namespace DiskDuplicator
             {
                 Exception b = ex is AggregateException ? ((AggregateException)ex).GetBaseException() : ex;
                 log(L.F("log.error", b.Message));
+                if (failedSpec != null && failedCtx != null) Stats.JobEnded(failedSpec, failedCtx, b, b is OperationCanceledException);       // T27
                 if (failedSpec != null && !(b is OperationCanceledException)) ReportFailure(b, failedSpec, failedCtx, logLines, sendReport, log);
                 if (diagOpen)
                 {
