@@ -50,6 +50,7 @@ namespace DiskDuplicator
         Button btnPartsRefresh;
         WrapPanel partsLegend;
         bool partsView, partsLoading;
+        string partsError;              // why the disks could not be listed (shown instead of "no disks"), null when they were
         int partsRequest, partsSel = -1;
         readonly List<PartState> partStates = new List<PartState>();
 
@@ -101,6 +102,7 @@ namespace DiskDuplicator
         {
             int request = ++partsRequest;
             partsLoading = true;
+            partsError = null;
             partStates.Clear();
             partsSel = -1;
             RenderParts();
@@ -116,6 +118,7 @@ namespace DiskDuplicator
                 Window.Dispatcher.BeginInvoke(new Action(delegate
                 {
                     if (request != partsRequest) return;
+                    if (done.Exception != null) partsError = done.Exception.GetBaseException().Message;
                     FinishLoadParts(done.Exception == null ? done.Result : new List<PartState>());
                 }));
             });
@@ -160,7 +163,25 @@ namespace DiskDuplicator
                 ctx.JobRunning = busy; ctx.LettersInUse = letters;
                 list.Add(NewPartState(d, layout, ctx));
             }
+            List<DiskLayout> layouts = new List<DiskLayout>();
+            foreach (PartState s in list) layouts.Add(s.Layout);
+            for (int i = 0; i < list.Count; i++) list[i].Ctx.OtherSignatures = OtherSignatures(layouts, i);
             return list;
+        }
+
+        /// <summary>The signatures of every layout but the one at <paramref name="self"/>; null when one of them could not be read
+        /// (its signature is unknown, so a duplicate could not be ruled out).</summary>
+        static List<string> OtherSignatures(List<DiskLayout> layouts, int self)
+        {
+            List<string> r = new List<string>();
+            for (int i = 0; i < layouts.Count; i++)
+            {
+                if (i == self) continue;
+                if (layouts[i] == null || layouts[i].Style == TableStyle.Unknown) return null;
+                string sig = DiskContext.SignatureOf(layouts[i]);
+                if (sig != null && !r.Contains(sig)) r.Add(sig);
+            }
+            return r;
         }
 
         static PartState NewPartState(DiskInfo d, DiskLayout layout, DiskContext ctx)
@@ -176,12 +197,20 @@ namespace DiskDuplicator
         {
             List<PartDemoDisk> demo = PartDemo.Disks();
             List<string> letters = new List<string>(new string[] { "C:", "D:", "E:" });
+            // The same health scores as the disk list and the Disk health page show for these sample disks.
+            foreach (HealthReport r in DemoHealth())
+                foreach (PartDemoDisk x in demo)
+                    if (r.Disk != null && r.Disk.Number == x.Disk.Number) { r.Disk = x.Disk; x.Health = r; }
             List<PartState> list = new List<PartState>();
-            foreach (PartDemoDisk x in demo)
+            List<DiskLayout> layouts = new List<DiskLayout>();
+            foreach (PartDemoDisk x in demo) layouts.Add(x.Layout);
+            for (int i = 0; i < demo.Count; i++)
             {
+                PartDemoDisk x = demo[i];
                 DiskContext ctx = DiskContext.Of(x.Layout, x.Disk, x.Health);
                 ctx.SystemLetter = "C:"; ctx.ProgramLetter = "";
                 ctx.StateKnown = true; ctx.LettersInUse = letters;
+                ctx.OtherSignatures = OtherSignatures(layouts, i);
                 list.Add(NewPartState(x.Disk, x.Layout, ctx));
             }
             return list;
@@ -207,14 +236,23 @@ namespace DiskDuplicator
                 case FsKind.Swap: return "swap";
                 case FsKind.BitLocker: return "BitLocker";
                 case FsKind.Luks: return "LUKS";
-                default: return L.T("part.fs." + f);
+                default: return L.T("part.fs." + f);        // Unknown, Raw ("unformatted"), UnknownData ("unknown contents")
             }
         }
 
         static string StyleName(DiskLayout l)
         {
             if (l.Style == TableStyle.Raw && l.WholeDiskFs != FsKind.Unknown) return L.F("part.style.whole", FsName(l.WholeDiskFs));
+            if (l.Style == TableStyle.Raw && l.HasUnknownData) return L.T("part.style.rawdata");
             return L.T("part.style." + l.Style);
+        }
+
+        /// <summary>What the map shows for a disk without a partition table: a file system on the whole disk, unknown data, or nothing.</summary>
+        static string RawDiskName(DiskLayout l)
+        {
+            if (l.WholeDiskFs != FsKind.Unknown) return L.F("part.rawdisk.fs", FsName(l.WholeDiskFs));
+            if (l.HasUnknownData) return L.T("part.rawdisk.data");
+            return L.T("part.rawdisk");
         }
 
         static string RiskName(Risk r) { return L.T("part.risk." + r); }
@@ -305,7 +343,13 @@ namespace DiskDuplicator
             if (partsList == null) return;
             partsList.Children.Clear();
             if (partsLoading) { partsList.Children.Add(Tb(L.T("part.loading"), Res("Muted"), 13.5, false, false)); return; }
-            if (partStates.Count == 0) { partsList.Children.Add(Tb(L.T("nodisks"), Res("Muted"), 13.5, false, false)); return; }
+            if (partStates.Count == 0)
+            {
+                TextBlock none = Tb(partsError != null ? L.F("part.loadfail", partsError) : L.T("nodisks"), partsError != null ? Res("Danger") : Res("Muted"), 13.5, false, false);
+                none.TextWrapping = TextWrapping.Wrap;
+                partsList.Children.Add(none);
+                return;
+            }
             for (int i = 0; i < partStates.Count; i++) partsList.Children.Add(DiskCard(i));
         }
 
@@ -332,17 +376,38 @@ namespace DiskDuplicator
             title.TextTrimming = TextTrimming.CharacterEllipsis;
             left.Children.Add(title);
             long size = s.Layout.DiskSize > 0 ? s.Layout.DiskSize : s.Disk.Size;
-            string sub = Fmt.Size(size);
-            if (s.Disk.Bus.Length > 0) sub += "  ·  " + s.Disk.Bus;
-            sub += "  ·  " + StyleName(s.Layout);
-            if (s.Layout.Style != TableStyle.Unknown) sub += "  ·  " + L.F("part.sectors", s.Layout.LogicalSector, s.Layout.PhysicalSector);
-            TextBlock subText = Tb(sub, muted, 12, false, true);
-            subText.Margin = new Thickness(0, 4, 0, 0); subText.TextWrapping = TextWrapping.Wrap;
-            left.Children.Add(subText);
+            // Size, bus and style as separate pieces (a narrow window wraps between them, never inside one); the sector sizes on a
+            // line of their own, so the header never breaks in the middle of them.
+            List<string> facts = new List<string>();
+            facts.Add(Fmt.Size(size));
+            if (s.Disk.Bus.Length > 0) facts.Add(s.Disk.Bus);
+            facts.Add(StyleName(s.Layout));
+            WrapPanel subPanel = new WrapPanel();
+            subPanel.Margin = new Thickness(0, 4, 0, 0);
+            for (int i = 0; i < facts.Count; i++)
+                subPanel.Children.Add(Tb((i > 0 ? "  ·  " : "") + facts[i], muted, 12, false, true));
+            left.Children.Add(subPanel);
+            if (s.Layout.Style != TableStyle.Unknown)
+            {
+                TextBlock sect = Tb(L.F("part.sectors", s.Layout.LogicalSector, s.Layout.PhysicalSector), muted, 12, false, true);
+                sect.Margin = new Thickness(0, 2, 0, 0); sect.TextTrimming = TextTrimming.CharacterEllipsis;
+                left.Children.Add(sect);
+            }
             head.Children.Add(left);
             StackPanel badges = new StackPanel();
             badges.Orientation = Orientation.Horizontal; badges.VerticalAlignment = VerticalAlignment.Top; badges.Margin = new Thickness(12, 0, 0, 0);
-            if (s.Disk.Protected) badges.Children.Add(Badge(L.T("badge.system"), Res("Accent")));
+            if (s.Disk.Protected)
+            {
+                Border pb = Badge(s.Disk.Badge, Res("Accent"));
+                pb.ToolTip = s.Disk.BadgeTip;
+                badges.Children.Add(pb);
+            }
+            if (!s.Disk.ProtectionKnown)
+            {
+                Border ub = Badge(L.T("badge.protunknown"), Res("Warn"));
+                ub.ToolTip = L.Code("volume.protection-unknown", "");
+                badges.Children.Add(ub);
+            }
             int score = s.Ctx.Health != null ? s.Ctx.Health.Score : -1;
             if (score >= 0)
             {
@@ -456,7 +521,7 @@ namespace DiskDuplicator
                 raw.CornerRadius = new CornerRadius(6); raw.Background = FreeFill; raw.BorderBrush = Res("Line"); raw.BorderThickness = new Thickness(1);
                 raw.Margin = new Thickness(1.5); raw.Cursor = Cursors.Hand;
                 StackPanel rp = new StackPanel(); rp.VerticalAlignment = VerticalAlignment.Center; rp.Margin = new Thickness(10, 0, 10, 0);
-                rp.Children.Add(Tb(L.T("part.rawdisk"), Res("Text"), 12, true, false));
+                rp.Children.Add(Tb(RawDiskName(st.Layout), Res("Text"), 12, true, false));
                 rp.Children.Add(Tb(Fmt.Size(total), Res("Muted"), 11.5, false, false));
                 raw.Child = rp;
                 int di = diskIndex;
@@ -572,7 +637,7 @@ namespace DiskDuplicator
             StackPanel sp = new StackPanel();
             box.Child = sp;
 
-            PartEntry p = null; FreeSpan f = null;
+            PartEntry p = null, container = null; FreeSpan f = null;
             if (s.Sel == PartSel.Part) p = st.FindAt(s.SelStart);
             else if (s.Sel == PartSel.Free) f = FindFree(st, s.SelStart);
             bool gone = (s.Sel == PartSel.Part && p == null) || (s.Sel == PartSel.Free && f == null);
@@ -600,7 +665,8 @@ namespace DiskDuplicator
                 if (st.Layout.Style == TableStyle.Mbr && p.Active) AddFact(facts, "part.d.table", L.T("part.d.active"));
                 sp.Children.Add(facts);
                 string why = st.Created.Contains(p.Start) ? null : s.Ctx.ProtectedReason(p);
-                string prot = why != null ? L.Code(why, why) : IsProtectedSeg(s, st, p) ? L.Code("part.protected-kind", "") : (s.Ctx.Disk == null ? L.T("part.d.unknown") : L.T("part.d.notprot"));
+                string prot = why == "volume.protection-unknown" ? L.T("part.d.protunknown") : why != null ? L.Code(why, why) :
+                    IsProtectedSeg(s, st, p) ? L.Code("part.protected-kind", "") : (s.Ctx.Disk == null ? L.T("part.d.unknown") : L.T("part.d.notprot"));
                 TextBlock pt = Tb(L.T("part.d.protect") + ": " + prot, why != null || IsProtectedSeg(s, st, p) ? Res("Warn") : Res("Muted"), 12, false, false);
                 pt.TextWrapping = TextWrapping.Wrap; pt.Margin = new Thickness(0, 2, 0, 0);
                 sp.Children.Add(pt);
@@ -608,12 +674,17 @@ namespace DiskDuplicator
             }
             else if (f != null)
             {
-                sp.Children.Add(Tb(L.T("part.d.free.title"), Res("Text"), 14, true, false));
+                sp.Children.Add(Tb(L.T(f.InsideExtended ? "part.d.free.ext.title" : "part.d.free.title"), Res("Text"), 14, true, false));
                 WrapPanel facts = new WrapPanel(); facts.Margin = new Thickness(0, 10, 0, 0);
                 AddFact(facts, "part.d.offset", Fmt.Size(f.Start));
                 AddFact(facts, "part.d.size", Fmt.Size(f.Length));
                 sp.Children.Add(facts);
                 checks = Capabilities.For(s.Ctx, st, f);
+                // The extended container itself is not drawn on the map; when it is empty, its free space is where it can be deleted (T18, L10).
+                container = f.InsideExtended ? ContainerOf(st, f) : null;
+                if (container != null && PartGeometry.Logicals(st.Layout) == 0)
+                    checks.Add(Capabilities.Check(s.Ctx, st, PartOp.Delete(container)));
+                else container = null;
             }
             else
             {
@@ -630,7 +701,8 @@ namespace DiskDuplicator
             {
                 if (Capabilities.IsStageLater(oc.Op)) { later = true; continue; }
                 if (s.HasForm && s.Form == oc.Op && oc.Allowed) formValid = true;
-                ops.Children.Add(OpButton(index, s, oc, p, f));
+                bool onContainer = container != null && oc.Op == OpKind.DeletePartition;
+                ops.Children.Add(OpButton(index, s, oc, onContainer ? container : p, onContainer ? null : f, onContainer ? "part.op.DeleteExtended" : null));
             }
             sp.Children.Add(ops);
             if (later)
@@ -650,6 +722,14 @@ namespace DiskDuplicator
             return box;
         }
 
+        /// <summary>The MBR extended container that holds the free span; null when none.</summary>
+        static PartEntry ContainerOf(PlanState st, FreeSpan f)
+        {
+            foreach (PartEntry q in st.Layout.Partitions)
+                if (q.IsExtended && q.Valid && f.Start >= q.Start && f.End <= q.End) return q;
+            return null;
+        }
+
         void AddFact(WrapPanel wp, string captionKey, string value)
         {
             StackPanel f = new StackPanel();
@@ -661,15 +741,15 @@ namespace DiskDuplicator
             wp.Children.Add(f);
         }
 
-        UIElement OpButton(int index, PartState s, OpCheck oc, PartEntry p, FreeSpan f)
+        UIElement OpButton(int index, PartState s, OpCheck oc, PartEntry p, FreeSpan f, string labelKey)
         {
             StackPanel item = new StackPanel();
             item.Width = 190; item.Margin = new Thickness(0, 0, 10, 10);
             Button b = new Button();
             b.Style = (Style)Window.FindResource("Ghost");
             b.Padding = new Thickness(10, 6, 10, 6); b.FontSize = 12.5;
-            b.Content = L.T("part.op." + oc.Op);
-            b.IsEnabled = oc.Allowed;
+            b.Content = L.T(labelKey ?? "part.op." + oc.Op);
+            b.IsEnabled = oc.Allowed && !s.Checking;        // nothing changes the plan while a check of it runs
             ToolTipService.SetShowOnDisabled(b, true);
             string reason = L.Code(oc.Code, oc.Text);
             if (!oc.Allowed) b.ToolTip = reason;
@@ -700,6 +780,7 @@ namespace DiskDuplicator
         /// <summary>Queues the operation on the virtual copy. A refusal is shown to the user and nothing is queued.</summary>
         bool AddOp(PartState s, PartOp op)
         {
+            if (s.Checking) return false;
             OpCheck c = s.Plan.Add(op);
             s.Safety = null; s.Dry = null;
             if (!c.Allowed)
@@ -849,7 +930,7 @@ namespace DiskDuplicator
             Button add = new Button();
             add.Style = (Style)Window.FindResource("Primary");
             add.Padding = new Thickness(16, 7, 16, 7); add.FontSize = 12.5; add.Content = L.T("part.f.add"); add.Margin = new Thickness(0, 0, 8, 0);
-            add.IsEnabled = !(k == OpKind.SetLetter && letter == null);
+            add.IsEnabled = !(k == OpKind.SetLetter && letter == null) && !s.Checking;
             Button cancel = new Button();
             cancel.Style = (Style)Window.FindResource("Ghost");
             cancel.Padding = new Thickness(14, 7, 14, 7); cancel.FontSize = 12.5; cancel.Content = L.T("part.f.cancel");
@@ -981,11 +1062,13 @@ namespace DiskDuplicator
             }
 
             WrapPanel btns = new WrapPanel(); btns.Margin = new Thickness(0, 14, 0, 0);
-            btns.Children.Add(SmallButton(L.T("part.q.undo"), s.Plan.CanUndo, delegate { s.Plan.Undo(); PlanChanged(s); }));
-            btns.Children.Add(SmallButton(L.T("part.q.redo"), s.Plan.CanRedo, delegate { s.Plan.Redo(); PlanChanged(s); }));
-            btns.Children.Add(SmallButton(L.T("part.q.undoall"), s.Plan.CanUndo || s.Plan.CanRedo, delegate { s.Plan.UndoAll(); PlanChanged(s); }));
-            btns.Children.Add(SmallButton(L.T("part.q.check"), n > 0 && !s.Checking, delegate { RunCheck(s); }));
-            btns.Children.Add(SmallButton(L.T("part.q.simulate"), n > 0, delegate { s.Safety = null; s.Dry = DryRun.Run(s.Plan); RenderParts(); }));
+            // While a check runs the plan stays as it was handed to the check (T18, H5).
+            bool idle = !s.Checking;
+            btns.Children.Add(SmallButton(L.T("part.q.undo"), s.Plan.CanUndo && idle, delegate { if (!s.Checking) { s.Plan.Undo(); PlanChanged(s); } }));
+            btns.Children.Add(SmallButton(L.T("part.q.redo"), s.Plan.CanRedo && idle, delegate { if (!s.Checking) { s.Plan.Redo(); PlanChanged(s); } }));
+            btns.Children.Add(SmallButton(L.T("part.q.undoall"), (s.Plan.CanUndo || s.Plan.CanRedo) && idle, delegate { if (!s.Checking) { s.Plan.UndoAll(); PlanChanged(s); } }));
+            btns.Children.Add(SmallButton(L.T("part.q.check"), n > 0 && idle, delegate { RunCheck(s); }));
+            btns.Children.Add(SmallButton(L.T("part.q.simulate"), n > 0 && idle, delegate { if (!s.Checking) { s.Safety = null; s.Dry = DryRun.Run(s.Plan); RenderParts(); } }));
             sp.Children.Add(btns);
 
             // Apply stays off in this version: there is no code path that writes to a disk.
@@ -1016,6 +1099,7 @@ namespace DiskDuplicator
 
         void RunCheck(PartState s)
         {
+            if (s.Checking) return;
             s.Dry = null; s.Safety = null; s.Message = "";
             if (Program.Demo)
             {
@@ -1024,39 +1108,54 @@ namespace DiskDuplicator
                 RenderParts();
                 return;
             }
+            // The background works on a frozen copy of the plan, taken here on the UI thread; the result is dropped if the plan
+            // changed meanwhile (T18, H5). The operation buttons and Undo / Redo stay off while it runs.
+            PartPlan plan = s.Plan;
+            PartPlan frozen = plan.Snapshot();
+            int version = plan.Version;
+            int number = s.Disk.Number;
+            HealthReport health = s.Ctx.Health;
+            List<string> letters = new List<string>(s.Ctx.LettersInUse);
+            bool busy = running;
             s.Checking = true;
             RenderParts();
-            PartPlan plan = s.Plan;
-            bool busy = running;
-            Task<SafetyReport> t = Task.Factory.StartNew<SafetyReport>(delegate { return CheckNow(s, busy); });
+            Task<SafetyReport> t = Task.Factory.StartNew<SafetyReport>(delegate { return CheckNow(frozen, number, health, letters, busy); });
             t.ContinueWith(delegate(Task<SafetyReport> done)
             {
                 Window.Dispatcher.BeginInvoke(new Action(delegate
                 {
                     s.Checking = false;
-                    if (plan != s.Plan) return;
+                    if (plan != s.Plan || plan.Version != version) { RenderParts(); return; }
                     if (done.Exception == null) s.Safety = done.Result;
-                    else s.Message = L.F("part.f.refused", done.Exception.GetBaseException().Message);
+                    else s.Message = L.F("part.r.checkfail", done.Exception.GetBaseException().Message);
                     RenderParts();
                 }));
             });
         }
 
-        /// <summary>Background: reads the disk again (read-only) and runs the safety checks of the plan against what is there now.</summary>
-        static SafetyReport CheckNow(PartState s, bool busy)
+        /// <summary>Background: reads the disks again (read-only) and runs the safety checks of the frozen plan against what is there now.</summary>
+        static SafetyReport CheckNow(PartPlan plan, int number, HealthReport health, List<string> letters, bool busy)
         {
+            List<DiskInfo> disks = DiskEnumerator.List();
             DiskInfo fresh = null;
-            foreach (DiskInfo d in DiskEnumerator.List()) if (d.Number == s.Disk.Number) fresh = d;
+            foreach (DiskInfo d in disks) if (d.Number == number) fresh = d;
             DiskContext now = null;
             DiskIdentity id = null;
             if (fresh != null)
             {
-                DiskLayout layout = PartLayout.Read(fresh);
-                now = DiskContext.Of(layout, fresh, s.Ctx.Health);
-                now.JobRunning = busy; now.LettersInUse = s.Ctx.LettersInUse;
+                List<DiskLayout> layouts = new List<DiskLayout>();
+                int self = -1;
+                foreach (DiskInfo d in disks)
+                {
+                    if (d == fresh) self = layouts.Count;
+                    layouts.Add(PartLayout.Read(d));
+                }
+                now = DiskContext.Of(layouts[self], fresh, health);
+                now.JobRunning = busy; now.LettersInUse = letters;
+                now.OtherSignatures = OtherSignatures(layouts, self);
                 id = DiskIdentity.Of(fresh);
             }
-            return Safety.Check(s.Plan, now, id);
+            return Safety.Check(plan, now, id);
         }
 
         Brush StateBrush(CheckState c) { return c == CheckState.Passed ? Res("Good") : c == CheckState.Failed ? Res("Danger") : Res("Warn"); }
@@ -1073,7 +1172,7 @@ namespace DiskDuplicator
             st.Children.Add(dot);
             st.Children.Add(Tb(StateWord(c.State), StateBrush(c.State), 11.5, true, false));
             row.Children.Add(st);
-            TextBlock t = Tb(L.Code(c.Code, c.Text), Res("Text"), 12, false, false);
+            TextBlock t = Tb(L.Code(c.TextCode ?? c.Code, c.Text), Res("Text"), 12, false, false);
             t.TextWrapping = TextWrapping.Wrap;
             Grid.SetColumn(t, 1); row.Children.Add(t);
             return row;
@@ -1152,16 +1251,16 @@ namespace DiskDuplicator
 
         // ------------------------------------------------------------ screenshot
 
-        /// <summary>For the documentation screenshot: the sample system disk, D: selected and "shrink D by 100 GB" already queued.</summary>
+        /// <summary>For the documentation screenshot: the sample data disk (Disk 1), D: selected and "shrink D by 100 GB" already queued.</summary>
         void PreparePartsScreenshot()
         {
-            if (partStates.Count == 0) return;
-            PartState s = partStates[0];
+            if (partStates.Count < 2) return;
+            PartState s = partStates[1];
             foreach (PartEntry p in s.Base.Layout.Partitions)
             {
                 if (!"D:".Equals(s.Base.LetterOf(p))) continue;
                 s.Plan.Add(PartOp.Shrink(p, p.Length - 100L * PGiB));
-                partsSel = 0; s.Sel = PartSel.Part; s.SelStart = p.Start;
+                partsSel = 1; s.Sel = PartSel.Part; s.SelStart = p.Start;
             }
             if (Program.DemoPartsMore)
             {

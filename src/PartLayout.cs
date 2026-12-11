@@ -44,10 +44,11 @@ namespace DiskDuplicator
     internal enum FsKind
     {
         Unknown,    // not probed (extended container, unreadable, outside the disk)
-        Raw,        // read, but no known signature (unformatted or unknown)
+        Raw,        // read, every probed byte is zero: blank, never formatted
         Ntfs, Fat12, Fat16, Fat32, ExFat, ReFS,
         Ext2, Ext3, Ext4, Xfs, Btrfs, Swap,
-        BitLocker, Luks
+        BitLocker, Luks,
+        UnknownData // read, holds data (some probed byte is not zero), but no known signature: unknown contents, NOT blank
     }
 
     internal enum IssueSeverity { Info, Warning, Error }
@@ -132,6 +133,8 @@ namespace DiskDuplicator
         public uint MbrSignature;       // MBR (also of the protective MBR on GPT)
         public long FirstUsableLba = -1, LastUsableLba = -1;   // GPT: from the header used; MBR: 1 .. min(disk, 2^32 sectors) - 1
         public FsKind WholeDiskFs;      // Raw style: a file system written over the whole disk ("superfloppy"), else Unknown
+        public bool HasUnknownData;     // Raw style, no file system recognised, but the first or last MiB of the disk is not all zeros (T18)
+        public bool ReadFailed;         // at least one read failed while the table was parsed (issue "read.failed", an Error) (T18)
         public bool HybridMbr;          // GPT with extra MBR entries besides 0xEE
         public bool GptPrimaryOk, GptBackupOk;      // header and entries valid (CRC) at the expected place
         public bool UsedBackupGpt;      // the primary was damaged, the partitions come from the backup
@@ -194,7 +197,7 @@ namespace DiskDuplicator
             StringBuilder sb = new StringBuilder();
             sb.Append("ddup-layout-1|").Append(Style).Append('|').Append(DiskSize.ToString(c)).Append('|').Append(LogicalSector.ToString(c))
               .Append('|').Append(PhysicalSector.ToString(c)).Append('|').Append(DiskGuid.ToString("D")).Append('|').Append(MbrSignature.ToString("X8"))
-              .Append('|').Append(FirstUsableLba.ToString(c)).Append('|').Append(LastUsableLba.ToString(c)).Append('|').Append(WholeDiskFs)
+              .Append('|').Append(FirstUsableLba.ToString(c)).Append('|').Append(LastUsableLba.ToString(c)).Append('|').Append(WholeDiskFs).Append(HasUnknownData ? "|data" : "")
               .Append('|').Append(GptEntryCount.ToString(c)).Append('|').Append(GptEntrySize.ToString(c)).Append('\n');
             foreach (PartEntry p in Partitions)
             {
@@ -417,11 +420,39 @@ namespace DiskDuplicator
             return (attributes & 1) != 0 ? PartKind.Oem : PartKind.Unknown;
         }
 
+        /// <summary>The BitLocker identifier GUID that BitLocker (Windows 7 and later, BitLocker To Go included) writes into the volume
+        /// boot sector. A BitLocker To Go volume on FAT carries a readable FAT boot sector ("MSWIN4.1") for its reader program, so the
+        /// GUID is what tells it apart from a plain FAT volume (T18, M2).</summary>
+        public static readonly Guid GuidBitLocker = new Guid("4967D63B-2E29-4AD8-8399-F6A339E3D001");
+
+        /// <summary>True when the first 512 bytes contain the BitLocker identifier GUID, on-disk (mixed-endian) or big-endian byte order.
+        /// The whole sector is searched, so the check does not depend on the exact offset; 16 random bytes match by chance with
+        /// probability 2^-128 per position.</summary>
+        internal static bool HasBitLockerGuid(byte[] b)
+        {
+            if (b == null || b.Length < 512) return false;
+            byte[] le = GuidBitLocker.ToByteArray();
+            byte[] be = new byte[16];
+            be[0] = le[3]; be[1] = le[2]; be[2] = le[1]; be[3] = le[0]; be[4] = le[5]; be[5] = le[4]; be[6] = le[7]; be[7] = le[6];
+            Buffer.BlockCopy(le, 8, be, 8, 8);
+            for (int o = 0; o + 16 <= 512; o++)
+            {
+                bool a = true, c = true;
+                for (int i = 0; i < 16 && (a || c); i++)
+                {
+                    if (b[o + i] != le[i]) a = false;
+                    if (b[o + i] != be[i]) c = false;
+                }
+                if (a || c) return true;
+            }
+            return false;
+        }
+
         /// <summary>File system from the first sector alone (boot-sector based ones). Unknown when it is not one of them.</summary>
         internal static FsKind BootSectorFs(byte[] b)
         {
             if (b == null || b.Length < 512) return FsKind.Unknown;
-            if (Ascii(b, 3, "-FVE-FS-")) return FsKind.BitLocker;
+            if (Ascii(b, 3, "-FVE-FS-") || HasBitLockerGuid(b)) return FsKind.BitLocker;
             if (Ascii(b, 3, "NTFS    ")) return FsKind.Ntfs;
             if (Ascii(b, 3, "EXFAT   ")) return FsKind.ExFat;
             if (Ascii(b, 3, "ReFS") && b[7] == 0 && b[8] == 0 && b[9] == 0 && b[10] == 0) return FsKind.ReFS;
@@ -592,16 +623,56 @@ namespace DiskDuplicator
                         Issue("gpt.no-protective-mbr", IssueSeverity.Warning, -1, "A GPT is present but the protective MBR is missing.");
                         ParseGpt(mbr, sig55);
                     }
-                    else if (sig55) ParseMbr(mbr);              // an initialised MBR disk without partitions
-                    else L.Style = TableStyle.Raw;
+                    else
+                    {
+                        // No partition table found. Before calling the disk empty, look for a file system or container written over the
+                        // whole disk (ext2/3/4, XFS, Btrfs, swap, LUKS; NTFS/FAT/exFAT/ReFS/BitLocker without the 55AA mark) (T18, H4).
+                        FsKind w = Probe(0, diskBytes);
+                        if (w != FsKind.Unknown && w != FsKind.Raw && w != FsKind.UnknownData)
+                        {
+                            L.Style = TableStyle.Raw;
+                            L.WholeDiskFs = w;
+                            Issue("disk.superfloppy", IssueSeverity.Info, -1, "No partition table: a " + w + " file system or container covers the whole disk.");
+                        }
+                        else if (sig55) ParseMbr(mbr);          // an initialised MBR disk without partitions
+                        else
+                        {
+                            L.Style = TableStyle.Raw;
+                            if (HasData(0) || HasData(Math.Max(0, diskBytes - MiB)))
+                            {
+                                L.HasUnknownData = true;
+                                Issue("disk.unknown-data", IssueSeverity.Warning, -1, "No partition table and no known file system, but the first or last MiB of the disk holds data.");
+                            }
+                        }
+                    }
                 }
                 Finish();
             }
 
+            /// <summary>True when the MiB at off (whole sectors, clipped to the disk) has a byte that is not zero, or cannot be read
+            /// (a failed read is counted and reported as read.failed).</summary>
+            bool HasData(long off)
+            {
+                long len = Math.Min(MiB, diskBytes - off);
+                if (len <= 0) return false;
+                byte[] b = ReadBytes(off, (int)len);
+                if (b == null) return true;
+                return !AllZero(b);
+            }
+
+            static bool AllZero(byte[] b)
+            {
+                if (b == null) return true;
+                for (int i = 0; i < b.Length; i++) if (b[i] != 0) return false;
+                return true;
+            }
+
             void Finish()
             {
+                // A read that failed while the table was parsed: what was not read is not known, so it is an Error (every change is blocked).
+                L.ReadFailed = readFailures > 0;
                 if (readFailures > 0)
-                    Issue("read.failed", IssueSeverity.Warning, -1, readFailures + " read(s) failed, the first at byte " + firstFailure + "; the layout may be incomplete.");
+                    Issue("read.failed", IssueSeverity.Error, -1, readFailures + " read(s) failed, the first at byte " + firstFailure + "; the layout may be incomplete.");
                 CheckPartitions();
                 ProbeFileSystems();
                 ComputeFree();
@@ -961,6 +1032,8 @@ namespace DiskDuplicator
                 return ReadBytes(start + off, len);
             }
 
+            /// <summary>The file system or container at start. Raw only when every byte that was looked at is zero (a blank area);
+            /// UnknownData when something is written there that is not recognised; Unknown when nothing could be read.</summary>
             FsKind Probe(long start, long length)
             {
                 byte[] b = PartRead(start, length, 0, 8192);
@@ -972,15 +1045,18 @@ namespace DiskDuplicator
                 if (Ascii(b, 0, "XFSB")) return FsKind.Xfs;
                 k = ExtKind(b, 1024);
                 if (k != FsKind.Unknown) return k;
+                bool zero = AllZero(b);
                 foreach (int page in new int[] { 4096, 8192, 16384, 65536 })
                 {
                     byte[] p = page <= b.Length ? b : PartRead(start, length, page - 512, 512);
                     int o = page <= b.Length ? page - 10 : 512 - 10;
                     if (p != null && (Ascii(p, o, "SWAPSPACE2") || Ascii(p, o, "SWAP-SPACE"))) return FsKind.Swap;
+                    if (p != b && !AllZero(p)) zero = false;
                 }
                 byte[] bt = PartRead(start, length, 65536, 512);
                 if (bt != null && Ascii(bt, 64, "_BHRfS_M")) return FsKind.Btrfs;
-                return FsKind.Raw;
+                if (!AllZero(bt)) zero = false;
+                return zero ? FsKind.Raw : FsKind.UnknownData;
             }
 
             // ------------------------------------------------ free space

@@ -342,6 +342,7 @@ namespace DiskDuplicator
             A("badge.boot", "BOOT", "ЗАГРУЗОЧНЫЙ");
             A("badge.pagefile", "PAGE FILE", "ФАЙЛ ПОДКАЧКИ");
             A("badge.program", "PROGRAM", "ПРОГРАММА");
+            A("badge.protunknown", "PROTECTION UNKNOWN", "ЗАЩИТА НЕИЗВЕСТНА");
             A("badge.tip", "The running Windows or this program needs this disk, so it cannot be chosen as the disk to overwrite.",
                            "Этот диск нужен работающей Windows или самой программе, поэтому его нельзя выбрать для перезаписи.");
             A("err.boottarget", "Disk {0} holds the boot partition of the running Windows (the EFI system partition or the active partition with the Windows Boot Manager). Overwriting it would leave this computer unable to start. Nothing was written. To write to this disk, start the program from a rescue (WinPE) drive or connect the disk to another computer.",
@@ -394,6 +395,7 @@ namespace DiskDuplicator
             A("part.style.Raw", "RAW", "RAW");
             A("part.style.Unknown", "unknown", "неизвестно");
             A("part.style.whole", "no table, {0} on the whole disk", "без таблицы, {0} на всём диске");
+            A("part.style.rawdata", "no table, unknown data", "без таблицы, неизвестные данные");
             A("part.sectors", "Sectors: {0} logical / {1} physical", "Секторы: {0} логический / {1} физический");
             A("part.health", "Health {0}%", "Состояние {0}%");
             A("part.health.unknown", "Health unknown", "Состояние неизвестно");
@@ -415,6 +417,8 @@ namespace DiskDuplicator
             A("part.free.short", "Free", "Свободно");
             A("part.protected", "protected", "защищён");
             A("part.rawdisk", "Not initialized", "Не инициализирован");
+            A("part.rawdisk.data", "Unknown data, no partition table", "Неизвестные данные без таблицы разделов");
+            A("part.rawdisk.fs", "{0} on the whole disk, no partition table", "{0} на всём диске, без таблицы разделов");
             A("part.nomap", "No partitions to show", "Разделов для показа нет");
             A("part.partno", "partition {0}", "раздел {0}");
             A("part.created", "new", "новый");
@@ -430,6 +434,7 @@ namespace DiskDuplicator
             A("part.short.Apple", "Apple", "Apple");
             A("part.short.Dynamic", "Dynamic", "Динамич.");
             A("part.short.StorageSpaces", "Spaces", "Пространства");
+            A("part.short.Extended", "Extended", "Расширенный");
 
             // details
             A("part.d.kind", "Type", "Тип");
@@ -447,7 +452,9 @@ namespace DiskDuplicator
             A("part.d.unknown", "unknown", "неизвестно");
             A("part.d.none", "none", "нет");
             A("part.d.notprot", "not protected", "не защищён");
+            A("part.d.protunknown", "unknown, treated as protected", "неизвестно, считается защищённым");
             A("part.d.free.title", "Unallocated space", "Не распределённое место");
+            A("part.d.free.ext.title", "Unallocated space in the extended container", "Не распределённое место в расширенном разделе");
             A("part.d.disk.title", "Whole disk", "Диск целиком");
             A("part.d.part.title", "Partition {0}", "Раздел {0}");
             A("part.d.hidden", "hidden", "скрыт");
@@ -470,6 +477,7 @@ namespace DiskDuplicator
             A("part.kind.GptProtective", "GPT protective", "Защитный раздел GPT");
             A("part.fs.Unknown", "unknown", "неизвестно");
             A("part.fs.Raw", "unformatted (RAW)", "не отформатирован (RAW)");
+            A("part.fs.UnknownData", "unknown contents", "неизвестное содержимое");
 
             // operations
             A("part.ops", "Operations", "Операции");
@@ -496,6 +504,7 @@ namespace DiskDuplicator
             A("part.op.ConvertMbrToGpt", "Convert MBR to GPT", "Преобразовать MBR в GPT");
             A("part.op.ConvertGptToMbr", "Convert GPT to MBR", "Преобразовать GPT в MBR");
             A("part.op.ExtendFromNeighbour", "Extend from a neighbour", "Расширить за счёт соседа");
+            A("part.op.DeleteExtended", "Delete the container", "Удалить контейнер");
 
             A("part.f.newsize", "New size", "Новый размер");
             A("part.f.size", "Size", "Размер");
@@ -568,6 +577,8 @@ namespace DiskDuplicator
             A("part.r.result", "Checks on the resulting layout", "Проверки итоговой раскладки");
             A("part.r.pre", "Before writing, the program would require:", "Перед записью программа потребовала бы:");
             A("part.r.risk", "Risk {0}", "Риск: {0}");
+            A("part.r.checkfail", "The check could not be done: {0}", "Проверку выполнить не удалось: {0}");
+            A("part.loadfail", "The disks could not be read: {0}", "Не удалось прочитать диски: {0}");
 
             // codes: reasons and checks of the planner (PartPlan.cs)
             A("partcode.active.already", "The partition is already active.", "Раздел уже активен.");
@@ -587,6 +598,8 @@ namespace DiskDuplicator
             A("partcode.disk.storage-spaces", "Storage Spaces members are read-only here.", "Диски из дисковых пространств здесь доступны только для чтения.");
             A("partcode.disk.style-unknown", "The partition style of the disk is not known.", "Стиль разделов диска неизвестен.");
             A("partcode.disk.superfloppy", "One file system covers the whole disk and there is no partition table; such a disk is read-only here.", "Весь диск занимает одна файловая система без таблицы разделов; такой диск здесь доступен только для чтения.");
+            A("partcode.disk.foreign-container", "The disk holds LVM or RAID members or a BitLocker or LUKS container; the whole disk is read-only here.", "На диске есть тома LVM или RAID либо контейнер BitLocker или LUKS; весь диск здесь доступен только для чтения.");
+            A("partcode.disk.unknown-data", "There is no partition table, but the disk is not empty: it holds data of an unknown kind.", "Таблицы разделов нет, но диск не пуст: на нём есть данные неизвестного вида.");
             A("partcode.dryrun.internal", "Internal error in the simulation.", "Внутренняя ошибка симуляции.");
             A("partcode.dryrun.not-applied", "The model could not apply this operation.", "Модель не смогла выполнить эту операцию.");
             A("partcode.extend.beyond-free", "A partition can grow only to the end of the unallocated space right after it.", "Раздел можно увеличить только до конца свободного места сразу после него.");
@@ -611,6 +624,8 @@ namespace DiskDuplicator
             A("partcode.init.protected-disk", "The disk is needed by the running Windows.", "Диск нужен работающей Windows.");
             A("partcode.init.style", "Choose GPT or MBR.", "Выберите GPT или MBR.");
             A("partcode.init.too-small", "The disk is too small for a partition table.", "Диск слишком мал для таблицы разделов.");
+            A("partcode.init.has-data", "The disk is not empty: a file system, a container or unknown data was found on it.", "Диск не пуст: на нём найдена файловая система, контейнер или неизвестные данные.");
+            A("partcode.init.read-failed", "Some sectors of the disk could not be read, so it cannot be shown to be empty.", "Часть секторов диска не читается, поэтому нельзя убедиться, что он пуст.");
             A("partcode.label.fs-unsupported", "Only NTFS, ReFS, FAT and exFAT volumes have a label.", "Метку имеют только тома NTFS, ReFS, FAT и exFAT.");
             A("partcode.label.invalid", "The label does not fit the file system (NTFS and ReFS: 32 characters, exFAT: 15, FAT: 11; no reserved characters).", "Метка не подходит для файловой системы (NTFS и ReFS: 32 символа, exFAT: 15, FAT: 11; без запрещённых символов).");
             A("partcode.letter.fs-unsupported", "Only Windows volumes get a drive letter.", "Букву диска получают только тома Windows.");
@@ -649,11 +664,14 @@ namespace DiskDuplicator
             A("partcode.safety.backup", "A Critical plan needs a verified image of the disk on another physical disk first.", "Для плана с критическим риском сначала нужен проверенный образ диска на другом физическом диске.");
             A("partcode.safety.confirm", "A Critical plan needs a confirmation text typed by hand.", "Для плана с критическим риском нужно вручную набрать текст подтверждения.");
             A("partcode.safety.disk-state", "The disk must be online and writable.", "Диск должен быть в сети и доступен для записи.");
-            A("partcode.safety.disk-type", "The disk must be a basic disk (not dynamic and not a Storage Spaces member).", "Диск должен быть базовым (не динамическим и не из дисковых пространств).");
+            A("partcode.safety.disk-type", "The disk must be a basic disk (not dynamic, not a Storage Spaces member, no LVM, RAID, BitLocker or LUKS container).", "Диск должен быть базовым (не динамическим, не из дисковых пространств, без LVM, RAID, BitLocker и LUKS).");
+            A("partcode.safety.duplicate-signature", "No other disk may have the same disk signature (GPT disk GUID or MBR signature).", "Ни у одного другого диска не должно быть такой же подписи (GUID диска GPT или подпись MBR).");
             A("partcode.safety.dry-run", "The plan must simulate without errors on the disk as it is now.", "План должен без ошибок моделироваться на диске в его нынешнем состоянии.");
             A("partcode.safety.feature", "Writing must be enabled in this version for every operation of the plan.", "Запись должна быть включена в этой версии для каждой операции плана.");
             A("partcode.safety.fingerprint", "The partition table must be unchanged since the plan was made.", "Таблица разделов не должна измениться с тех пор, как составлен план.");
             A("partcode.safety.health", "The health of the disk must be known and not bad.", "Состояние диска должно быть известно и не плохое.");
+            A("partcode.safety.identity-noserial", "The disk reports no serial number, so it cannot be told apart from an identical disk.", "Диск не сообщает серийный номер, поэтому его нельзя отличить от такого же диска.");
+            A("partcode.safety.protected-unknown", "Which volumes of the disk the running Windows needs could not be determined.", "Не удалось определить, какие тома диска нужны работающей Windows.");
             A("partcode.safety.identity", "The disk (serial number, model, size, bus) must be the one the plan was made for.", "Это должен быть тот самый диск, для которого составлен план (серийный номер, модель, размер, шина).");
             A("partcode.safety.job", "No backup, restore or clone may be running.", "Не должно идти копирование, восстановление или клонирование.");
             A("partcode.safety.plan", "There is no plan.", "Плана нет.");
@@ -681,6 +699,8 @@ namespace DiskDuplicator
             A("partcode.volume.program", "This program runs from this volume.", "Эта программа запущена с этого тома.");
             A("partcode.volume.protected", "The running Windows needs this volume.", "Этот том нужен работающей Windows.");
             A("partcode.volume.system", "This is the system volume of the running Windows.", "Это системный том работающей Windows.");
+            A("partcode.volume.protection-unknown", "Which volumes of this disk the running Windows needs could not be determined; every partition is treated as protected.", "Не удалось определить, какие тома этого диска нужны работающей Windows; все разделы считаются защищёнными.");
+            A("partcode.volume.protected-unmatched", "A volume the running Windows needs is on this disk but cannot be matched to a partition; every partition is treated as protected.", "Нужный работающей Windows том находится на этом диске, но его не удалось сопоставить с разделом; все разделы считаются защищёнными.");
 
             // codes: problems found in the partition table (PartLayout.cs)
             A("partcode.disk.physical-sector", "The physical sector size is not plausible; the logical size is used.", "Размер физического сектора неправдоподобен; используется логический.");
