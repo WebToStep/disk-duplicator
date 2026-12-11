@@ -43,7 +43,7 @@ Check 'bit flip detected' ((Run @('verify',"`"$Dir\c.ddup`"",'--password','"s3cr
 $c = [byte[]]$img.Clone(); $c[24] = $c[24] -bxor 2; [IO.File]::WriteAllBytes("$Dir\c.ddup",$c)
 Check 'header tamper detected' ((Run @('verify',"`"$Dir\c.ddup`"",'--password','"s3cret pass"')) -eq 1)
 # truncation
-[IO.File]::WriteAllBytes("$Dir\c.ddup", $img[0..($img.Length-200)])
+$tr = New-Object byte[] ($img.Length-199); [Array]::Copy($img, $tr, $tr.Length); [IO.File]::WriteAllBytes("$Dir\c.ddup", $tr)
 Check 'truncation detected' ((Run @('verify',"`"$Dir\c.ddup`"",'--password','"s3cret pass"')) -eq 1)
 # plain image corruption
 $pi = [IO.File]::ReadAllBytes("$Dir\b.ddup"); $pi[5000000] = $pi[5000000] -bxor 1; [IO.File]::WriteAllBytes("$Dir\c.ddup",$pi)
@@ -177,7 +177,7 @@ Check 'failed backup leaves no file' ((Run @('backup',"`"$Dir\missing.img`"","`"
 #   DDUP_TEST_SNAPSHOT = 1: a plain-file source is read as one snapshotted volume (the "snapshot" is a second handle to the file);
 #   DDUP_TEST_SNAP_FAIL = byte offset: every snapshot read covering it fails with DDUP_TEST_SNAP_FAIL_CODE (default 31, 0 = end of stream);
 #   DDUP_TEST_SNAP_GONE = 1: asked afterwards, the snapshot no longer exists.
-$hooks3 = 'DDUP_TEST_IMAGE_FAIL','DDUP_TEST_FAIL_READ','DDUP_TEST_FAIL_READ_CODE','DDUP_TEST_SNAPSHOT','DDUP_TEST_SNAP_FAIL','DDUP_TEST_SNAP_FAIL_CODE','DDUP_TEST_SNAP_GONE'
+$hooks3 = 'DDUP_TEST_IMAGE_FAIL','DDUP_TEST_FAIL_READ','DDUP_TEST_FAIL_READ_CODE','DDUP_TEST_SNAPSHOT','DDUP_TEST_SNAP_FAIL','DDUP_TEST_SNAP_FAIL_CODE','DDUP_TEST_SNAP_GONE','DDUP_TEST_WAIT_MS','DDUP_TEST_FAIL_WRITE'
 try {
     $r = "$Dir\r.ddup"
     Check 're-backup: first image' ((Run @('backup',"`"$src`"","`"$r`"",'--no-compress')) -eq 0)
@@ -201,6 +201,10 @@ try {
     Check 'snapshot source, no faults: no warnings, identical' (((Run @('backup',"`"$src`"","`"$Dir\s0.ddup`"",'--lang','en','--log',"`"$Dir\s0.log`"")) -eq 0) -and -not (LogHas "$Dir\s0.log" 'Warnings (') -and ((Run @('restore',"`"$Dir\s0.ddup`"","`"$Dir\s0.out`"")) -eq 0) -and ((Hash "$Dir\s0.out") -eq $h))
     $env:DDUP_TEST_SNAP_FAIL = '52428900'; $env:DDUP_TEST_SNAP_FAIL_CODE = '23'
     Check 'snapshot bad sector: read from the disk, warned, identical' (((Run @('backup',"`"$src`"","`"$Dir\s1.ddup`"",'--lang','en','--log',"`"$Dir\s1.log`"")) -eq 0) -and (LogMatch "$Dir\s1.log" 'Warnings \(1\):\s+- Volume T: .{1,3} 64[.,]0 KB could not be read from the snapshot') -and ((Run @('restore',"`"$Dir\s1.ddup`"","`"$Dir\s1.out`"")) -eq 0) -and ((Hash "$Dir\s1.out") -eq $h))
+    # the clone target is lost after the bad piece was read: the clone reads that range again, but the warning counts it once
+    $env:DDUP_TEST_WAIT_MS = '50'; $env:DDUP_TEST_FAIL_WRITE = '52428900'
+    Check 'snapshot bad sector, target reconnects: counted once' (((Run @('clone',"`"$src`"","`"$Dir\s1b.out`"",'--lang','en','--log',"`"$Dir\s1b.log`"")) -eq 0) -and (LogHas "$Dir\s1b.log" 'is back and it is the same disk') -and (LogMatch "$Dir\s1b.log" 'Warnings \(2\):\s+- Volume T: .{1,3} 64[.,]0 KB could not be read from the snapshot') -and ((Hash "$Dir\s1b.out") -eq $h))
+    Remove-Item Env:\DDUP_TEST_WAIT_MS; Remove-Item Env:\DDUP_TEST_FAIL_WRITE
     $env:DDUP_TEST_SNAP_FAIL_CODE = '31'
     Check 'snapshot other error, snapshot still there: warned, identical' (((Run @('clone',"`"$src`"","`"$Dir\s2.out`"",'--lang','en','--log',"`"$Dir\s2.log`"")) -eq 0) -and (LogHas "$Dir\s2.log" 'could not be read from the snapshot and was read from the disk itself') -and ((Hash "$Dir\s2.out") -eq $h))
     $env:DDUP_TEST_SNAP_GONE = '1'

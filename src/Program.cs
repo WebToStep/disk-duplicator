@@ -11,9 +11,10 @@ namespace DiskDuplicator
 #if OLDVERSION
         public const string Version = "1.9.0";      // test builds only: lets the updater be tried against a real release
 #else
-        public const string Version = "2.3.2";
+        public const string Version = "2.3.3";
 #endif
         public static bool Demo, DemoUpdate, DemoOptions, DemoDonate, DemoSpace, DemoParts, DemoPartsMore;
+        public static bool DemoStage;           // screenshot of the run screen during stage 1 of a restore with a check first
         public static string DemoRun = "";      // screenshot of the run screen: "", "verifyok" or "verifyfail"
 
         public static bool IsAdmin()
@@ -70,6 +71,7 @@ namespace DiskDuplicator
             DemoSpace = Demo && args.Length > 4 && args[4] == "space";
             DemoParts = Demo && args.Length > 2 && args[2] == "partitions";
             DemoPartsMore = DemoParts && args.Length > 4 && args[4] == "more";
+            DemoStage = Demo && args.Length > 4 && args[4] == "stage1";
             if (Demo && args.Length > 4 && args[4].StartsWith("verify")) DemoRun = args[4];
             Updater.CleanupOld();
             MainUi ui = new MainUi();
@@ -279,7 +281,9 @@ namespace DiskDuplicator
                 DateTime t0 = DateTime.UtcNow;
                 using (new KeepAwake()) Jobs.Run(spec, ctx);
                 foreach (string line in ctx.WarningSummary()) log(line);       // success with warnings still exits with 0
-                if (shutdown && spec.Mode != JobMode.Verify)
+                if (shutdown && spec.Mode != JobMode.Verify && ctx.Warnings.Count > 0)
+                    log(L.T("log.noshutdown.warn"));        // as in the window: the result has to be read first; the exit code stays 0
+                else if (shutdown && spec.Mode != JobMode.Verify)
                 {
                     log(L.T("log.shutdown"));
                     System.Diagnostics.ProcessStartInfo off = new System.Diagnostics.ProcessStartInfo("shutdown.exe", "/s /t 60");

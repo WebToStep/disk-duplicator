@@ -679,6 +679,8 @@ namespace DiskDuplicator
             public string Name = "";    // volume, for messages
             public long LiveBytes;      // read from the disk itself because the snapshot refused them (a warning)
             public long TailBytes;      // the same at the very end of the volume, which snapshots often do not return (only logged)
+            // Every piece counted into LiveBytes or TailBytes: { disk offset, length, 1 = tail }. Rewind uses it to take back what a re-read would count twice.
+            public readonly List<long[]> Fallbacks = new List<long[]>();
             public DateTime AliveUntil; // the snapshot was confirmed to exist a moment ago; checked again after this time
         }
 
@@ -868,6 +870,20 @@ namespace DiskDuplicator
         public void Rewind(long offset)
         {
             if (disk != null) disk.ForgetBadFrom(offset);
+            // The same for the pieces read from the disk instead of the snapshot: whatever lies at or after the offset is taken out of
+            // the counters now, and the re-read counts it again, so every byte is counted once.
+            foreach (Region r in regions)
+            {
+                for (int i = r.Fallbacks.Count - 1; i >= 0; i--)
+                {
+                    long[] f = r.Fallbacks[i];
+                    long end = f[0] + f[1];
+                    if (end <= offset) continue;
+                    long drop = end - Math.Max(f[0], offset);
+                    if (f[2] == 1) r.TailBytes -= drop; else r.LiveBytes -= drop;
+                    if (f[0] >= offset) r.Fallbacks.RemoveAt(i); else f[1] -= drop;
+                }
+            }
         }
 
         bool Read(long offset, byte[] buf, int len)
@@ -935,6 +951,7 @@ namespace DiskDuplicator
                 catch (EndOfStreamException ex) { err = ex; }
                 SnapshotError kind = Decide(r, err, volOff + o + n);
                 if (kind == SnapshotError.Tail) r.TailBytes += n; else r.LiveBytes += n;
+                r.Fallbacks.Add(new long[] { r.Start + volOff + o, n, kind == SnapshotError.Tail ? 1 : 0 });
                 disk.ReadAtTolerant(r.Start + volOff + o, buf, bo + o, n);
             }
         }

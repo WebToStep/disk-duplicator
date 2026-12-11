@@ -79,6 +79,7 @@ namespace DiskDuplicator
         const int MapCells = 192;
         bool flowActive;
         string growingFile;
+        int lastStage;                  // restore stage seen by the last tick (0 none, 1 checking the image, 2 writing)
         int lastPhase;                  // job phase seen by the last tick: 0 copying, 1 reading the target back
         long phase0Done, phase0Total;   // last counters seen while copying
         int mapFilled = -1;
@@ -1049,7 +1050,7 @@ namespace DiskDuplicator
             btnCancel.Content = L.T("btn.stop");
             btnCancel.IsEnabled = true;
             samples.Clear();
-            lastPhase = 0; phase0Done = 0; phase0Total = 0;
+            lastPhase = 0; lastStage = 0; phase0Done = 0; phase0Total = 0;
 
             cts = new CancellationTokenSource();
             ctx = new JobContext();
@@ -1213,6 +1214,14 @@ namespace DiskDuplicator
             int phase = ctx.Phase;
             long done = ctx.Done, total = ctx.Total;
             DateTime now = DateTime.UtcNow;
+            int stage = ctx.Stage;
+            if (stage != lastStage)
+            {
+                // Restore with a check first: the bar runs twice. Say which pass it is, and drop the first pass's speed samples.
+                lastStage = stage;
+                samples.Clear();
+                if (stage > 0 && !task.IsCompleted) txtRunStatus.Text = L.T(stage == 1 ? "run.stage1" : "run.stage2");
+            }
             if (phase == 1 && lastPhase == 0)
             {
                 // Reading the target back: the counters restart from zero. Forget the copy's speed samples, keep the map full and the flow running.
@@ -1500,7 +1509,7 @@ namespace DiskDuplicator
                     setupPanel.Visibility = Visibility.Collapsed;
                     runPanel.Visibility = Visibility.Visible;
                     txtRunTitle.Text = L.T("run.backup");
-                    txtRunStatus.Text = L.T("run.working");
+                    txtRunStatus.Text = L.T(Program.DemoStage ? "run.stage1" : "run.working");
                     progress.Value = 427; txtPercent.Text = "42.7%";
                     txtStats.Text = L.F("run.stats", Fmt.Size(398L << 30), Fmt.Size(931L << 30), Fmt.Size(412L << 20), "11:02");
                     JobSpec demo = new JobSpec(); demo.Mode = JobMode.Backup; demo.Source = "disk:0"; demo.Target = @"D:\Backups\system.ddup";

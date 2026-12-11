@@ -232,7 +232,7 @@ Writing to a disk then requires an explicit confirmation: a dialog naming the di
 
 ## Testing status
 
-Automated tests cover the image format and the copy engine (133 checks) and a real-disk run on two virtual disks: clone, image, restore, file-by-file comparison and `chkdsk` (18 checks). Writing to a larger disk was tested on virtual disks, 1 GB to 3 GB, with GPT (data partition followed by a recovery partition) and MBR layouts, with the option on and off (75 checks). Verify after writing was exercised in these tests, and the engine test confirms that a deliberately damaged target is detected. A live 477 GB NVMe system disk was imaged and verified.
+Automated tests cover the image format and the copy engine (134 checks) and a real-disk run on two virtual disks: clone, image, restore, file-by-file comparison and `chkdsk` (18 checks). Writing to a larger disk was tested on virtual disks, 1 GB to 3 GB, with GPT (data partition followed by a recovery partition) and MBR layouts, with the option on and off (75 checks). Verify after writing was exercised in these tests, and the engine test confirms that a deliberately damaged target is detected. A live 477 GB NVMe system disk was imaged and verified.
 
 The self-update was run end to end against a real release: download, verification, replacement, restart of the new file.
 
@@ -263,7 +263,7 @@ DiskDuplicator.exe verify  D:\backup.ddup --password-stdin < password.txt
 | `--no-grow` | Keep the original partition sizes on a larger target |
 | `--verify-write` | After writing, read the target back and compare (restore and clone) |
 | `--check-first` | Restore: read and check the whole image before the target disk is touched |
-| `--shutdown` | Shut the computer down one minute after a successful run |
+| `--shutdown` | Shut the computer down one minute after a successful run. Not done if the run finished with warnings (the log says so; the exit code stays 0) |
 | `--yes` | Required to overwrite a disk |
 | `--log file` | Write the log to a file |
 | `--lang en\|ru` | Language of messages |
