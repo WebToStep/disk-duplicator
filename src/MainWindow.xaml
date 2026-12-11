@@ -537,7 +537,7 @@
               <StackPanel x:Name="RowCheckFirst" Orientation="Horizontal" Margin="0,0,0,10"><CheckBox x:Name="ChkCheckFirst" IsChecked="True" Style="{StaticResource Toggle}" Foreground="{StaticResource Text}"/><Border x:Name="InfoCheckFirst" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border></StackPanel>
               <!-- T25: time for damaged areas (rescue mode of a clone or a backup) -->
               <StackPanel x:Name="RowRescue" Orientation="Horizontal" Margin="0,0,0,10">
-                <TextBox x:Name="TxtRescueBudget" Text="30" Width="56" MaxLength="6" TextAlignment="Center" VerticalAlignment="Center" FontFamily="{StaticResource Mono}" FontSize="12.5" Padding="4,6"/>
+                <TextBox x:Name="TxtRescueBudget" Text="30" Width="56" Height="28" MaxLength="6" TextAlignment="Center" VerticalAlignment="Center" VerticalContentAlignment="Center" FontFamily="{StaticResource Mono}" FontSize="12.5" Padding="4,0"/>
                 <TextBlock x:Name="LblRescueBudget" Foreground="{StaticResource Text}" VerticalAlignment="Center" Margin="12,0,0,0"/>
                 <Border x:Name="InfoRescue" Style="{StaticResource Info}"><TextBlock Text="i" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/></Border>
               </StackPanel>

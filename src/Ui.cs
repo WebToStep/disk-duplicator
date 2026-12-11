@@ -101,6 +101,7 @@ namespace DiskDuplicator
         readonly Button btnResumeCancel, btnResumeAlt, btnResumeMain;
         Action resumeAlt, resumeMain;
         int resumeRequest;
+        bool lostView;                  // the result screen of a job with data loss: the details get the room of the disk picture
         double rescueFraction;          // the largest share of the disk shown while rescue mode runs: the bar never goes back
 
         // running job
@@ -1213,7 +1214,7 @@ namespace DiskDuplicator
             btnCancel.Content = L.T("btn.stop");
             btnCancel.IsEnabled = true;
             samples.Clear();
-            lastPhase = 0; lastStage = 0; phase0Done = 0; phase0Total = 0; rescueFraction = 0;
+            lastPhase = 0; lastStage = 0; phase0Done = 0; phase0Total = 0; rescueFraction = 0; lostView = false;
             txtRescue.Visibility = Visibility.Collapsed;
 
             cts = new CancellationTokenSource();
@@ -1244,6 +1245,7 @@ namespace DiskDuplicator
         void ShowDetails(bool on)
         {
             logBox.Visibility = Vis(on);
+            if (lostView) runCard.Visibility = Vis(!on);
             btnDetails.Content = L.T(on ? "btn.details.hide" : "btn.details");
             if (on) txtLog.ScrollToEnd();
         }
@@ -1508,6 +1510,7 @@ namespace DiskDuplicator
             tileDstBox.BorderBrush = end;
             iconDst.Stroke = end;
             DrainLog();
+            if (lost) lostView = true;
             if (warned) ShowDetails(true);
             if (lost) ShowLogButton();
             if (err != null && !cancelled) { ShowLogButton(); OfferReport(err); }
@@ -1930,7 +1933,9 @@ namespace DiskDuplicator
                           L.F("log.rescue.item", 351844245504L, Fmt.Size(262144), 262144) + "\r\n" + warn + "\r\n" +
                           L.F("log.warnings", 1) + "\r\n  - " + warn + "\r\n";
             ShowLogButton();
+            lostView = true;
             ShowDetails(true);
+            Window.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate { txtLog.ScrollToEnd(); }));
         }
 
         /// <summary>Renders the window to a PNG and exits. Used by the build's self-test.</summary>

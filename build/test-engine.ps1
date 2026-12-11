@@ -989,5 +989,64 @@ try {
 }
 "      T24 section: $($t24sw.ElapsedMilliseconds) ms"
 
+# --- T25 cli and ui ---
+# Command line texts for data loss, usage lines, and the demo frames of the window (rescue mode, resume). Russian text is built from code points
+# (this script stays ASCII-only).
+$t25sw = [Diagnostics.Stopwatch]::StartNew()
+$t25hooks = 'DDUP_TEST_RESCUE','DDUP_TEST_MAPDIR','DDUP_TEST_BAD','DDUP_TEST_FAIL_READ','DDUP_TEST_FAIL_READ_CODE'
+function U8($f) { if (Test-Path $f) { [IO.File]::ReadAllText($f, [Text.Encoding]::UTF8) } else { '' } }
+function Ru([string]$esc) { [regex]::Unescape($esc) }
+$ruLoss = Ru '\u0417\u0430\u0432\u0435\u0440\u0448\u0435\u043d\u043e \u0441 \u043f\u043e\u0442\u0435\u0440\u044f\u043c\u0438 \u0434\u0430\u043d\u043d\u044b\u0445'      # finished with data loss
+$ruExit3 = Ru '\u041a\u043e\u0434 \u0432\u044b\u0445\u043e\u0434\u0430 3'                                                                            # exit code 3
+$ruRescue = Ru '\u0420\u0435\u0436\u0438\u043c \u0441\u043f\u0430\u0441\u0435\u043d\u0438\u044f'                                                       # rescue mode
+function C25($name, $lang, [string[]]$more) { $a = @('clone',"`"$src`"","`"$Dir\$name.out`"",'--lang',$lang,'--log',"`"$Dir\$name.log`""); if ($more) { $a += $more }; Run $a }
+try {
+    $env:DDUP_TEST_RESCUE = '1'; $env:DDUP_TEST_MAPDIR = "$Dir\maps25"
+    New-Item -ItemType Directory -Force "$Dir\maps25" | Out-Null
+
+    # Clean job: the plain OK line, exit 0, no data loss line.
+    Check 'T25 clean clone: OK line, exit 0, no data loss line' (((C25 't25a' 'en') -eq 0) -and (LogMatch "$Dir\t25a.log" '(?m)^OK  \d') -and -not (LogHas "$Dir\t25a.log" 'Finished with data loss') -and -not (LogHas "$Dir\t25a.log" 'Warnings ('))
+
+    # Warnings only (zeros for an unreadable sector, not rescue mode): as in 2.3.3, OK line and exit 0.
+    Remove-Item Env:\DDUP_TEST_RESCUE
+    $env:DDUP_TEST_FAIL_READ = '20971620'; $env:DDUP_TEST_FAIL_READ_CODE = '23'
+    Check 'T25 backup with warnings only: summary and OK line, exit 0, no data loss line' (((Run @('backup',"`"$src`"","`"$Dir\t25w.ddup`"",'--lang','en','--log',"`"$Dir\t25w.log`"")) -eq 0) -and (LogMatch "$Dir\t25w.log" 'Warnings \(1\):') -and (LogMatch "$Dir\t25w.log" '(?m)^OK  \d') -and -not (LogHas "$Dir\t25w.log" 'Finished with data loss'))
+    Remove-Item Env:\DDUP_TEST_FAIL_READ; Remove-Item Env:\DDUP_TEST_FAIL_READ_CODE
+    Remove-Item "$Dir\t25w.ddup" -ErrorAction SilentlyContinue
+    $env:DDUP_TEST_RESCUE = '1'
+
+    # Data lost (rescue mode): exit 3, its own line before the warning summary, no OK line.
+    $env:DDUP_TEST_BAD = '5243000:3000:5'
+    $c = C25 't25b' 'en'; $t = U8 "$Dir\t25b.log"
+    Check 'T25 data loss (en): exit 3, own line, no OK line' (($c -eq 3) -and $t.Contains('Finished with data loss') -and -not (LogMatch "$Dir\t25b.log" '(?m)^OK  '))
+    Check 'T25 data loss (en): the line comes before the warning summary' (($t.IndexOf('Finished with data loss') -ge 0) -and ($t.IndexOf('Finished with data loss') -lt $t.IndexOf('Warnings (')))
+    $c = C25 't25c' 'ru'; $t = U8 "$Dir\t25c.log"
+    Check 'T25 data loss (ru): exit 3, own line, no OK line' (($c -eq 3) -and $t.Contains($ruLoss) -and -not (LogMatch "$Dir\t25c.log" '(?m)^OK  '))
+    Remove-Item Env:\DDUP_TEST_BAD
+
+    # Usage: the three options and exit code 3, both languages.
+    $c = Run @('--lang','en','--log',"`"$Dir\t25u1.log`""); $t = U8 "$Dir\t25u1.log"
+    Check 'T25 usage (en): exit 2, --resume, --resume-changed, --rescue-budget, exit code 3' (($c -eq 2) -and $t.Contains('--resume ') -and $t.Contains('--resume-changed') -and $t.Contains('--rescue-budget') -and $t.Contains('Exit code 3'))
+    $c = Run @('--lang','ru','--log',"`"$Dir\t25u2.log`""); $t = U8 "$Dir\t25u2.log"
+    Check 'T25 usage (ru): exit 2, --resume, --resume-changed, --rescue-budget, exit code 3' (($c -eq 2) -and $t.Contains('--resume ') -and $t.Contains('--resume-changed') -and $t.Contains('--rescue-budget') -and $t.Contains($ruExit3) -and $t.Contains($ruRescue))
+} finally {
+    foreach ($v in $t25hooks) { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue }
+    Remove-Item "$Dir\maps25" -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item "$Dir\t25*.out","$Dir\t25*.ddup" -Force -ErrorAction SilentlyContinue
+}
+
+# Demo frames of the window: each renders a non-empty PNG without an exception, in both languages.
+$shotDir = "$Dir\shots25"
+New-Item -ItemType Directory -Force $shotDir | Out-Null
+foreach ($lang in 'en','ru') {
+    foreach ($frame in 'rescue','rescuedone','resume','resumechanged') {
+        $png = "$shotDir\$frame-$lang.png"
+        $code = Run @('--screenshot',"`"$png`"",'run',$lang,$frame)
+        Check "T25 frame run $frame ($lang): exit 0, non-empty PNG" (($code -eq 0) -and (Test-Path $png) -and ((Get-Item $png).Length -gt 5000))
+    }
+}
+Remove-Item $shotDir -Recurse -Force -ErrorAction SilentlyContinue
+"      T25 section: $($t25sw.ElapsedMilliseconds) ms"
+
 "--- log of first backup ---"; Get-Content "$Dir\a.log"
 "FAILED: $fail"
