@@ -104,11 +104,11 @@ function ImageRecords($f) {
     , $l
 }
 function ExpectedRecords($f, $free) {
-    $bytes = [IO.File]::ReadAllBytes($f); $C = 1MB; $total = [long][Math]::Ceiling($bytes.Length / $C)
+    $bytes = [IO.File]::ReadAllBytes($f); $CS = 1MB; $total = [long][Math]::Ceiling($bytes.Length / $CS)
     $sha = [Security.Cryptography.SHA256]::Create(); $l = New-Object Collections.ArrayList
     $runT = ''; $runS = 0; $runN = 0
     for ($c = 0; $c -lt $total; $c++) {
-        $off = $c * $C; $len = [int][Math]::Min($C, $bytes.Length - $off)
+        $off = $c * $CS; $len = [int][Math]::Min($CS, $bytes.Length - $off)
         $chunk = New-Object byte[] $len; [Array]::Copy($bytes, $off, $chunk, 0, $len)
         $freeBytes = 0
         foreach ($a in $free) {
@@ -149,12 +149,13 @@ foreach ($sz in @(1000, 1MB, (2MB - 1), 16MB, (35MB + 1))) {
 }
 Check "P2 round trips at 1000 B, 1 MiB, 2 MiB - 1, 16 MiB, 35 MiB + 1: backup-restore and clone identical $rtWhat" $rtOk
 
-# An encode or decode failing mid-way (DDUP_TEST_WORK_FAIL = chunk index) stops the job with that error; no image is left.
+# An encode or decode failing mid-way (DDUP_TEST_WORK_FAIL = chunk index; 50 lies in the text area, a data record in every image)
+# stops the job with that error; no image is left.
 try {
-    $env:DDUP_TEST_WORK_FAIL = '30'
-    Check 'P2 backup, encoding fails at chunk 30: exit 1, its message, no image, no .partial' (((Run @('backup',"`"$src`"","`"$Dir\wf.ddup`"",'--lang','en','--log',"`"$Dir\wf1.log`"")) -eq 1) -and (P2Has "$Dir\wf1.log" 'injected work failure at chunk 30') -and -not (Test-Path "$Dir\wf.ddup") -and -not (Test-Path "$Dir\wf.ddup.partial"))
-    Check 'P2 restore, decoding fails at chunk 30: exit 1, its message' (((Run @('restore',"`"$Dir\b.ddup`"","`"$Dir\wf.out`"",'--lang','en','--log',"`"$Dir\wf2.log`"")) -eq 1) -and (P2Has "$Dir\wf2.log" 'injected work failure at chunk 30'))
-    Check 'P2 verify, decoding fails at chunk 30: exit 1, its message' (((Run @('verify',"`"$Dir\b.ddup`"",'--lang','en','--log',"`"$Dir\wf3.log`"")) -eq 1) -and (P2Has "$Dir\wf3.log" 'injected work failure at chunk 30'))
+    $env:DDUP_TEST_WORK_FAIL = '50'
+    Check 'P2 backup, encoding fails at chunk 50: exit 1, its message, no image, no .partial' (((Run @('backup',"`"$src`"","`"$Dir\wf.ddup`"",'--lang','en','--log',"`"$Dir\wf1.log`"")) -eq 1) -and (P2Has "$Dir\wf1.log" 'injected work failure at chunk 50') -and -not (Test-Path "$Dir\wf.ddup") -and -not (Test-Path "$Dir\wf.ddup.partial"))
+    Check 'P2 restore, decoding fails at chunk 50: exit 1, its message' (((Run @('restore',"`"$Dir\b.ddup`"","`"$Dir\wf.out`"",'--lang','en','--log',"`"$Dir\wf2.log`"")) -eq 1) -and (P2Has "$Dir\wf2.log" 'injected work failure at chunk 50'))
+    Check 'P2 verify, decoding fails at chunk 50: exit 1, its message' (((Run @('verify',"`"$Dir\b.ddup`"",'--lang','en','--log',"`"$Dir\wf3.log`"")) -eq 1) -and (P2Has "$Dir\wf3.log" 'injected work failure at chunk 50'))
 } finally { Remove-Item Env:\DDUP_TEST_WORK_FAIL -ErrorAction SilentlyContinue }
 Remove-Item "$Dir\wf.out" -ErrorAction SilentlyContinue
 
