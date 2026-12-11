@@ -78,6 +78,8 @@ namespace DiskDuplicator
         readonly TextBlock txtHealthTitle, txtHealthSub;
         readonly Button btnHealthRefresh;
         readonly Border updateBox;
+        readonly FrameworkElement updateHost;
+        UpdateGlow updateGlow;
         readonly TextBlock txtUpdate;
         readonly Button btnUpdate;
         UpdateInfo update;
@@ -329,12 +331,13 @@ namespace DiskDuplicator
             deviceTimer.Interval = TimeSpan.FromSeconds(1);
             deviceTimer.Tick += delegate { OnDevicesChanged(); };
 
-            updateBox = Get<Border>("UpdateBox"); txtUpdate = Get<TextBlock>("TxtUpdate"); btnUpdate = Get<Button>("BtnUpdate");
+            updateBox = Get<Border>("UpdateBox"); updateHost = Get<FrameworkElement>("UpdateHost"); updateGlow = new UpdateGlow(updateBox, Get<Canvas>("UpdateGlow")); txtUpdate = Get<TextBlock>("TxtUpdate"); btnUpdate = Get<Button>("BtnUpdate");
             btnUpdate.Click += delegate { InstallUpdate(); };
             txtVersion.Text = "v" + Program.Version;
             ApplyTexts();
             RefreshDisks();
-            if (Program.DemoUpdate) { update = new UpdateInfo(); Version cur = new Version(Program.Version); update.Version = new Version(cur.Major, cur.Minor + 1, 0); ShowUpdate(); }
+            if (Program.DemoUpdating) { update = new UpdateInfo(); Version cur = new Version(Program.Version); update.Version = new Version(cur.Major, cur.Minor + 1, 0); ShowUpdate(); txtUpdate.Text = L.F("upd.downloading", 42); btnUpdate.Visibility = Visibility.Collapsed; updateGlow.Start(); }
+            else if (Program.DemoUpdate) { update = new UpdateInfo(); Version cur = new Version(Program.Version); update.Version = new Version(cur.Major, cur.Minor + 1, 0); ShowUpdate(); }
             else if (!Program.Demo && Updater.Enabled) CheckForUpdate();
         }
 
@@ -359,6 +362,7 @@ namespace DiskDuplicator
                 btnUpdate.Visibility = Visibility.Visible;
             }
             updateBox.Visibility = Visibility.Visible;
+            updateHost.Visibility = Visibility.Visible;
         }
 
         void InstallUpdate()
@@ -370,6 +374,7 @@ namespace DiskDuplicator
             btnStart.IsEnabled = false;
             btnUpdate.Visibility = Visibility.Collapsed;
             txtUpdate.Text = L.F("upd.downloading", 0);
+            updateGlow.Start();         // orange box and a gliding star, only while the download runs
             UpdateInfo u = update;
             int shown = -1;
             Task t = Task.Factory.StartNew(delegate
@@ -389,6 +394,7 @@ namespace DiskDuplicator
                     if (done.Exception != null)
                     {
                         updating = false;
+                        updateGlow.Stop();
                         SetNavEnabled(true);
                         btnStart.IsEnabled = true;
                         txtUpdate.Text = L.F("upd.failed", done.Exception.GetBaseException().Message);

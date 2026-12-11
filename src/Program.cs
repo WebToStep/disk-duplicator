@@ -13,7 +13,7 @@ namespace DiskDuplicator
 #else
         public const string Version = "2.5.0";
 #endif
-        public static bool Demo, DemoUpdate, DemoOptions, DemoDonate, DemoSpace, DemoParts, DemoPartsMore;
+        public static bool Demo, DemoUpdate, DemoUpdating, DemoOptions, DemoDonate, DemoSpace, DemoParts, DemoPartsMore;
         public static bool DemoStage;           // screenshot of the run screen during stage 1 of a restore with a check first
         public static string DemoRun = "";      // screenshot of the run screen: "", "verifyok", "verifyfail", "report...", "rescue", "rescuedone", "resume" or "resumechanged"
 
@@ -132,6 +132,7 @@ namespace DiskDuplicator
             if (openImage == null && args.Length > 3) L.Ru = args[3] == "ru";
             Demo = args.Length > 0 && openImage == null;
             DemoUpdate = Demo && args.Length > 4 && args[4] == "update";
+            DemoUpdating = Demo && args.Length > 4 && args[4] == "updating";
             DemoOptions = Demo && args.Length > 4 && args[4] == "options";
             DemoDonate = Demo && args.Length > 4 && args[4] == "donate";
             DemoSpace = Demo && args.Length > 4 && args[4] == "space";
