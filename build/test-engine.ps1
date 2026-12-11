@@ -889,5 +889,105 @@ try {
 }
 "      T23 section: $($t23sw.ElapsedMilliseconds) ms"
 
+# --- T24 backup rescue ---
+# Backup of a failing disk. The file source stands in for a physical disk (DDUP_TEST_RESCUE=1, DDUP_TEST_BAD, DDUP_TEST_LOST,
+# DDUP_TEST_CANCEL_AT as in T22). New hooks: DDUP_TEST_SIDE_FREE = bytes free on the drive of the image as rescue mode sees it
+# (0: no room for the temporary file); DDUP_TEST_SIDE_NOSPARSE=1: the drive has no sparse files; DDUP_TEST_CLI_HEALTH =
+# bad|caution|ok|none: what the command line reads as the health of the source before the job.
+$t24sw = [Diagnostics.Stopwatch]::StartNew()
+$t24hooks = 'DDUP_TEST_RESCUE','DDUP_TEST_BAD','DDUP_TEST_LOST','DDUP_TEST_CANCEL_AT','DDUP_TEST_SIDE_FREE','DDUP_TEST_SIDE_NOSPARSE','DDUP_TEST_CLI_HEALTH','DDUP_TEST_IMAGE_FAIL','DDUP_TEST_IMAGE_FAIL_CODE','DDUP_TEST_VSS','DDUP_TEST_VSS_SNAPFILE','DDUP_TEST_VSS_OLDFREE','DDUP_TEST_VSS_NEWFREE','DDUP_TEST_BAD_ONCE','DDUP_TEST_SNAP_FAIL','DDUP_TEST_SNAP_FAIL_CODE','DDUP_TEST_MAPDIR'
+function B24($name, [string[]]$more) { $a = @('backup',"`"$src`"","`"$Dir\$name.ddup`"",'--no-compress','--lang','en','--log',"`"$Dir\$name.log`""); if ($more) { $a += $more }; Run $a }
+function Restored24($name) { Remove-Item "$Dir\$name.out" -ErrorAction SilentlyContinue; if ((Run @('restore',"`"$Dir\$name.ddup`"","`"$Dir\$name.out`"")) -ne 0) { return 'restore failed' }; $x = Hash "$Dir\$name.out"; Remove-Item "$Dir\$name.out"; $x }
+function Verify24($name) { (Run @('verify',"`"$Dir\$name.ddup`"")) -eq 0 }
+function NoTemp24($name) { -not (Test-Path "$Dir\$name.ddup.partial") -and -not (Test-Path "$Dir\$name.ddup.partial.rescue.tmp") }
+function Records($f) {      # the record layout of an unencrypted image: type, chunk index, payload length of every record after the metadata
+    $b = [IO.File]::ReadAllBytes($f); $p = 128; $l = New-Object Text.StringBuilder
+    while ($p + 13 -le $b.Length) { $t = $b[$p]; $len = [BitConverter]::ToInt32($b, $p + 9); if ($t -ne 0x10) { [void]$l.Append("$t/$([BitConverter]::ToInt64($b, $p + 1))/$len ") }; $p += 13 + $len + 16 }
+    $l.ToString()
+}
+$snap24 = "$Dir\snap24.img"
+try {
+    $env:DDUP_TEST_RESCUE = '1'; $env:DDUP_TEST_MAPDIR = "$Dir\maps24"
+    # A healthy source never enters rescue mode: the records are those of the backup made without rescue mode (b.ddup above), no temporary file.
+    Check 'T24 healthy backup: exit 0, no rescue mode, no temporary file, restored identical' (((B24 'k1') -eq 0) -and -not (LogHas "$Dir\k1.log" 'Rescue mode') -and (NoTemp24 'k1') -and ((Restored24 'k1') -eq $h))
+    Check 'T24 healthy backup: same records as an image made without rescue mode, same size' (((Records "$Dir\k1.ddup") -eq (Records "$Dir\b.ddup")) -and ((Get-Item "$Dir\k1.ddup").Length -eq (Get-Item "$Dir\b.ddup").Length))
+    $d = LastDiag
+    Check 'T24 healthy backup: no temporary file in the diag log, estimate unchanged (no rescue line), RESULT ok' (-not $d.Contains('temporary file') -and -not (LogHas "$Dir\k1.log" 'rescue mode needs') -and $d.Contains('RESULT: ok;'))
+    Copy-Item "$Dir\k1.ddup" "$Dir\old24.ddup"
+    $hOld = Hash "$Dir\old24.ddup"
+
+    # A bad area: rescue mode with the temporary file; exit 3, warning with the ranges, the image verifies, zeros exactly there.
+    $env:DDUP_TEST_BAD = $bad
+    Check 'T24 bad area: exit 3, rescue mode, warning with the ranges, no restart advice' (((B24 'k2') -eq 3) -and (LogHas "$Dir\k2.log" 'Rescue mode') -and (LogHas "$Dir\k2.log" 'temporary file next to the image') -and (LogHas "$Dir\k2.log" 'These areas are zeros in the image') -and (LogHas "$Dir\k2.log" 'offset 5242880: 3') -and -not (LogHas "$Dir\k2.log" 'restart'))
+    $d = LastDiag
+    Check 'T24 bad area: passes 1-3 ran, temporary file made and gone, RESULT partial' ($d.Contains('pass 1 (fast copy) started') -and $d.Contains('pass 3 (scrape) started') -and $d.Contains('temporary file created') -and $d.Contains('RESULT: partial: 3584 bytes lost in 1 areas') -and (NoTemp24 'k2'))
+    Check 'T24 bad area: image verifies, restore gives zeros exactly at the lost range' ((Verify24 'k2') -and ((Restored24 'k2') -eq $hBad))
+    Check 'T24 bad area, compressed and encrypted: exit 3, verifies, same data' (((Run @('backup',"`"$src`"","`"$Dir\k3.ddup`"",'--password','p24','--lang','en','--log',"`"$Dir\k3.log`"")) -eq 3) -and ((Run @('verify',"`"$Dir\k3.ddup`"",'--password','p24')) -eq 0) -and ((Run @('restore',"`"$Dir\k3.ddup`"","`"$Dir\k3.out`"",'--password','p24')) -eq 0) -and ((Hash "$Dir\k3.out") -eq $hBad) -and (NoTemp24 'k3'))
+    Remove-Item "$Dir\k3.out","$Dir\k3.ddup" -ErrorAction SilentlyContinue
+
+    # Budget 0: pass 1 only; the failed chunk and the 1 MiB skipped after it are zeros.
+    Check 'T24 --rescue-budget 0: exit 3, 2 MiB zeros, no pass 2' (((B24 'k5' @('--rescue-budget','0')) -eq 3) -and ((Restored24 'k5') -eq (HashZeroed 5242880 2097152)) -and (LogHas "$Dir\k5.log" 'not read because of the time limit') -and -not (LastDiag).Contains('pass 2 (trim) started') -and (NoTemp24 'k5'))
+
+    # No room for the temporary file: one pass in order straight into the image, a warning; the result is the same here.
+    $env:DDUP_TEST_SIDE_FREE = '0'
+    Check 'T24 no room for the temporary file: exit 3, warning, image verifies, same zeros' (((B24 'k6') -eq 3) -and (LogHas "$Dir\k6.log" 'no room for the temporary file') -and (Verify24 'k6') -and ((Restored24 'k6') -eq $hBad) -and -not (LastDiag).Contains('temporary file created') -and (NoTemp24 'k6'))
+    Check 'T24 no room, budget 0: exit 3, the failed chunk and the skip after it are zeros' (((B24 'k7' @('--rescue-budget','0')) -eq 3) -and ((Restored24 'k7') -eq (HashZeroed 5242880 2097152)) -and (LogHas "$Dir\k7.log" 'no room for the temporary file'))
+    Remove-Item Env:\DDUP_TEST_SIDE_FREE; $env:DDUP_TEST_SIDE_NOSPARSE = '1'
+    Check 'T24 no sparse files: the full-size temporary file fits, exit 3, same zeros' (((B24 'k8') -eq 3) -and (LastDiag).Contains('no sparse files') -and ((Restored24 'k8') -eq $hBad) -and (NoTemp24 'k8'))
+    Remove-Item Env:\DDUP_TEST_SIDE_NOSPARSE
+    Remove-Item "$Dir\k2.ddup","$Dir\k5.ddup","$Dir\k6.ddup","$Dir\k7.ddup","$Dir\k8.ddup" -ErrorAction SilentlyContinue
+
+    # Cancelled in pass 1 and failed (source gone in rescue mode): no image, no temporary file, the older image is kept and verifies.
+    Copy-Item "$Dir\old24.ddup" "$Dir\k9.ddup"
+    $env:DDUP_TEST_CANCEL_AT = '31457280'
+    Check 'T24 cancelled in rescue mode: exit 1, older image kept, no temporary files' (((B24 'k9') -eq 1) -and ((Hash "$Dir\k9.ddup") -eq $hOld) -and (NoTemp24 'k9') -and (LastDiag).Contains('RESULT: cancelled'))
+    Remove-Item Env:\DDUP_TEST_CANCEL_AT; $env:DDUP_TEST_LOST = '31457280'
+    Check 'T24 source gone in rescue mode: exit 1, a source problem, not an image write error' (((B24 'k9') -eq 1) -and (LogHas "$Dir\k9.log" 'Could not read the source') -and (LogHas "$Dir\k9.log" $hint) -and -not (LogHas "$Dir\k9.log" 'Could not write the image') -and -not (LogHas "$Dir\k9.log" 'No space left'))
+    Check 'T24 source gone in rescue mode: older image kept and verifies, no temporary files' (((Hash "$Dir\k9.ddup") -eq $hOld) -and (Verify24 'k9') -and (NoTemp24 'k9'))
+    Remove-Item Env:\DDUP_TEST_BAD
+    Check 'T24 source gone, no rescue mode yet: a source problem, older image kept' (((B24 'k9') -eq 1) -and (LogHas "$Dir\k9.log" 'Could not read the source') -and -not (LogHas "$Dir\k9.log" 'Could not write the image') -and ((Hash "$Dir\k9.ddup") -eq $hOld) -and (NoTemp24 'k9'))
+    Remove-Item Env:\DDUP_TEST_LOST
+    # A real write error of the image file is still reported as before.
+    $env:DDUP_TEST_IMAGE_FAIL = '5000000'
+    Check 'T24 drive full: still an image write error, older image kept' (((B24 'k9') -eq 1) -and (LogMatch "$Dir\k9.log" 'No space left on .* while writing the image .*k9\.ddup') -and ((Hash "$Dir\k9.ddup") -eq $hOld) -and (NoTemp24 'k9'))
+    Remove-Item Env:\DDUP_TEST_IMAGE_FAIL
+
+    # A temporary file left by a crashed run is removed at the next start of the same backup.
+    [IO.File]::WriteAllBytes("$Dir\k9.ddup.partial.rescue.tmp", [byte[]](1..200))
+    Check 'T24 leftover temporary file removed at the next backup, exit 0' (((B24 'k9') -eq 0) -and (NoTemp24 'k9') -and (LastDiag).Contains('left behind and is deleted') -and ((Restored24 'k9') -eq $h))
+    Remove-Item "$Dir\k9.ddup" -ErrorAction SilentlyContinue
+
+    # Snapshots: the error comes after a part was read from the snapshot; the program deletes it, locks the volume; rule C: warning, exit 3.
+    [IO.File]::WriteAllBytes($snap24, (Patched @(,@($MiB, $MiB, 0xAA))))
+    $env:DDUP_TEST_VSS = '1'; $env:DDUP_TEST_VSS_SNAPFILE = $snap24; $env:DDUP_TEST_VSS_OLDFREE = "$(2 * $MiB):$(2 * $MiB)"; $env:DDUP_TEST_VSS_NEWFREE = "$(2 * $MiB):$MiB"
+    $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_BAD_ONCE = '1'; $env:DDUP_TEST_SNAP_FAIL = '5243000'; $env:DDUP_TEST_SNAP_FAIL_CODE = '23'
+    Check 'T24 mixed volume: exit 3, snapshot deleted, volume locked, one warning naming it' (((B24 'k10') -eq 3) -and (LogHas "$Dir\k10.log" 'is deleted') -and (LogHas "$Dir\k10.log" 'Volume T: is locked until the end of the job') -and ((Count "$Dir\k10.log" 'was read partly from a snapshot and partly directly') -eq 2))
+    $d = LastDiag
+    Check 'T24 mixed volume: RESULT partial, may be inconsistent; unlocked at the end' ($d.Contains('RESULT: partial: 0 bytes lost in 0 areas, the copy may be inconsistent (a volume was read partly from a snapshot and partly directly)') -and $d.Contains('T: - unlocked'))
+    Check 'T24 mixed volume: image = the snapshot before the error (its free chunks), live data after it' ((Verify24 'k10') -and ((Restored24 'k10') -eq $hHealthy))
+    Remove-Item "$Dir\k10.ddup" -ErrorAction SilentlyContinue
+    foreach ($v in 'DDUP_TEST_BAD','DDUP_TEST_BAD_ONCE','DDUP_TEST_SNAP_FAIL','DDUP_TEST_SNAP_FAIL_CODE','DDUP_TEST_VSS_NEWFREE') { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue }
+
+    # The command line reads the health of the source before the job: bad -> no snapshots for a backup, the estimate counts the temporary file.
+    $env:DDUP_TEST_CLI_HEALTH = 'bad'
+    Check 'T24 CLI health bad, backup: no snapshot, one line why, the estimate names the temporary file' (((B24 'k11') -eq 0) -and (LogHas "$Dir\k11.log" 'health of the source disk is bad') -and -not (LogHas "$Dir\k11.log" 'Creating a snapshot') -and (LogHas "$Dir\k11.log" 'rescue mode needs up to') -and (LastDiag).Contains('the command line read the health of the source: bad'))
+    $env:DDUP_TEST_CLI_HEALTH = 'ok'
+    Check 'T24 CLI health good, backup: snapshot as before, estimate unchanged' (((B24 'k11') -eq 0) -and (LogHas "$Dir\k11.log" 'Creating a snapshot of volume T:') -and -not (LogHas "$Dir\k11.log" 'rescue mode needs') -and -not (LogHas "$Dir\k11.log" 'health of the source disk is bad'))
+    $env:DDUP_TEST_CLI_HEALTH = 'bad'
+    Check 'T24 CLI health bad, clone: no snapshot, volume locked' (((Run @('clone',"`"$src`"","`"$Dir\k12.out`"",'--lang','en','--log',"`"$Dir\k12.log`"")) -eq 0) -and (LogHas "$Dir\k12.log" 'health of the source disk is bad') -and (LogHas "$Dir\k12.log" 'is locked until the end of the job') -and -not (LogHas "$Dir\k12.log" 'Creating a snapshot'))
+    Remove-Item "$Dir\k11.ddup","$Dir\k12.out" -ErrorAction SilentlyContinue
+    Remove-Item Env:\DDUP_TEST_CLI_HEALTH
+
+    # Unit checks.
+    $stCode = Run @('backuprescue-selftest',"`"$Dir`"",'--log',"`"$Dir\brst.log`"")
+    Get-Content "$Dir\brst.log" | Where-Object { $_ -match '^(FAIL|      )' }
+    Check 'T24 backup rescue self-test: source errors, zero windows, space, one-window passes, leftover' (($stCode -eq 0) -and (LogHas "$Dir\brst.log" 'selftest OK'))
+} finally {
+    foreach ($v in $t24hooks) { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue }
+    Remove-Item "$Dir\maps24" -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item "$Dir\k*.ddup","$Dir\k*.out","$Dir\k*.tmp","$Dir\k*.partial","$Dir\old24.ddup",$snap24 -Force -ErrorAction SilentlyContinue
+}
+"      T24 section: $($t24sw.ElapsedMilliseconds) ms"
+
 "--- log of first backup ---"; Get-Content "$Dir\a.log"
 "FAILED: $fail"
