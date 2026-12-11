@@ -13,7 +13,7 @@ namespace DiskDuplicator
 #else
         public const string Version = "2.3.2";
 #endif
-        public static bool Demo, DemoUpdate, DemoOptions, DemoDonate, DemoSpace;
+        public static bool Demo, DemoUpdate, DemoOptions, DemoDonate, DemoSpace, DemoParts, DemoPartsMore;
         public static string DemoRun = "";      // screenshot of the run screen: "", "verifyok" or "verifyfail"
 
         public static bool IsAdmin()
@@ -61,13 +61,15 @@ namespace DiskDuplicator
                 MessageBox.Show(e.Exception.Message, "Disk Duplicator", MessageBoxButton.OK, MessageBoxImage.Error);
                 e.Handled = true;
             };
-            // --screenshot <file.png> [backup|restore|clone|verify|run] [en|ru]
+            // --screenshot <file.png> [backup|restore|clone|verify|run|health|partitions] [en|ru]
             if (openImage == null && args.Length > 3) L.Ru = args[3] == "ru";
             Demo = args.Length > 0 && openImage == null;
             DemoUpdate = Demo && args.Length > 4 && args[4] == "update";
             DemoOptions = Demo && args.Length > 4 && args[4] == "options";
             DemoDonate = Demo && args.Length > 4 && args[4] == "donate";
             DemoSpace = Demo && args.Length > 4 && args[4] == "space";
+            DemoParts = Demo && args.Length > 2 && args[2] == "partitions";
+            DemoPartsMore = DemoParts && args.Length > 4 && args[4] == "more";
             if (Demo && args.Length > 4 && args[4].StartsWith("verify")) DemoRun = args[4];
             Updater.CleanupOld();
             MainUi ui = new MainUi();
@@ -77,6 +79,7 @@ namespace DiskDuplicator
                 string view = args.Length > 2 ? args[2] : "backup";
                 JobMode m;
                 if (view == "health") ui.SelectHealth();
+                else if (view == "partitions") ui.SelectPartitions();
                 else if (view != "run" && Enum.TryParse(view, true, out m)) ui.SelectMode(m);
                 ui.ScreenshotAndExit(Path.GetFullPath(args[1]), view == "run");
             }
