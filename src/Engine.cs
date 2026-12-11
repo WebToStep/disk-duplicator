@@ -43,6 +43,8 @@ namespace DiskDuplicator
             set { cancel = value; RawDevice.CancelToken = value; }
         }
         public Action<string> Log;
+        /// <summary>P1: time and bytes per stage of the running copy (read, encode, decode, write, image read).</summary>
+        public readonly StageTimes Perf = new StageTimes();
         public volatile int Stage;      // 0 a single pass; 1 and 2 while a restore with a check first runs its two passes
         public volatile int Phase;      // 0 copying, 1 reading the target back; Report restarts from 0 in phase 1
         /// <summary>Personal details met during the job (volume labels and host name from an image, disks opened); only used to clean error reports.</summary>
@@ -423,6 +425,8 @@ namespace DiskDuplicator
             long runStart, runCount;
             byte runType;
             public long FreeChunks, ZeroChunks, DataBytes;
+            /// <summary>P1: where the time of Put goes (null: not measured).</summary>
+            public StageTimes Perf;
 
             public ChunkWriter(ImageWriter w) { this.w = w; }
 
@@ -443,6 +447,7 @@ namespace DiskDuplicator
             public void Put(int n)
             {
                 if (n <= 0) return;
+                long t0 = StageTimes.Now();
                 Each(n, delegate(int i)
                 {
                     Slot s = slots[i];
@@ -450,6 +455,11 @@ namespace DiskDuplicator
                     if (IsZero(s.Buf, s.Len)) s.Kind = 1;
                     else s.Rec = w.EncodeData(s.Index, s.Buf, s.Len);
                 });
+                long encoded = 0;
+                for (int i = 0; i < n; i++) if (slots[i].Kind != 2) encoded += slots[i].Len;
+                if (Perf != null) Perf.Add(StageTimes.Encode, t0, encoded);
+                t0 = StageTimes.Now();
+                long written = 0;
                 for (int i = 0; i < n; i++)
                 {
                     Slot s = slots[i];
@@ -457,19 +467,23 @@ namespace DiskDuplicator
                     if (t != 0 && runCount > 0 && runType == t) { runCount++; }
                     else
                     {
-                        if (runCount > 0) { w.Write(w.EncodeRun(runType, runStart, runCount)); runCount = 0; }
+                        if (runCount > 0) { byte[] rr = w.EncodeRun(runType, runStart, runCount); w.Write(rr); written += rr.Length; runCount = 0; }
                         if (t != 0) { runType = t; runStart = s.Index; runCount = 1; }
-                        else { w.Write(s.Rec); s.Rec = null; DataBytes += s.Len; }
+                        else { w.Write(s.Rec); written += s.Rec.Length; s.Rec = null; DataBytes += s.Len; }
                     }
                     if (s.Kind == 1) ZeroChunks++;
                     if (s.Kind == 2) FreeChunks++;
                 }
+                if (Perf != null) Perf.Add(StageTimes.Write, t0, written);
             }
 
             public void Finish(long total)
             {
-                if (runCount > 0) { w.Write(w.EncodeRun(runType, runStart, runCount)); runCount = 0; }
+                long t0 = StageTimes.Now();
+                long written = 0;
+                if (runCount > 0) { byte[] rr = w.EncodeRun(runType, runStart, runCount); w.Write(rr); written += rr.Length; runCount = 0; }
                 w.Finish(total);
+                if (Perf != null) Perf.Add(StageTimes.Write, t0, written);
             }
         }
 
@@ -505,6 +519,7 @@ namespace DiskDuplicator
             bool canRescue = spec != null && src.RescueCapable;
             BackupRescue rescue = null;
             if (canRescue) src.StopAtMedia = true;
+            ctx.Perf.Begin();
             ctx.Report(0, size);
             foreach (string w in src.OpenWarnings) ctx.Remember(w);
             ctx.LogLeftovers();
@@ -531,6 +546,7 @@ namespace DiskDuplicator
                         using (ImageWriter w = new ImageWriter(fs, size, src.SectorSize, ChunkSize, compress, password, src.Metadata))
                         {
                             ChunkWriter cw = new ChunkWriter(w);
+                            cw.Perf = ctx.Perf;
                             long idx = 0;
                             while (idx < total)
                             {
@@ -543,8 +559,10 @@ namespace DiskDuplicator
                                     int len = (int)Math.Min(ChunkSize, size - off);
                                     bool data;
                                     // Only a RescueCapable source read with StopAtMedia throws this: the first media error of a physical disk.
+                                    long tr = StageTimes.Now();
                                     try { data = src.ReadChunk(off, cw.Buffer(n), len); }
                                     catch (MediaErrorException me) { media = me; break; }
+                                    ctx.Perf.Add(StageTimes.Read, tr, data ? len : 0);
                                     cw.Set(n, idx, len, data ? 0 : 2);
                                     n++; idx++;
                                 }
@@ -565,6 +583,7 @@ namespace DiskDuplicator
                             cw.Finish(total);
                             fs.Flush(true);
                             ctx.Log(L.F("log.summary", Fmt.Size(size), Fmt.Size(fs.Length), Fmt.Size((cw.FreeChunks + cw.ZeroChunks) * ChunkSize)));
+                            ctx.Perf.Report(ctx, "backup", size, StageTimes.Read, StageTimes.Encode, StageTimes.Write);
                         }
                     }
                     catch (IOException ex)
@@ -669,6 +688,7 @@ namespace DiskDuplicator
             bool canRescue = spec != null && src.RescueCapable;
             byte[] head = null;                 // the first chunk as read, kept for rescue mode
             if (canRescue) src.StopAtMedia = true;
+            ctx.Perf.Begin();
             ctx.Report(0, size);
             foreach (string w in src.OpenWarnings) ctx.Remember(w);
             ctx.LogLeftovers();
@@ -678,6 +698,7 @@ namespace DiskDuplicator
                 long off = idx * ChunkSize;
                 int len = (int)Math.Min(ChunkSize, size - off);
                 bool data;
+                long tr = StageTimes.Now();
                 try { data = src.ReadChunk(off, buf, len); }
                 catch (MediaErrorException me)
                 {
@@ -685,6 +706,7 @@ namespace DiskDuplicator
                     RescueRun.FromClone(src, dst, spec, ctx, off, me, idx == 0 ? null : head, reconnects);
                     return;
                 }
+                ctx.Perf.Add(StageTimes.Read, tr, data ? len : 0);
                 if (canRescue && idx == 0)
                 {
                     head = new byte[len];
@@ -692,7 +714,8 @@ namespace DiskDuplicator
                 }
                 if (data)
                 {
-                    try { dst.Write(off, buf, len); }
+                    long tw = StageTimes.Now();
+                    try { dst.Write(off, buf, len); ctx.Perf.Add(StageTimes.Write, tw, len); }
                     catch (DiskIOException ex)
                     {
                         // The target dropped off the bus: wait for the same disk to come back and repeat the last writes.
@@ -709,9 +732,12 @@ namespace DiskDuplicator
                 if (idx >= reached) reached = idx + 1;
                 if ((idx & 15) == 15) ctx.Report(off + len, size);
             }
+            long tf = StageTimes.Now();
             dst.Finish(ctx);
+            ctx.Perf.Add(StageTimes.Write, tf, 0);
             if (ctx.Phase == 0) ctx.Report(size, size);
             ctx.Log(L.F("log.clonesummary", Fmt.Size(size), Fmt.Size(skipped)));
+            ctx.Perf.Report(ctx, "clone", size, StageTimes.Read, StageTimes.Write);
             src.ReportFallbacks(ctx);
             if (src.BadBytes > 0) ctx.Warn(L.F("log.bad", Fmt.Size(src.BadBytes)));
             if (reconnects > 0)
@@ -750,6 +776,7 @@ namespace DiskDuplicator
                 long size = r.Header.DiskSize;
                 int cs = r.Header.ChunkSize;
                 long total = r.Header.TotalChunks;
+                ctx.Perf.Begin();
                 ctx.Report(0, size);
                 foreach (string line in ImageInfo.Describe(r, ctx.Secrets)) ctx.Log(line);
 
@@ -763,7 +790,9 @@ namespace DiskDuplicator
                     while (!finished)
                     {
                         ctx.Cancel.ThrowIfCancellationRequested();
+                        long tn = StageTimes.Now();
                         RawRecord rec = r.Next();
+                        ctx.Perf.Add(StageTimes.ImageRead, tn, Rec.HeadSize + rec.Len + 16);
                         if (rec.Type == Rec.Raw || rec.Type == Rec.Deflate)
                         {
                             if (rec.Index != next || next >= total) throw new ImageException(L.T("err.corrupt"));
@@ -791,7 +820,9 @@ namespace DiskDuplicator
                                 {
                                     ctx.Cancel.ThrowIfCancellationRequested();
                                     long n = Math.Min(64L << 20, len - o);
+                                    long tz = StageTimes.Now();
                                     dst.WriteZeros(off + o, n);
+                                    ctx.Perf.Add(StageTimes.Write, tz, n);
                                     ctx.Report(off + o + n, size);
                                 }
                             }
@@ -805,8 +836,19 @@ namespace DiskDuplicator
                         }
                         else throw new ImageException(L.T("err.corrupt"));
                     }
-                    if (dst != null) { dst.Finish(ctx); ctx.Log(L.T("log.restored")); }
-                    else ctx.Log(L.T("log.verified"));
+                    if (dst != null)
+                    {
+                        long tf = StageTimes.Now();
+                        dst.Finish(ctx);
+                        ctx.Perf.Add(StageTimes.Write, tf, 0);
+                        ctx.Log(L.T("log.restored"));
+                        ctx.Perf.Report(ctx, "restore", size, StageTimes.ImageRead, StageTimes.Decode, StageTimes.Write);
+                    }
+                    else
+                    {
+                        ctx.Log(L.T("log.verified"));
+                        ctx.Perf.Report(ctx, "verify", size, StageTimes.ImageRead, StageTimes.Decode);
+                    }
                     if (ctx.Phase == 0) ctx.Report(size, size);
                 }
                 finally { if (dst != null) dst.Dispose(); }
@@ -816,14 +858,22 @@ namespace DiskDuplicator
         static void Flush(ImageReader r, DiskTarget dst, List<Slot> batch, int cs, long size, JobContext ctx)
         {
             if (batch.Count == 0) return;
+            long t0 = StageTimes.Now();
             Each(batch.Count, delegate(int i)
             {
                 Slot s = batch[i];
                 r.DecodeData(s.Raw, s.Buf, s.Len);
                 s.Raw = null;
             });
+            long decoded = 0;
+            foreach (Slot s in batch) decoded += s.Len;
+            ctx.Perf.Add(StageTimes.Decode, t0, decoded);
             if (dst != null)
+            {
+                t0 = StageTimes.Now();
                 foreach (Slot s in batch) dst.Write(s.Index * cs, s.Buf, s.Len);
+                ctx.Perf.Add(StageTimes.Write, t0, decoded);
+            }
             Slot last = batch[batch.Count - 1];
             ctx.Report(Math.Min((last.Index + 1) * cs, size), size);
             batch.Clear();

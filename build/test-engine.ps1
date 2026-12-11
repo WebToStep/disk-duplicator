@@ -33,6 +33,20 @@ Check 'backup plain uncompressed' ((Run @('backup',"`"$src`"","`"$Dir\b.ddup`"",
 Check 'restore plain' ((Run @('restore',"`"$Dir\b.ddup`"","`"$Dir\b.out`"")) -eq 0)
 Check 'plain data identical' ((Hash "$Dir\b.out") -eq $h)
 
+# P1: the log of a finished job has one "time by stage" line; the stage percentages are of the wall time of the job (so each is 0..100 and together at most about 100).
+function StageLine($f, $re) {
+    if (-not (Test-Path $f)) { return $false }
+    $m = [regex]::Match((Get-Content $f -Raw), $re)
+    if (-not $m.Success) { return $false }
+    $sum = 0
+    for ($k = 1; $k -lt $m.Groups.Count; $k++) { $v = [int]$m.Groups[$k].Value; if ($v -lt 0 -or $v -gt 100) { return $false }; $sum += $v }
+    $sum -le 103
+}
+$num = '[0-9]+[.,]?[0-9]*'
+Check 'P1 backup: log has the time-by-stage line with sane percentages' (((Run @('backup',"`"$src`"","`"$Dir\p1.ddup`"",'--password','"s3cret pass"','--lang','en','--log',"`"$Dir\p1b.log`"")) -eq 0) -and (StageLine "$Dir\p1b.log" "Time by stage: reading $num s \((\d+) %, [^)]*/s\), encoding [^\r\n]*? $num s \((\d+) %\), writing $num s \((\d+) %, [^)]*/s\); total $num s, [^\r\n]*/s"))
+Check 'P1 restore: log has the time-by-stage line with sane percentages' (((Run @('restore',"`"$Dir\p1.ddup`"","`"$Dir\p1.out`"",'--password','"s3cret pass"','--lang','en','--log',"`"$Dir\p1r.log`"")) -eq 0) -and (StageLine "$Dir\p1r.log" "Time by stage: reading the image $num s \((\d+) %, [^)]*/s\), decoding $num s \((\d+) %\), writing $num s \((\d+) %, [^)]*/s\); total $num s, [^\r\n]*/s") -and ((Hash "$Dir\p1.out") -eq $h))
+Remove-Item "$Dir\p1.ddup","$Dir\p1.out" -ErrorAction SilentlyContinue
+
 # image must not contain plaintext when encrypted
 $img = [IO.File]::ReadAllBytes("$Dir\a.ddup")
 Check 'no plaintext in encrypted image' (-not ([Text.Encoding]::ASCII.GetString($img)).Contains('quick brown fox'))

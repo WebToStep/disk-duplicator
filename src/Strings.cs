@@ -305,6 +305,15 @@ namespace DiskDuplicator
                                      "Компьютер не выключен: задание завершилось с предупреждениями. Сначала проверьте их.");
             A("log.restored", "The disk has been written. Image integrity confirmed.", "Диск записан. Целостность образа подтверждена.");
             A("log.verified", "The image is intact.", "Образ цел.");
+            A("perf.line", "Time by stage: {0}; total {1} s, {2}/s", "Время по этапам: {0}; всего {1} с, {2}/с");
+            A("perf.read", "reading {0} s ({1} %)", "чтение {0} с ({1} %)");
+            A("perf.read.sp", "reading {0} s ({1} %, {2}/s)", "чтение {0} с ({1} %, {2}/с)");
+            A("perf.imageread", "reading the image {0} s ({1} %)", "чтение образа {0} с ({1} %)");
+            A("perf.imageread.sp", "reading the image {0} s ({1} %, {2}/s)", "чтение образа {0} с ({1} %, {2}/с)");
+            A("perf.encode", "encoding (compression, encryption) {0} s ({1} %)", "кодирование (сжатие, шифрование) {0} с ({1} %)");
+            A("perf.decode", "decoding {0} s ({1} %)", "декодирование {0} с ({1} %)");
+            A("perf.write", "writing {0} s ({1} %)", "запись {0} с ({1} %)");
+            A("perf.write.sp", "writing {0} s ({1} %, {2}/s)", "запись {0} с ({1} %, {2}/с)");
             A("log.cancelled", "Stopped by the user.", "Остановлено пользователем.");
             A("log.error", "Error: {0}", "Ошибка: {0}");
 
