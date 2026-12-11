@@ -315,6 +315,7 @@ namespace DiskDuplicator
                 if (cmd == "snapreg-selftest") return T12SelfTest.Registry(log);       // T12
                 if (cmd == "retry-selftest" && pos.Count == 2) return T12SelfTest.Retry(pos[1], log);
                 if (cmd == "kdf-selftest") return Kdf.SelfTest(log);     // T13
+                if (cmd == "io-selftest") return T21SelfTest.Run(pos.Count == 2 ? pos[1] : null, log);     // T21
                 if (cmd == "where" && pos.Count == 2)
                 {
                     FileLocation.Where w = FileLocation.DisksOf(pos[1]);

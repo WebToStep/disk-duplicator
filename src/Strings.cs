@@ -238,6 +238,12 @@ namespace DiskDuplicator
             A("err.gone.hint", "The disk seems to have disconnected. Check its cable and power: USB adapters and docks often drop the connection during long copies. Connect the disk directly to SATA or use an adapter with its own power supply, then run the operation again.",
                                "Похоже, диск отключился. Проверьте его кабель и питание: USB-адаптеры и док-станции часто теряют связь при долгом копировании. Подключите диск напрямую к SATA или через адаптер с собственным питанием и запустите операцию заново.");
             A("err.retried", "It still failed after {0} attempts.", "Ошибка не исчезла после {0} попыток.");
+            // T21: I/O error layer
+            A("err.io.code", "Windows error code {0}, byte offset {1}.", "Код ошибки Windows {0}, смещение {1} байт.");
+            A("err.io.noanswer", "After this error the disk no longer answered, so nothing was replaced with zeros.",
+                                 "После этой ошибки диск перестал отвечать, поэтому ничего не было заменено нулями.");
+            A("err.io.unknown", "The disk still answers, but this error is not a known sign of a damaged sector, so nothing was replaced with zeros and the operation was stopped.",
+                                "Диск отвечает, но эта ошибка не является известным признаком повреждённого сектора, поэтому ничего не было заменено нулями и операция остановлена.");
             A("space.line", "Image: up to {0}", "Образ: до {0}");
             A("space.line.free", "Image: up to {0}  ·  free on {1} {2}", "Образ: до {0}  ·  свободно на {1} {2}");
             A("space.line.comp", "Data: {0}  ·  image ≈ {1} (compressed)", "Данные: {0}  ·  образ ≈ {1} (со сжатием)");

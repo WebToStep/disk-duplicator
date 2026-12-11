@@ -28,6 +28,7 @@ namespace DiskDuplicator
         public const uint IOCTL_DISK_DELETE_DRIVE_LAYOUT = 0x0007C100;
         public const uint IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS = 0x00560000;
         public const uint IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400;
+        public const uint IOCTL_STORAGE_CHECK_VERIFY = 0x002D4800;
 
         public const int ERROR_MORE_DATA = 234;
 
@@ -171,19 +172,54 @@ namespace DiskDuplicator
         public static extern int GetStorageDependencyInformation(SafeFileHandle h, int flags, int infoSize, IntPtr info, out int sizeUsed);
     }
 
-    /// <summary>Win32 errors that mean the device itself is gone (unplugged, reset, powered off), not that a sector is bad.</summary>
+    /// <summary>What a Win32 error of a disk read or write says about the device (DeviceErrors.Classify).</summary>
+    internal enum IoClass
+    {
+        /// <summary>A damaged place of the medium; the rest of the device works.</summary>
+        Media,
+        /// <summary>The device itself is gone (unplugged, reset, powered off).</summary>
+        Gone,
+        /// <summary>Anything else. Never taken for a bad sector by the table alone.</summary>
+        Unknown
+    }
+
+    /// <summary>
+    /// The one table of Win32 errors of raw disk I/O. Transient errors are repeated first (RawDevice.ReadAt / WriteAt);
+    /// only what is left after that is classified.
+    /// </summary>
     internal static class DeviceErrors
     {
         // 21 NOT_READY, 55 DEV_NOT_EXIST, 433 NO_SUCH_DEVICE, 483 DEVICE_HARDWARE_ERROR, 1110 MEDIA_CHANGED,
         // 1167 DEVICE_NOT_CONNECTED, 1617 DEVICE_REMOVED
         static readonly int[] Gone = { 21, 55, 433, 483, 1110, 1167, 1617 };
 
-        public static bool IsGone(int code) { return Array.IndexOf(Gone, code) >= 0; }
+        // 23 CRC, 25 SEEK, 27 SECTOR_NOT_FOUND, 30 READ_FAULT, 1117 IO_DEVICE, 1127 DISK_OPERATION_FAILED: a damaged place of the disk.
+        // On a read they become zeros only while the device still answers (RawDevice.Answers): 1117 is also seen after a bus reset.
+        static readonly int[] Media = { 23, 25, 27, 30, 1117, 1127 };
 
+        // 31 GEN_FAILURE, 121 SEM_TIMEOUT, 995 OPERATION_ABORTED: a bad sector of a slow disk as well as a disk that stopped
+        // answering. The table does not decide them (they are Unknown here): a tolerant read asks the device (RawDevice.Answers).
+        static readonly int[] AskDevice = { 31, 121, 995 };
+
+        public static IoClass Classify(int code)
+        {
+            if (Array.IndexOf(Gone, code) >= 0) return IoClass.Gone;
+            if (Array.IndexOf(Media, code) >= 0) return IoClass.Media;
+            return IoClass.Unknown;
+        }
+
+        /// <summary>An error that the table leaves to the question whether the device still answers (31, 121, 995).</summary>
+        public static bool DecidedByAnswer(int code) { return Array.IndexOf(AskDevice, code) >= 0; }
+
+        public static bool IsGone(int code) { return Classify(code) == IoClass.Gone; }
+
+        /// <summary>The error code says the device is gone, or a tolerant read found that the device no longer answers.</summary>
         public static bool IsGone(Exception ex)
         {
             Win32Exception w = ex as Win32Exception;
-            return w != null && IsGone(w.NativeErrorCode);
+            if (w == null) return false;
+            RawIOException r = w as RawIOException;
+            return IsGone(w.NativeErrorCode) || (r != null && r.NoAnswer);
         }
 
         // Shortages of kernel resources that usually pass by themselves: 8 NOT_ENOUGH_MEMORY, 14 OUTOFMEMORY,
@@ -216,8 +252,23 @@ namespace DiskDuplicator
     {
         public readonly long Offset;
         public readonly int Attempts;       // how many times the request was tried; more than 1 only for transient errors
+        public readonly int ElapsedMs;      // how long the LAST attempt took (pauses and earlier transient attempts not counted)
+        public readonly bool NoAnswer;      // a tolerant read asked the device after this error and it did not answer: the device is gone
+        public readonly bool Unexplained;   // the device answers, but the error is not a known sign of a bad sector: nothing was zero-filled
         public RawIOException(int code, long offset) : this(code, offset, 1) { }
-        public RawIOException(int code, long offset, int attempts) : base(code) { Offset = offset; Attempts = attempts; }
+        public RawIOException(int code, long offset, int attempts) : this(code, offset, attempts, 0, false, false) { }
+        public RawIOException(int code, long offset, int attempts, int elapsedMs) : this(code, offset, attempts, elapsedMs, false, false) { }
+
+        RawIOException(int code, long offset, int attempts, int elapsedMs, bool noAnswer, bool unexplained) : base(code)
+        {
+            Offset = offset; Attempts = attempts; ElapsedMs = elapsedMs; NoAnswer = noAnswer; Unexplained = unexplained;
+        }
+
+        /// <summary>The same error, with what the tolerant read found out about the device.</summary>
+        public RawIOException Judged(bool noAnswer, bool unexplained)
+        {
+            return new RawIOException(NativeErrorCode, Offset, Attempts, ElapsedMs, noAnswer, unexplained);
+        }
     }
 
     /// <summary>A read of the source or a write to the target failed. The message says which side, where, and for a lost device what to do.</summary>
@@ -241,10 +292,13 @@ namespace DiskDuplicator
         {
             RawIOException r = ex as RawIOException;
             if (r != null) offset = r.Offset;
-            bool gone = DeviceErrors.IsGone(ex.NativeErrorCode);
+            bool gone = DeviceErrors.IsGone(ex);
             string msg = L.F(target ? "err.io.write" : "err.io.read", name, Fmt.Size(offset), ex.Message.Trim());
             if (!msg.EndsWith(".")) msg += ".";
+            msg += " " + L.F("err.io.code", ex.NativeErrorCode, offset);
             if (r != null && r.Attempts > 1) msg += " " + L.F("err.retried", r.Attempts);
+            if (r != null && r.NoAnswer) msg += " " + L.T("err.io.noanswer");
+            if (r != null && r.Unexplained) msg += " " + L.T("err.io.unknown");
             if (reason != null) msg += " " + reason;
             if (gone) msg += " " + L.T("err.gone.hint");
             return new DiskIOException(msg, ex, target, gone, offset, name);
@@ -283,6 +337,15 @@ namespace DiskDuplicator
         public static readonly long SourceExtra = Env("DDUP_TEST_SRC_EXTRA", 0);            // a file source reports this many bytes more than the file has (T12)
         public static readonly string SnapFile = Environment.GetEnvironmentVariable("DDUP_TEST_SNAPFILE");   // T12: the snapshot registry file
         public static readonly int ImageFailCode = (int)Env("DDUP_TEST_IMAGE_FAIL_CODE", 112);   // ...with this Windows error (112 = disk full)
+        // T21: I/O error layer.
+        public static readonly long FailReadLen = Math.Max(1, Env("DDUP_TEST_FAIL_READ_LEN", 1));   // DDUP_TEST_FAIL_READ covers this many bytes from its offset
+        public static readonly int FailReadMs = (int)Env("DDUP_TEST_FAIL_READ_MS", -1);       // the injected failed read "took" this long (no real wait)
+        public static readonly int TransientReadMs = (int)Env("DDUP_TEST_TRANSIENT_MS", -1);  // each injected transient read failure "took" this long
+        public static readonly bool NoAnswer = Env("DDUP_TEST_NO_ANSWER", 0) != 0;            // a source asked after an error does not answer
+        public static readonly int FailFlushCode = (int)Env("DDUP_TEST_FAIL_FLUSH", 0);       // FlushFileBuffers fails with this Windows error
+
+        /// <summary>A source read of n bytes at offset o is to fail (DDUP_TEST_FAIL_READ, ..._LEN).</summary>
+        public static bool FailsRead(long o, int n) { return FailReadAt >= 0 && FailReadAt < o + n && FailReadAt + FailReadLen > o; }
 
         public static bool TakeTransientRead() { return Take(ref transientReads); }
         public static bool TakeTransientWrite() { return Take(ref transientWrites); }
@@ -305,6 +368,79 @@ namespace DiskDuplicator
         }
     }
 #endif
+
+    /// <summary>One positional read; throws RawIOException (after the repeats of transient errors) or EndOfStreamException.</summary>
+    internal delegate void RawRead(long offset, byte[] buf, int bufOffset, int count);
+
+    /// <summary>
+    /// Reading a source that may have damaged areas. What happens to an error left after the transient repeats of ReadAt:
+    ///  - transient (still failing after all repeats) or device gone by its code: thrown as it is;
+    ///  - otherwise the device is asked whether it still answers; if not, thrown marked NoAnswer (DiskIOException.Gone);
+    ///  - the device answers and the error is a media error (or 31 / 121 / 995, which the answer decides): zeros, counted;
+    ///  - the device answers and the error is unknown: thrown marked Unexplained; the job stops, nothing is zero-filled.
+    /// Limits, so a damaged area is not hammered with thousands of slow failing reads (which can make a controller reset
+    /// the link and drop the disk): after a failed whole request the range is read in 64 KiB pieces and a failed piece
+    /// sector by sector, but
+    ///  - a failed read that took over 10 s (its last attempt) gives up the rest of its 64 KiB piece, zero-filled and counted;
+    ///  - 16 failed sectors in a row give up the rest of the piece the same way.
+    /// </summary>
+    internal static class TolerantRead
+    {
+        public const int Piece = 65536;
+        public const int SlowFailMs = 10000;
+        public const int MaxFailedRun = 16;
+
+        static RawIOException Try(RawRead read, long offset, byte[] buf, int bo, int n)
+        {
+            try { read(offset, buf, bo, n); return null; }
+            catch (RawIOException e) { return e; }
+        }
+
+        /// <summary>Returns when the failed range may become zeros; throws otherwise (see the class).</summary>
+        public static void Judge(RawIOException e, Func<bool> answers)
+        {
+            int code = e.NativeErrorCode;
+            if (DeviceErrors.IsTransient(code) || DeviceErrors.IsGone(code)) throw e;
+            if (!answers()) throw e.Judged(true, false);
+            if (DeviceErrors.Classify(code) == IoClass.Media || DeviceErrors.DecidedByAnswer(code)) return;
+            throw e.Judged(false, true);
+        }
+
+        /// <summary>Reads count bytes; unreadable areas become zeros and are reported through lost(offset, length).</summary>
+        public static void Read(RawRead read, Func<bool> answers, int sector, long offset, byte[] buf, int bo, int count, Action<long, int> lost)
+        {
+            RawIOException e = Try(read, offset, buf, bo, count);
+            if (e == null) return;
+            Judge(e, answers);
+            for (int o = 0; o < count; o += Piece)
+            {
+                int n = Math.Min(Piece, count - o);
+                e = Try(read, offset + o, buf, bo + o, n);
+                if (e == null) continue;
+                Judge(e, answers);
+                if (e.ElapsedMs > SlowFailMs)
+                {
+                    Array.Clear(buf, bo + o, n);
+                    lost(offset + o, n);
+                    continue;
+                }
+                int run = 0;
+                for (int s = 0; s < n; s += sector)
+                {
+                    int m = Math.Min(sector, n - s);
+                    e = Try(read, offset + o + s, buf, bo + o + s, m);
+                    if (e == null) { run = 0; continue; }
+                    Judge(e, answers);
+                    run++;
+                    // This sector is lost; after too many in a row, or a very slow failure, so is the rest of the piece, unread.
+                    int give = run >= MaxFailedRun || e.ElapsedMs > SlowFailMs ? n - s : m;
+                    Array.Clear(buf, bo + o + s, give);
+                    lost(offset + o + s, give);
+                    if (give > m) break;
+                }
+            }
+        }
+    }
 
     /// <summary>Positional, sector-aligned access to a physical disk, a volume, a snapshot or a plain file.</summary>
     internal sealed unsafe class RawDevice : IDisposable
@@ -422,10 +558,6 @@ namespace DiskDuplicator
 
         public void ReadAt(long offset, byte[] buf, int bufOffset, int count)
         {
-#if VERIFYTEST
-            if (!Writable && TestHooks.FailReadAt >= offset && TestHooks.FailReadAt < offset + count)
-                throw new RawIOException(TestHooks.FailReadCode, offset);
-#endif
             int done = 0;
             fixed (byte* p = buf)
             {
@@ -435,22 +567,29 @@ namespace DiskDuplicator
                     long o = offset + done;
                     ov.OffsetLow = (int)(o & 0xFFFFFFFF);
                     ov.OffsetHigh = (int)(o >> 32);
-                    int got = 0, err = 0, attempt = 0;
+                    int got = 0, err = 0, attempt = 0, el;
                     while (true)
                     {
                         bool ok;
+                        int t0 = Environment.TickCount;
 #if VERIFYTEST
-                        if (!Writable && TestHooks.TransientReadAt >= o && TestHooks.TransientReadAt < offset + count && TestHooks.TakeTransientRead()) { ok = false; err = 1450; }
+                        int fakeMs = -1;        // how long an injected failure "took"
+                        if (!Writable && TestHooks.TransientReadAt >= o && TestHooks.TransientReadAt < offset + count && TestHooks.TakeTransientRead()) { ok = false; err = 1450; fakeMs = TestHooks.TransientReadMs; }
+                        else if (!Writable && TestHooks.FailsRead(o, count - done)) { ok = false; err = TestHooks.FailReadCode; fakeMs = TestHooks.FailReadMs; }
                         else
 #endif
                         {
                             ok = Native.ReadFile(Handle, p + bufOffset + done, count - done, out got, &ov);
                             if (!ok) err = Marshal.GetLastWin32Error();
                         }
+                        el = Environment.TickCount - t0;       // this attempt only: the pauses and earlier attempts are not counted
+#if VERIFYTEST
+                        if (fakeMs >= 0) el = fakeMs;
+#endif
                         if (ok) break;
                         if (err == 38) throw new EndOfStreamException();       // ERROR_HANDLE_EOF: a file read past its end, the same as a read of 0 bytes
                         // Not a bad sector and not a lost device: the same request, the same place, once the system has recovered.
-                        if (!DeviceErrors.IsTransient(err) || !Pause(attempt)) throw new RawIOException(err, o, attempt + 1);
+                        if (!DeviceErrors.IsTransient(err) || !Pause(attempt)) throw new RawIOException(err, o, attempt + 1, el);
                         attempt++;
                     }
                     if (got == 0) throw new EndOfStreamException();
@@ -460,8 +599,9 @@ namespace DiskDuplicator
         }
 
         /// <summary>
-        /// Reads like ReadAt, but unreadable sectors are replaced with zeros and counted.
-        /// A device that is gone is not a bad sector: that error is thrown, or the whole rest of the disk would become zeros.
+        /// Reads like ReadAt, but on a disk unreadable sectors are replaced with zeros and counted (see TolerantRead for the
+        /// rules and limits). A device that is gone or no longer answers is not a bad sector, and neither is an error that is
+        /// not known to mean one: those are thrown, so the copy stops instead of being silently wrong.
         /// </summary>
         public void ReadAtTolerant(long offset, byte[] buf, int bufOffset, int count)
         {
@@ -469,25 +609,46 @@ namespace DiskDuplicator
 #if VERIFYTEST
             if (TestHooks.FailReadAt >= 0 || TestHooks.TransientReadAt >= 0) tolerant = true;      // a test file stands in for a disk
 #endif
-            try { ReadAt(offset, buf, bufOffset, count); return; }
-            catch (Win32Exception ex) { if (!tolerant || DeviceErrors.IsGone(ex) || DeviceErrors.IsTransient(ex)) throw; }
-            const int Piece = 65536;
-            for (int o = 0; o < count; o += Piece)
+            if (!tolerant) { ReadAt(offset, buf, bufOffset, count); return; }
+            TolerantRead.Read(ReadAt, Answers, SectorSize, offset, buf, bufOffset, count, AddBad);
+        }
+
+        /// <summary>
+        /// After an error only: does the device still answer? IOCTL_STORAGE_CHECK_VERIFY, then IOCTL_DISK_GET_LENGTH_INFO, which
+        /// must give the length the device had when it was opened. A plain file always answers. Never throws.
+        /// </summary>
+        public bool Answers()
+        {
+            try
             {
-                int n = Math.Min(Piece, count - o);
-                try { ReadAt(offset + o, buf, bufOffset + o, n); continue; }
-                catch (Win32Exception ex) { if (DeviceErrors.IsGone(ex) || DeviceErrors.IsTransient(ex)) throw; }
-                for (int s = 0; s < n; s += SectorSize)
+#if VERIFYTEST
+                if (!Writable && TestHooks.NoAnswer) return false;      // a test file stands in for a disk that stopped answering
+#endif
+                if (Handle == null || Handle.IsInvalid || Handle.IsClosed) return false;
+                if (!IsDevice) return true;
+                if (!Native.Ioctl(Handle, Native.IOCTL_STORAGE_CHECK_VERIFY))
                 {
-                    int m = Math.Min(SectorSize, n - s);
-                    try { ReadAt(offset + o + s, buf, bufOffset + o + s, m); }
-                    catch (Win32Exception ex)
-                    {
-                        if (DeviceErrors.IsGone(ex) || DeviceErrors.IsTransient(ex)) throw;
-                        Array.Clear(buf, bufOffset + o + s, m);
-                        AddBad(offset + o + s, m);
-                    }
+                    int err = Marshal.GetLastWin32Error();
+                    // The device is gone, or the question itself timed out or failed: no answer. Any other refusal (the request
+                    // not supported by the driver, for one) leaves the decision to the length query.
+                    if (DeviceErrors.IsGone(err) || DeviceErrors.DecidedByAnswer(err)) return false;
                 }
+                byte[] len = new byte[8];
+                if (!Native.IoctlOut(Handle, Native.IOCTL_DISK_GET_LENGTH_INFO, len)) return false;
+                long l = BitConverter.ToInt64(len, 0);
+                return l > 0 && (Length <= 0 || l == Length);
+            }
+            catch (Exception) { return false; }
+        }
+
+        /// <summary>The areas replaced with zeros so far: { offset, length }, ascending. A copy.</summary>
+        public List<long[]> BadRanges
+        {
+            get
+            {
+                List<long[]> l = new List<long[]>(badRanges.Count);
+                foreach (long[] r in badRanges) l.Add(new long[] { r[0], r[1] });
+                return l;
             }
         }
 
@@ -557,7 +718,26 @@ namespace DiskDuplicator
             }
         }
 
-        public void Flush() { Native.FlushFileBuffers(Handle); }
+        /// <summary>Flushes the device's write cache; a failure is ignored (some USB adapters refuse the request on a healthy disk).</summary>
+        public void Flush() { FlushCode(); }
+
+        /// <summary>Flushes and throws a RawIOException with the Windows error when that fails.</summary>
+        public void FlushStrict()
+        {
+            int err = FlushCode();
+            if (err != 0) throw new RawIOException(err, 0);
+        }
+
+        /// <summary>0, or the Windows error of FlushFileBuffers.</summary>
+        int FlushCode()
+        {
+#if VERIFYTEST
+            if (TestHooks.FailFlushCode != 0) return TestHooks.FailFlushCode;
+#endif
+            if (Native.FlushFileBuffers(Handle)) return 0;
+            int err = Marshal.GetLastWin32Error();
+            return err != 0 ? err : 1117;       // never "failed with no error"
+        }
 
         public void Dispose()
         {
