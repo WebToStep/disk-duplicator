@@ -53,6 +53,11 @@ namespace DiskDuplicator
     //     never entered rescue mode (JobContext.MarkInconsistent). In rescue mode a snapshot that failed on a healthy disk counts as
     //     well; without rescue mode it keeps its 2.3.3 outcome (warning, exit 0). A mounted non-NTFS volume (never a snapshot) keeps
     //     its 2.3.3 warning in every case.
+    //     T31, snapshots off (--no-vss, the box unticked) means no snapshot is ever made, not no protection: a resumed clone locks
+    //     its NTFS volumes as with snapshots on (a failed lock: rule F, kept in source-unguarded). An ordinary clone reads them live
+    //     as in 2.3.3 and locks them when rescue mode starts (DiskSource.LockLiveVolumes); a volume partly read live before its
+    //     lock held, or one that cannot be locked, counts as unguarded in rescue mode. Without rescue mode: 2.3.3 (no lock, no new
+    //     warning). A backup with snapshots off is not changed (no lock: the image may be stored on one of its volumes).
     //  E. A locked volume is unavailable to other programs: the log says so when the lock is taken; the locks are released when the
     //     source is disposed (every way a job ends).
     //  G. Resuming a copy whose first run used snapshots: the markers say "changed" almost always; the refusal says why.
