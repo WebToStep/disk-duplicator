@@ -614,7 +614,7 @@ namespace DiskDuplicator
                 // A file stands for the volume: an extra handle on it that is closed again when the "lock" is released.
                 v.Handle = Native.CreateFileW(testPath, Native.GENERIC_READ, 1, IntPtr.Zero, Native.OPEN_EXISTING, 0, IntPtr.Zero);
                 v.Locked = !v.Handle.IsInvalid && Environment.GetEnvironmentVariable("DDUP_TEST_VSS_LOCK") != "fail";
-                DiagLog.Info("test hook: volume " + title + " " + (v.Locked ? "locked" : "not locked (pretend: in use)"));
+                DiagLog.Info("test hook: volume " + title + " - " + (v.Locked ? "locked" : "not locked (pretend: in use)"));
                 return v;
             }
 #endif
@@ -649,7 +649,7 @@ namespace DiskDuplicator
             if (h == null) return;
             try { if (Locked) Native.UnlockVolume(h); } catch (Exception) { }
             try { h.Dispose(); } catch (Exception) { }
-            if (Locked) DiagLog.Info("volume " + Title + ": unlocked");
+            if (Locked) DiagLog.Info("volume " + Title + " - unlocked");
             Locked = false;
         }
     }
@@ -1337,12 +1337,12 @@ namespace DiskDuplicator
             {
                 locks.Add(l); r.Lock = l;
                 info(L.F("log.vss.locked", r.Name));
-                DiagLog.Info("volume " + r.Name + ": locked until the job ends (other programs cannot use it)");
+                DiagLog.Info("volume " + r.Name + " - locked until the job ends (other programs cannot use it)");
             }
             else
             {
                 warn(L.F("warn.vss.nolock", r.Name));
-                DiagLog.Warn("volume " + r.Name + ": not locked; it is read while Windows may be writing to it");
+                DiagLog.Warn("volume " + r.Name + " - not locked; it is read while Windows may be writing to it");
             }
             if (smartBitmaps)
             {
@@ -1355,7 +1355,7 @@ namespace DiskDuplicator
                 bm = GetBitmap(l.Handle, out cs, out cc);
                 r.Bitmap = bm;
                 if (bm != null) { r.ClusterSize = cs; r.ClusterCount = cc; }
-                DiagLog.Info("volume " + r.Name + ": cluster bitmap read from the live volume: " + (bm != null ? cc + " clusters of " + cs + " bytes" : "not available, the volume is read in full"));
+                DiagLog.Info("volume " + r.Name + " - cluster bitmap read from the live volume: " + (bm != null ? cc + " clusters of " + cs + " bytes" : "not available, the volume is read in full"));
             }
             if (!l.Locked) l.Dispose();
         }
