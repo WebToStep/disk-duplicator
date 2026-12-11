@@ -50,6 +50,8 @@ namespace DiskDuplicator
         Button btnPartsRefresh;
         WrapPanel partsLegend;
         bool partsView, partsLoading;
+        int partsReads;                 // background reads of the Partitions page still running (load and checks, also superseded ones); no job starts meanwhile
+        bool PartsReading { get { return partsReads > 0; } }
         string partsError;              // why the disks could not be listed (shown instead of "no disks"), null when they were
         int partsRequest, partsSel = -1;
         readonly List<PartState> partStates = new List<PartState>();
@@ -112,11 +114,13 @@ namespace DiskDuplicator
                 return;
             }
             bool busy = running;
+            partsReads++;
             Task<List<PartState>> t = Task.Factory.StartNew<List<PartState>>(delegate { return ReadPartStates(busy); });
             t.ContinueWith(delegate(Task<List<PartState>> done)
             {
                 Window.Dispatcher.BeginInvoke(new Action(delegate
                 {
+                    partsReads--;
                     if (request != partsRequest) return;
                     if (done.Exception != null) partsError = done.Exception.GetBaseException().Message;
                     FinishLoadParts(done.Exception == null ? done.Result : new List<PartState>());
@@ -1119,11 +1123,13 @@ namespace DiskDuplicator
             bool busy = running;
             s.Checking = true;
             RenderParts();
+            partsReads++;
             Task<SafetyReport> t = Task.Factory.StartNew<SafetyReport>(delegate { return CheckNow(frozen, number, health, letters, busy); });
             t.ContinueWith(delegate(Task<SafetyReport> done)
             {
                 Window.Dispatcher.BeginInvoke(new Action(delegate
                 {
+                    partsReads--;
                     s.Checking = false;
                     if (plan != s.Plan || plan.Version != version) { RenderParts(); return; }
                     if (done.Exception == null) s.Safety = done.Result;

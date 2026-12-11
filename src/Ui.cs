@@ -921,6 +921,9 @@ namespace DiskDuplicator
         void OnStart()
         {
             txtError.Visibility = Visibility.Collapsed;
+            // The Partitions page may still be reading the disks in the background: not alongside a job (extra reads of a failing source,
+            // a short volume open colliding with the volume lock). The button simply tries again once the reads have ended.
+            if (PartsReading) { ShowError(L.T("val.partsbusy")); return; }
             JobSpec s = new JobSpec();
             s.Mode = mode;
             s.Password = pwd1.Password;

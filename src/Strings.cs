@@ -531,6 +531,7 @@ namespace DiskDuplicator
                                      "Здесь это ожидаемо: первый запуск читал тома через снимки, пока Windows продолжал в них писать.");
             A("resume.changed.safe", "Starting over is the safe choice.", "Безопаснее начать заново.");
             A("resume.anyway", "Continue anyway", "Всё равно продолжить");
+            A("val.partsbusy", "Waiting for the Partitions page to finish reading disks… try again in a moment.", "Страница «Разделы» ещё читает диски… повторите через мгновение.");
             A("resume.checking", "Looking for an unfinished copy…", "Поиск незавершённого копирования…");
             // T27: anonymous usage statistics
             A("stats.title", "Anonymous usage statistics", "Анонимная статистика использования");
