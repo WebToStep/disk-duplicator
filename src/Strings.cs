@@ -131,8 +131,7 @@ namespace DiskDuplicator
                           "Windows делает снимок каждого тома, поэтому открытые и изменяющиеся файлы копируются в согласованном состоянии. Нужно для системного диска. Если отключить, тома читаются как есть на момент копирования.");
             A("hint.smart", "Only the used part of NTFS volumes is copied: the job is faster and the image is smaller. Turn off to copy every sector, for example to keep deleted files recoverable.",
                             "Копируется только занятая часть томов NTFS: быстрее и образ меньше. Отключите, чтобы копировать все секторы, например ради возможности восстановить удалённые файлы.");
-            A("run.shutdown", "The computer will shut down in {0} s", "Компьютер выключится через {0} с");
-            A("btn.noshutdown", "Cancel shutdown", "Отменить выключение");
+            A("run.shutdownnow", "Shutting down the computer…", "Выключение компьютера…");
             A("log.shutdown", "The computer shuts down in one minute. To cancel: shutdown /a", "Компьютер выключится через минуту. Отмена: shutdown /a");
             A("opt.grow", "Use all the space of the target disk", "Использовать всё пространство целевого диска");
             A("hint.grow", "When the target is larger, the main partition is extended to fill it. Turn off to keep the original partition sizes and leave the rest unallocated.",

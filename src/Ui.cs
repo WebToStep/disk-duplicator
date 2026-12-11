@@ -54,9 +54,6 @@ namespace DiskDuplicator
         readonly CheckBox chkShutdown, chkSound, tglSound, tglShutdown;
         readonly FrameworkElement runToggles;
         readonly DispatcherTimer soundTimer = new DispatcherTimer();
-        readonly DispatcherTimer shutdownTimer = new DispatcherTimer();
-        int shutdownLeft;
-        string doneText;
 
         [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
         static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
@@ -251,8 +248,6 @@ namespace DiskDuplicator
             soundTimer.Interval = TimeSpan.FromMinutes(1);
             soundTimer.Tick += delegate { if (Window.IsActive) soundTimer.Stop(); else Sounds.PlayDone(); };
             Window.Activated += delegate { soundTimer.Stop(); };
-            shutdownTimer.Interval = TimeSpan.FromSeconds(1);
-            shutdownTimer.Tick += delegate { OnShutdownTick(); };
             Window.SourceInitialized += delegate
             {
                 // Rounded window corners (Windows 11; earlier versions ignore the request).
@@ -1544,7 +1539,8 @@ namespace DiskDuplicator
             btnCancel.IsEnabled = true;
             cts.Dispose();
             cts = null;
-            if (good && chkSound.IsChecked == true && !Program.Demo)
+            bool shutNow = good && !warned && chkShutdown.IsChecked == true && !Program.Demo && runSpec.Mode != JobMode.Verify;     // the option is hidden for verification
+            if (good && chkSound.IsChecked == true && !Program.Demo && !shutNow)
             {
                 Sounds.PlayDone();
                 if (!Window.IsActive) soundTimer.Start();
@@ -1555,15 +1551,38 @@ namespace DiskDuplicator
                 logQueue.Enqueue(L.T("log.noshutdown.warn"));
                 DrainLog();
             }
-            else if (good && chkShutdown.IsChecked == true && !Program.Demo && runSpec.Mode != JobMode.Verify)     // the option is hidden for verification
+            else if (shutNow)
             {
-                // A minute to change one's mind; only after a successful run, so an error stays on screen.
-                doneText = txtRunStatus.Text;
-                shutdownLeft = 60;
-                txtRunStatus.Text = doneText + "  ·  " + L.F("run.shutdown", shutdownLeft);
-                btnCancel.Content = L.T("btn.noshutdown");
-                shutdownTimer.Start();
+                // Only after a successful run, so an error stays on screen. No countdown and nothing tied to the window: the first signal
+                // (if the sound is on) plays to its end on its own thread, then the shutdown starts, whether the window is in front or not.
+                // The diagnostic log was closed (flushed) by EndJob above.
+                txtRunStatus.Text = txtRunStatus.Text + "  ·  " + L.T("run.shutdownnow");
+                ShutDownAfterSignal(chkSound.IsChecked == true);
             }
+        }
+
+        /// <summary>Plays the finish signal to its end (at most a few seconds) and starts the Windows shutdown; on a thread of its own, not the window's.</summary>
+        static void ShutDownAfterSignal(bool sound)
+        {
+            System.Threading.Thread th = new System.Threading.Thread(delegate()
+            {
+                try
+                {
+                    if (sound)
+                    {
+                        System.Threading.Thread snd = new System.Threading.Thread(delegate() { Sounds.PlayDoneAndWait(); });
+                        snd.IsBackground = true;
+                        snd.Start();
+                        snd.Join(6000);
+                    }
+                    System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo("shutdown.exe", "/s /t 0");
+                    psi.UseShellExecute = false; psi.CreateNoWindow = true;
+                    System.Diagnostics.Process.Start(psi);
+                }
+                catch (Exception) { }
+            });
+            th.IsBackground = false;
+            th.Start();
         }
 
         const string IconCross = "M12,2 a10,10 0 1 0 0.01,0 z M8.5,8.5 l7,7 M15.5,8.5 l-7,7";
@@ -1662,19 +1681,6 @@ namespace DiskDuplicator
             pwd1.Visibility = pwd2.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
             btnEye.Foreground = (Brush)Window.FindResource(show ? "Accent" : "Muted");
             btnEye.ToolTip = L.T(show ? "tip.hidepwd" : "tip.showpwd");
-        }
-
-        void OnShutdownTick()
-        {
-            if (--shutdownLeft > 0) { txtRunStatus.Text = doneText + "  ·  " + L.F("run.shutdown", shutdownLeft); return; }
-            shutdownTimer.Stop();
-            try
-            {
-                System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo("shutdown.exe", "/s /t 0");
-                psi.UseShellExecute = false; psi.CreateNoWindow = true;
-                System.Diagnostics.Process.Start(psi);
-            }
-            catch (Exception) { }
         }
 
         // ---------------------------------------------------------------- error report
@@ -1823,13 +1829,6 @@ namespace DiskDuplicator
                 return;
             }
             soundTimer.Stop();
-            if (shutdownTimer.IsEnabled)
-            {
-                shutdownTimer.Stop();
-                txtRunStatus.Text = doneText;
-                btnCancel.Content = L.T("btn.back");
-                return;
-            }
             SetTaskbar(System.Windows.Shell.TaskbarItemProgressState.None, 0);
             HideReport();       // a send that is already under way goes on in the background
             runPanel.Visibility = Visibility.Collapsed;
@@ -1845,7 +1844,6 @@ namespace DiskDuplicator
         {
             try
             {
-                shutdownTimer.Stop();
                 if (running && cts != null)
                 {
                     cts.Cancel();
