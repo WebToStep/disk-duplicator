@@ -399,6 +399,61 @@ namespace DiskDuplicator
             A("err.small", "The target disk ({0}) is smaller than required ({1}).", "Целевой диск ({0}) меньше, чем требуется ({1}).");
             A("err.imageontarget", "The image file is stored on the target disk.", "Файл образа находится на целевом диске.");
             A("err.imageonsource", "The image cannot be saved onto the disk being erased.", "Нельзя сохранить образ на стираемый диск.");
+
+            // T22: rescue mode and resume of a clone of a failing disk.
+            A("err.rescue.media", "Read error on the source at {0} (Windows error {1}, offset {2}).", "Ошибка чтения источника на {0} (ошибка Windows {1}, смещение {2}).");
+            A("log.rescue.start", "The source has a damaged area at {0}. Rescue mode: readable data is copied first, damaged areas are read again later.",
+                                  "На источнике повреждённая область на {0}. Режим спасения: сначала копируются читаемые данные, повреждённые области читаются позже.");
+            A("log.rescue.budget0", "Damaged areas are not read again (--rescue-budget 0).", "Повреждённые области повторно не читаются (--rescue-budget 0).");
+            A("log.rescue.notable", "The start of the source cannot be read: the disk is copied sector for sector, its partitions are not enlarged.",
+                                    "Начало источника не читается: диск копируется посекторно, разделы не расширяются.");
+            A("log.rescue.pass2", "Reading the edges of damaged areas again: {0} in {1} areas.", "Повторное чтение краёв повреждённых областей: {0} в {1} областях.");
+            A("log.rescue.pass3", "Reading what is left of damaged areas in small pieces: {0}.", "Дочитывание повреждённых областей небольшими частями: {0}.");
+            A("log.rescue.budgetout", "The time limit for damaged areas ({0} min) is used up; what is left is written as zeros.",
+                                      "Лимит времени на повреждённые области ({0} мин) исчерпан; оставшееся записывается нулями.");
+            A("log.rescue.back", "The target is back. Copying goes on from the last confirmed point.", "Цель снова доступна. Копирование продолжается с последней подтверждённой точки.");
+            A("log.rescue.saved", "Progress is saved. To continue, connect both disks and run the same clone with --resume. Do not open the volumes of the target disk before resuming.",
+                                  "Прогресс сохранён. Чтобы продолжить, подключите оба диска и запустите то же клонирование с --resume. Не открывайте тома целевого диска до продолжения.");
+            A("log.rescue.notsaved", "Progress could not be saved: this copy cannot be resumed and has to start over.", "Прогресс сохранить не удалось: это копирование нельзя продолжить, его придётся начать заново.");
+            A("log.rescue.discarded", "This copy cannot be resumed: the state of the target is not known. Run the clone again from the start.",
+                                      "Это копирование нельзя продолжить: состояние цели неизвестно. Запустите клонирование заново с начала.");
+            A("log.rescue.lostfinal", "The target dropped out while the partition table was written at the end. This copy cannot be resumed; run the clone again from the start.",
+                                      "Цель отключилась во время записи таблицы разделов в конце. Это копирование нельзя продолжить; запустите клонирование заново с начала.");
+            A("log.rescue.allread", "All damaged areas were read in the end: nothing is lost.", "В итоге все повреждённые области прочитаны: ничего не потеряно.");
+            A("log.rescue.budget", "Of these, {0} were not read because of the time limit (--rescue-budget).", "Из них {0} не прочитано из-за лимита времени (--rescue-budget).");
+            A("log.rescue.list", "Unreadable areas (written as zeros on the target):", "Нечитаемые области (на цели записаны нулями):");
+            A("log.rescue.item", "  offset {0}: {1} ({2} bytes)", "  смещение {0}: {1} ({2} байт)");
+            A("log.rescue.itemvol", "  offset {0}: {1} ({2} bytes), volume {3}", "  смещение {0}: {1} ({2} байт), том {3}");
+            A("log.rescue.more", "  ... and {0} more areas (all are in the map file)", "  ... и ещё {0} областей (все есть в файле карты)");
+            A("log.rescue.map", "Map of the copy: {0}", "Карта копирования: {0}");
+            A("log.rescue.resume", "Resuming the interrupted copy: {0} done, {1} left.", "Продолжение прерванного копирования: готово {0}, осталось {1}.");
+            A("log.rescue.changedgo", "The source was changed since the copy was interrupted; continuing as requested (--resume-changed).",
+                                      "Источник изменился после прерывания копирования; продолжение по запросу (--resume-changed).");
+            A("log.rescue.verifyresume", "Write verification covers only what this run writes.", "Проверка записи охватывает только то, что записано в этом запуске.");
+            A("warn.rescue.lost", "Data could not be read from the source: {0} ({1} bytes) in {2} areas, the largest {3}. These areas are zeros on the target.",
+                                  "Часть данных источника не прочитана: {0} ({1} байт) в {2} областях, наибольшая {3}. На цели эти области заполнены нулями.");
+            A("warn.rescue.inconsistent", "The copy may be inconsistent: the source was changed between the runs of this copy.",
+                                          "Копия может быть несогласованной: источник изменился между запусками этого копирования.");
+            A("warn.rescue.noflush", "The target does not confirm that written data is stored: progress cannot be saved, this copy cannot be resumed if it is interrupted.",
+                                     "Цель не подтверждает сохранение записанных данных: прогресс не сохраняется, при прерывании это копирование нельзя будет продолжить.");
+            A("warn.rescue.nomapfolder", "No folder outside the source disk can be written: progress of the rescue copy is not saved.",
+                                         "Нет доступной для записи папки вне диска-источника: прогресс спасательного копирования не сохраняется.");
+            A("err.rescue.nothing", "There is no interrupted copy of this source to this target to resume.", "Нет прерванного копирования этого источника на эту цель, которое можно продолжить.");
+            A("err.rescue.cannot", "The interrupted copy cannot be resumed: {0} Nothing was written.", "Прерванное копирование нельзя продолжить: {0} Ничего не записано.");
+            A("err.rescue.changed", "The source was changed since the copy was interrupted, so the copy may come out inconsistent. Nothing was written. To continue anyway, add --resume-changed; or run the clone again from the start.",
+                                    "Источник изменился после прерывания копирования, копия может получиться несогласованной. Ничего не записано. Чтобы всё же продолжить, добавьте --resume-changed; или запустите клонирование заново с начала.");
+            A("err.rescue.notsame", "The target came back, but it could not be confirmed to be the same disk with this copy. Nothing more was written to it.",
+                                    "Цель снова доступна, но не удалось подтвердить, что это тот же диск с этим копированием. Больше ничего на неё не записано.");
+            A("err.rescue.noconfirmgone", "The target disconnected and no confirmed state of the copy exists: it cannot be continued.",
+                                          "Цель отключилась, а подтверждённого состояния копирования нет: продолжить его нельзя.");
+            A("rescue.why.target", "the target does not hold this copy any more (it was changed, or it is another disk).", "на цели больше нет этого копирования (она изменена или это другой диск).");
+            A("rescue.why.source", "the source is not the disk that was being copied, or its start changed.", "источник — не тот диск, что копировался, или его начало изменилось.");
+            A("rescue.why.options", "the options differ from the interrupted run (--grow).", "параметры отличаются от прерванного запуска (--grow).");
+            A("rescue.why.head", "the saved data of the copy is missing or damaged.", "сохранённые данные копирования отсутствуют или повреждены.");
+            A("cli.rescue", "Clone of a failing disk: --rescue-budget <minutes> (time for damaged areas, default 30, 0 = skip them), --resume (continue an interrupted copy), --resume-changed (continue even if the source changed).",
+                            "Клонирование сбойного диска: --rescue-budget <минуты> (время на повреждённые области, по умолчанию 30, 0 = пропустить), --resume (продолжить прерванное копирование), --resume-changed (продолжить, даже если источник изменился).");
+            A("cli.exitcode3", "Exit code 3: the clone finished, but some data could not be read or the copy may be inconsistent.",
+                               "Код выхода 3: клонирование завершено, но часть данных не прочитана или копия может быть несогласованной.");
         }
 
         public static string T(string key)

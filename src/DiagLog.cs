@@ -131,6 +131,42 @@ namespace DiskDuplicator
         }
 
         /// <summary>
+        /// T22: the folder for the maps of rescue copies: next to the exe (DiskDuplicator-rescue), else %LOCALAPPDATA%\DiskDuplicator\rescue.
+        /// Never on the source disk: a folder whose disks are not known, or include the source disk, is skipped (same rule as the logs).
+        /// sourceDisk -1: the source is a file (test builds), nothing is skipped. Null when no folder can be written.
+        /// </summary>
+        public static string RescueFolder(int sourceDisk)
+        {
+            List<string> dirs = new List<string>();
+#if VERIFYTEST
+            string t = Environment.GetEnvironmentVariable("DDUP_TEST_MAPDIR");
+            if (!string.IsNullOrEmpty(t)) dirs.Add(t);
+#endif
+            string exe = ExeDir();
+            if (!string.IsNullOrEmpty(exe)) dirs.Add(Path.Combine(exe, "DiskDuplicator-rescue"));
+            try { dirs.Add(Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DiskDuplicator"), "rescue")); }
+            catch (Exception) { }
+            return PickFolder(dirs, RejectOnDisk(sourceDisk));
+        }
+
+        /// <summary>A reject rule for PickFolder: the folder is on the given disk, or its disks are not known. -1: rejects nothing.</summary>
+        public static Func<string, bool> RejectOnDisk(int disk)
+        {
+            if (disk < 0) return null;
+            return delegate(string dir)
+            {
+                try
+                {
+                    string probe = dir;
+                    while (!string.IsNullOrEmpty(probe) && !Directory.Exists(probe)) probe = Path.GetDirectoryName(probe);
+                    if (string.IsNullOrEmpty(probe)) return true;
+                    return OnDisk(FileLocation.DisksOf(probe), disk);
+                }
+                catch (Exception) { return true; }
+            };
+        }
+
+        /// <summary>
         /// Whether the program's folder is on the source disk of the job: its disks include the source, or they are not known
         /// (then it is assumed, the safe side).
         /// </summary>
@@ -461,7 +497,12 @@ namespace DiskDuplicator
                     TimeSpan t = DateTime.UtcNow - jobStart;
                     string time = ((int)t.TotalHours).ToString(Inv) + ":" + t.Minutes.ToString("00", Inv) + ":" + t.Seconds.ToString("00", Inv) + "." + t.Milliseconds.ToString("000", Inv);
                     int warnings = ctx != null ? ctx.Warnings.Count : 0;
-                    if (cancelled) Write("INFO", "RESULT: cancelled; total time " + time);
+                    RescueResult rr = ctx != null ? ctx.Rescue : null;      // T22
+                    if (!cancelled && err == null && rr != null && (rr.HasLoss || rr.Inconsistent))
+                        Write("WARN", "RESULT: partial: " + rr.Lost.ToString(Inv) + " bytes lost in " + rr.Areas.ToString(Inv) + " areas" +
+                                      (rr.Inconsistent ? ", the copy may be inconsistent (the source changed between runs)" : "") +
+                                      "; warnings " + warnings.ToString(Inv) + "; total time " + time);
+                    else if (cancelled) Write("INFO", "RESULT: cancelled; total time " + time);
                     else if (err != null)
                     {
                         Write("ERROR", "exception: " + err.ToString());

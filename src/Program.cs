@@ -228,6 +228,8 @@ namespace DiskDuplicator
             bool passwordArg = false, passwordStdin = false;
             bool diagOpen = false;
             string passwordFrom = null;
+            bool resume = false, resumeChanged = false;     // T22
+            int rescueBudget = 30;
             for (int i = 0; i < args.Length; i++)
             {
                 string a = args[i];
@@ -245,6 +247,14 @@ namespace DiskDuplicator
                 else if (a == "--shutdown") shutdown = true;
                 else if (a == "--verify-write") verifyWrite = true;
                 else if (a == "--check-first") checkFirst = true;      // T11
+                else if (a == "--resume") resume = true;                // T22
+                else if (a == "--resume-changed") { resume = true; resumeChanged = true; }
+                else if (a == "--rescue-budget")
+                {
+                    int m;
+                    if (i + 1 < args.Length && int.TryParse(args[i + 1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out m) && m <= 100000) { rescueBudget = m; i++; }
+                    else argError = "--rescue-budget: " + L.T("cli.rescue");
+                }
                 else pos.Add(a);
             }
             passwordFrom = passwordArg ? "argument" : passwordEnv != null ? "environment" : passwordStdin ? "stdin" : null;
@@ -324,6 +334,7 @@ namespace DiskDuplicator
                 if (cmd == "retry-selftest" && pos.Count == 2) return T12SelfTest.Retry(pos[1], log);
                 if (cmd == "kdf-selftest") return Kdf.SelfTest(log);     // T13
                 if (cmd == "io-selftest") return T21SelfTest.Run(pos.Count == 2 ? pos[1] : null, log);     // T21
+                if (cmd == "rescue-selftest") return T22SelfTest.Run(pos.Count == 2 ? pos[1] : null, log);     // T22
                 if (cmd == "where" && pos.Count == 2)
                 {
                     FileLocation.Where w = FileLocation.DisksOf(pos[1]);
@@ -349,6 +360,7 @@ namespace DiskDuplicator
                 JobSpec spec = new JobSpec();
                 spec.Password = password; spec.Compress = compress; spec.Vss = vss; spec.Smart = smart; spec.Grow = growDisk; spec.VerifyWrite = verifyWrite;
                 spec.CheckFirst = checkFirst;
+                spec.Resume = resume; spec.ResumeChanged = resumeChanged; spec.RescueBudget = rescueBudget;
                 if (cmd == "backup" && pos.Count == 3) { spec.Mode = JobMode.Backup; spec.Source = pos[1]; spec.Target = pos[2]; }
                 else if (cmd == "restore" && pos.Count == 3) { spec.Mode = JobMode.Restore; spec.Source = pos[1]; spec.Target = pos[2]; }
                 else if (cmd == "clone" && pos.Count == 3) { spec.Mode = JobMode.Clone; spec.Source = pos[1]; spec.Target = pos[2]; }
@@ -358,10 +370,13 @@ namespace DiskDuplicator
                     log("Usage: list | health | update [check] | backup <disk:N|file> <image.ddup> | restore <image.ddup> <disk:N|file> --yes | clone <src> <dst> --yes | verify <image.ddup>");
                     log("Password: --password-env NAME (from an environment variable) | --password-stdin (one line from standard input) | --password P (visible to other programs)");
                     log("Options: --no-compress  --no-vss  --no-smart  --no-grow  --verify-write  --check-first  --shutdown  --send-report  --log file  --lang en|ru");
+                    log(L.T("cli.rescue"));
                     log(L.T("cli.exitcodes"));
+                    log(L.T("cli.exitcode3"));
                     return 2;
                 }
                 failedSpec = spec;
+                if (spec.Resume && spec.Mode != JobMode.Clone) { log("--resume: " + L.T("cli.rescue")); return 2; }
                 if ((spec.Mode == JobMode.Restore || spec.Mode == JobMode.Clone) && Jobs.IsDisk(spec.Target) && !yes)
                 {
                     log("Refusing to overwrite a disk without --yes.");
@@ -387,7 +402,7 @@ namespace DiskDuplicator
                 }
                 log("OK  " + Fmt.Time(DateTime.UtcNow - t0));
                 if (diagOpen) { DiagLog.EndJob(null, false, ctx); log(L.F("cli.diaglog", DiagLog.LastPath)); }
-                return 0;
+                return ctx.DataLost ? 3 : 0;        // T22: 3 only when data was lost or the copy may be inconsistent
             }
             catch (Exception ex)
             {

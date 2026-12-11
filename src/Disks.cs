@@ -639,6 +639,12 @@ namespace DiskDuplicator
         public string Title = "";       // disk title or file path, for messages
         /// <summary>Warnings logged while the source was opened (snapshot not made, volume read live); the job adds them to its summary.</summary>
         public readonly List<string> OpenWarnings = new List<string>();
+        // T22: rescue mode.
+        /// <summary>A physical disk (or, in test builds, a file standing in for one): a clone switches to rescue mode at its first media error.</summary>
+        public bool RescueCapable;
+        /// <summary>Set by a clone of a RescueCapable source: a media error is thrown as MediaErrorException instead of being zero-filled.</summary>
+        public bool StopAtMedia;
+        List<VolumeInfo> vols = new List<VolumeInfo>();     // the volumes of the source disk (for the list of lost areas and the change markers)
 
         void OpenWarn(Action<string> log, string line)
         {
@@ -678,9 +684,36 @@ namespace DiskDuplicator
                 r.Start = 0; r.Length = s.Length; r.Name = "T:";
                 s.regions.Add(r);
             }
+            // T22: DDUP_TEST_RESCUE=1 makes the file stand in for a physical disk (rescue mode), with the faults of DDUP_TEST_BAD /
+            // DDUP_TEST_LOST and, with DDUP_TEST_FRAGMENTS, an allocation bitmap of alternating used and free pieces.
+            if (Environment.GetEnvironmentVariable("DDUP_TEST_RESCUE") == "1")
+            {
+                s.RescueCapable = true;
+                s.disk.Faults = RescueTestFaults.FromEnvironment();
+                RescueTestFaults.AddFragments(s);
+            }
 #endif
             return s;
         }
+
+#if VERIFYTEST
+        /// <summary>Test builds only: the whole file becomes one volume whose clusters alternate between used and free.</summary>
+        internal void TestBitmap(long clusterSize, int usedRun, int freeRun)
+        {
+            Region r = new Region();
+            r.Start = 0; r.Length = Length; r.Name = "T:";
+            r.ClusterSize = clusterSize; r.ClusterCount = Length / clusterSize;
+            r.Bitmap = new byte[(r.ClusterCount + 7) / 8];
+            for (long c = 0; c < r.ClusterCount; c++)
+                if (c % (usedRun + freeRun) < usedRun) r.Bitmap[c >> 3] |= (byte)(1 << (int)(c & 7));
+            regions.Clear();
+            regions.Add(r);
+        }
+
+        /// <summary>Test builds only: the read counters of the "test hook: source reads" line start from here.</summary>
+        public void ResetTestCounters() { if (disk.Faults != null) disk.Faults.ResetCounters(); }
+        public string TestCounters { get { return disk.Faults != null ? disk.Faults.Counters() : ""; } }
+#endif
 
         public static DiskSource OpenDisk(DiskInfo d, bool useVss, bool smart, Action<string> log)
         {
@@ -692,6 +725,8 @@ namespace DiskDuplicator
                 s.disk = RawDevice.OpenRead(@"\\.\PhysicalDrive" + d.Number);
                 s.Length = s.disk.Length;
                 s.SectorSize = s.disk.SectorSize;
+                s.RescueCapable = true;         // T22: a clone of it switches to rescue mode at its first media error
+                s.vols = new List<VolumeInfo>(d.Volumes);
 
                 StringBuilder meta = new StringBuilder();
                 meta.Append("created=").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")).Append('\n');
@@ -806,13 +841,29 @@ namespace DiskDuplicator
         /// </summary>
         public bool ReadChunk(long offset, byte[] buf, int len)
         {
-            try { return Read(offset, buf, len); }
+            return ReadSpan(offset, buf, 0, len);
+        }
+
+        /// <summary>
+        /// ReadChunk into buf at bufOffset. With StopAtMedia a media error throws MediaErrorException (buf is then undefined)
+        /// instead of becoming zeros; nothing is counted as unreadable then.
+        /// </summary>
+        public bool ReadSpan(long offset, byte[] buf, int bufOffset, int len)
+        {
+            try { return Read(offset, buf, bufOffset, len); }
             catch (Win32Exception ex) { throw DiskIOException.Make(false, Title, offset, ex); }
             catch (EndOfStreamException ex)
             {
                 // The source gave nothing more: a source-side error, not a failure to write the image.
                 throw new SourceEndedException(L.F("err.srcend", Title, Fmt.Size(offset), Fmt.Size(Length)), ex);
             }
+        }
+
+        /// <summary>A read of the disk itself: zero-filling as before, or, with StopAtMedia (T22), a MediaErrorException.</summary>
+        void DiskRead(long pos, byte[] buf, int bo, int n)
+        {
+            if (StopAtMedia) disk.ReadAtStrict(pos, buf, bo, n);
+            else disk.ReadAtTolerant(pos, buf, bo, n);
         }
 
         /// <summary>A clone goes back to read from this offset again: unreadable areas counted from there on are counted again.</summary>
@@ -835,7 +886,7 @@ namespace DiskDuplicator
             }
         }
 
-        bool Read(long offset, byte[] buf, int len)
+        bool Read(long offset, byte[] buf, int bufOffset, int len)
         {
             long pos = offset, end = offset + len;
             bool any = false;
@@ -850,10 +901,10 @@ namespace DiskDuplicator
                     if (pos >= x.Start && pos < x.Start + x.Length) { r = x; break; }
                     if (x.Start > pos && x.Start < next) next = x.Start;
                 }
-                int bo = (int)(pos - offset);
+                int bo = bufOffset + (int)(pos - offset);
                 if (r == null)
                 {
-                    disk.ReadAtTolerant(pos, buf, bo, (int)(next - pos));
+                    DiskRead(pos, buf, bo, (int)(next - pos));
                     pos = next; any = true;
                     continue;
                 }
@@ -868,7 +919,7 @@ namespace DiskDuplicator
                 {
                     bool used;
                     long run = Run(r, pos - r.Start, stop - pos, out used);
-                    bo = (int)(pos - offset);
+                    bo = bufOffset + (int)(pos - offset);
                     if (used) { ReadRegion(r, pos - r.Start, buf, bo, (int)run); any = true; }
                     else Array.Clear(buf, bo, (int)run);
                     pos += run;
@@ -885,6 +936,9 @@ namespace DiskDuplicator
         /// </summary>
         void ReadRegion(Region r, long volOff, byte[] buf, int bo, int count)
         {
+#if VERIFYTEST
+            if (r.Dev == null) { DiskRead(r.Start + volOff, buf, bo, count); return; }     // T22 test bitmap: a volume without a snapshot
+#endif
             Exception first;
             try { SnapRead(r, volOff, buf, bo, count); return; }
             catch (Win32Exception ex) { first = ex; }
@@ -899,9 +953,10 @@ namespace DiskDuplicator
                 catch (Win32Exception ex) { err = ex; }
                 catch (EndOfStreamException ex) { err = ex; }
                 SnapshotError kind = Decide(r, err, volOff + o + n);
+                // T22: with StopAtMedia a media error of the disk itself is thrown here; the piece is then not counted as read live.
+                DiskRead(r.Start + volOff + o, buf, bo + o, n);
                 if (kind == SnapshotError.Tail) r.TailBytes += n; else r.LiveBytes += n;
                 r.Fallbacks.Add(new long[] { r.Start + volOff + o, n, kind == SnapshotError.Tail ? 1 : 0 });
-                disk.ReadAtTolerant(r.Start + volOff + o, buf, bo + o, n);
             }
         }
 
@@ -970,6 +1025,76 @@ namespace DiskDuplicator
                 if (r.TailBytes > 0) ctx.Log(L.F("log.snaptail", r.Name, Fmt.Size(r.TailBytes)));
                 if (r.LiveBytes > 0) ctx.Warn(L.F("warn.snaplive", r.Name, Fmt.Size(r.LiveBytes)));
             }
+        }
+
+        // ---- T22: what the rescue copy asks of the source ----
+
+        /// <summary>
+        /// The parts of [from, to) that may hold data per the allocation bitmaps: { start, end }, merged and ascending. Everything
+        /// outside a volume with a bitmap counts as in use. Bitmap queries only, no disk reads.
+        /// </summary>
+        public List<long[]> UsedRuns(long from, long to)
+        {
+            List<long[]> res = new List<long[]>();
+            long pos = from;
+            while (pos < to)
+            {
+                Region r = null;
+                long next = to;
+                foreach (Region x in regions)
+                {
+                    if (pos >= x.Start && pos < x.Start + x.Length) { r = x; break; }
+                    if (x.Start > pos && x.Start < next) next = x.Start;
+                }
+                long b;
+                bool used = true;
+                if (r == null) b = next;
+                else if (r.Bitmap == null) b = Math.Min(to, r.Start + r.Length);
+                else b = pos + Run(r, pos - r.Start, Math.Min(to, r.Start + r.Length) - pos, out used);
+                if (used)
+                {
+                    if (res.Count > 0 && res[res.Count - 1][1] == pos) res[res.Count - 1][1] = b;
+                    else res.Add(new long[] { pos, b });
+                }
+                pos = b;
+            }
+            return res;
+        }
+
+        /// <summary>The volume holding a disk offset, for the list of lost areas: letter (or label) and file system; "" outside volumes.</summary>
+        public string Where(long offset)
+        {
+            foreach (VolumeInfo v in vols)
+                if (offset >= v.Offset && offset < v.Offset + v.Length) return VolLabel(v) + (v.FileSystem.Length > 0 ? " " + v.FileSystem : "");
+            return "";
+        }
+
+        /// <summary>The volumes of the source disk as it was opened (none for a file).</summary>
+        public List<VolumeInfo> Volumes { get { return new List<VolumeInfo>(vols); } }
+
+        /// <summary>
+        /// A stopped rescue copy: deletes the snapshots now (nothing is read any more), so the change markers saved with the map
+        /// are taken after the snapshots stopped writing to the volumes. Never throws.
+        /// </summary>
+        public void ReleaseSnapshots()
+        {
+            foreach (Region r in regions)
+            {
+                try { if (r.Dev != null) r.Dev.Dispose(); } catch (Exception) { }
+                try { if (r.Shadow != null) r.Shadow.Dispose(); } catch (Exception) { }
+                r.Dev = null; r.Shadow = null;
+            }
+            regions.Clear();
+        }
+
+        /// <summary>Change markers of the source's NTFS volumes now (SourceMarkers); read-only queries.</summary>
+        public string ChangeMarkers()
+        {
+#if VERIFYTEST
+            string t = SourceMarkers.TestMarker();
+            if (t != null && DiskNumber < 0) return t;
+#endif
+            return SourceMarkers.Query(vols);
         }
 
         bool IsAllFree(long offset, int len)
@@ -1224,12 +1349,22 @@ namespace DiskDuplicator
         public const int MaxReconnects = 3;
         const long RewindBytes = 256L << 20;        // written again after a reconnect: the drive may have lost its write cache
 
+        // T22: rescue mode.
+        DiskIdentity expectedId;    // the disk the user chose (disks only), checked again when it comes back in rescue mode
+        bool rescue;                // rescue mode: writes in any order, never through Mark
+        bool noPlan;                // the first chunk was not readable when rescue mode began: sector for sector, no partition plan
+        /// <summary>Set when Complete starts: from here on sector 0 (the rescue marker) is being replaced by the real table.</summary>
+        public bool Completing;
+
         public static DiskTarget OpenFile(string path, long length)
         {
             DiskTarget t = new DiskTarget();
             t.dev = RawDevice.OpenWrite(path, length);
             t.Length = length;
             t.title = t.path = path;
+#if VERIFYTEST
+            t.dev.TargetFaults = RescueTestTargetFaults.ForDevice(false);
+#endif
             return t;
         }
 
@@ -1240,11 +1375,20 @@ namespace DiskDuplicator
         /// </summary>
         public static DiskTarget OpenDisk(DiskInfo d, DiskIdentity expected, int sectorSize, long sourceSize, bool grow, Action<string> log)
         {
+            return OpenDisk(d, expected, sectorSize, sourceSize, grow, false, log);
+        }
+
+        /// <summary>
+        /// As above. keepLayout (T22, resuming a rescue copy): the disk holds an unfinished copy (the rescue marker in sector 0,
+        /// no partition table) whose data must stay, so its layout is not deleted. The checks before are the same.
+        /// </summary>
+        public static DiskTarget OpenDisk(DiskInfo d, DiskIdentity expected, int sectorSize, long sourceSize, bool grow, bool keepLayout, Action<string> log)
+        {
             DiskTarget t = new DiskTarget();
             try
             {
                 t.log = log; t.diskNumber = d.Number; t.sourceSize = sourceSize; t.grow = grow;
-                t.title = d.Title; t.serial = d.Serial;
+                t.title = d.Title; t.serial = d.Serial; t.expectedId = expected;
                 t.path = @"\\.\PhysicalDrive" + d.Number;
                 // 1. Open the disk. Opening changes nothing on it.
                 t.dev = RawDevice.OpenWrite(t.path, 0);
@@ -1264,7 +1408,7 @@ namespace DiskDuplicator
                 // 4. Only now: lock and dismount its volumes, then delete the layout.
                 int n = t.LockVolumes(d);
                 if (n > 0) log(L.F("log.dismount", n));
-                Native.Ioctl(t.dev.Handle, Native.IOCTL_DISK_DELETE_DRIVE_LAYOUT);
+                if (!keepLayout) Native.Ioctl(t.dev.Handle, Native.IOCTL_DISK_DELETE_DRIVE_LAYOUT);
                 Native.Ioctl(t.dev.Handle, Native.IOCTL_DISK_UPDATE_PROPERTIES);
                 t.deferFirst = true;
                 return t;
@@ -1313,7 +1457,7 @@ namespace DiskDuplicator
                 Buffer.BlockCopy(buf, 0, first, 0, len);
                 firstLen = len;
                 headLen = len;
-                if (!again && Length > sourceSize)
+                if (!again && Length > sourceSize && !noPlan)
                 {
                     plan = PartitionPlan.Build(first, len, dev.SectorSize, sourceSize, Length, grow);
                     if (plan != null && plan.FinalFirst == null) { if (grow) log(L.T("log.grow.none")); plan = null; }
@@ -1419,7 +1563,7 @@ namespace DiskDuplicator
             get
             {
 #if VERIFYTEST
-                if (diskNumber < 0) return TestHooks.FailWriteAt >= 0;
+                if (diskNumber < 0) return TestHooks.FailWriteAt >= 0 || RescueTestTargetFaults.Configured;
 #endif
                 return diskNumber >= 0;
             }
@@ -1432,6 +1576,29 @@ namespace DiskDuplicator
         /// drive may have lost them from its cache. Throws err, with the reason, if the disk does not come back or is not the same.
         /// </summary>
         public long Reconnect(DiskIOException err, int attempt, JobContext ctx)
+        {
+            WaitForReturn(err, attempt, ctx);
+
+            // The newest write at least RewindBytes before the failed one (the failed one is the last mark), else the oldest kept.
+            long failed = marks[marks.Count - 1][1];
+            int k = 0;
+            for (int i = marks.Count - 1; i >= 0; i--)
+                if (failed - marks[i][1] >= RewindBytes) { k = i; break; }
+            long[] m = marks[k];
+            marks.RemoveRange(k, marks.Count - k);
+            long again = written - m[1];
+            written = m[1];
+            // What the verification recorded from there on is forgotten; it is recorded again as it is written again.
+            if (check != null) check.Truncate(new long[] { m[2], m[3], m[4] });
+            ctx.Log(L.F("log.gone.back", Fmt.Size(again)));
+            return m[0];
+        }
+
+        /// <summary>
+        /// The wait of Reconnect, shared with the rescue copy (T22): waits for the disk to come back as the same disk (serial
+        /// number, size, not needed by Windows) and reopens it. Throws err, with the reason, if it does not come back or is not the same.
+        /// </summary>
+        public void WaitForReturn(DiskIOException err, int attempt, JobContext ctx)
         {
             if (diskNumber >= 0 && serial.Length == 0) throw err.With(L.T("err.gone.noserial"));
             int interval = 2000;
@@ -1463,21 +1630,10 @@ namespace DiskDuplicator
             }
             dev = d;
             dev.Title = title;
+#if VERIFYTEST
+            dev.TargetFaults = RescueTestTargetFaults.ForDevice(true);     // T22: the test hooks belong to the new device object
+#endif
             DiagLog.Warn("Reconnect: the target is back and is the same disk after " + sw.ElapsedMilliseconds + " ms");
-
-            // The newest write at least RewindBytes before the failed one (the failed one is the last mark), else the oldest kept.
-            long failed = marks[marks.Count - 1][1];
-            int k = 0;
-            for (int i = marks.Count - 1; i >= 0; i--)
-                if (failed - marks[i][1] >= RewindBytes) { k = i; break; }
-            long[] m = marks[k];
-            marks.RemoveRange(k, marks.Count - k);
-            long again = written - m[1];
-            written = m[1];
-            // What the verification recorded from there on is forgotten; it is recorded again as it is written again.
-            if (check != null) check.Truncate(new long[] { m[2], m[3], m[4] });
-            ctx.Log(L.F("log.gone.back", Fmt.Size(again)));
-            return m[0];
         }
 
         /// <summary>Opens the target again. Null while it is not back; same = false if what came back is another disk.</summary>
@@ -1539,6 +1695,12 @@ namespace DiskDuplicator
 
         public void Complete()
         {
+            Completing = true;
+#if VERIFYTEST
+            // T22: the target drops out while the partition table is written at the end.
+            if (Environment.GetEnvironmentVariable("DDUP_TEST_FAIL_TABLE") == "1")
+                throw DiskIOException.Make(true, title, 0, new RawIOException(433, 0));
+#endif
             // headLen is the whole first chunk, except with verification, where the part after the table is already written.
             if (first == null || plan == null)
             {
@@ -1638,6 +1800,145 @@ namespace DiskDuplicator
             return false;
         }
 
+        // ---- T22: rescue mode. None of these goes through Mark: rescue writes come in any order and are never rewound. ----
+
+        public int SectorSize { get { return dev != null ? dev.SectorSize : 512; } }
+        public string Title { get { return title; } }
+
+        /// <summary>
+        /// Switches to rescue mode; writes nothing. head: the first chunk of the source as read (zeros when it was free space), or
+        /// null when it could not be read: the disk is then copied sector for sector without a partition plan, and the first chunk,
+        /// put together piece by piece, is handed over at the end (SetHead). A file target, which got the first chunk at once,
+        /// now holds it back like a disk, so that the rescue marker can take sector 0 until the end.
+        /// </summary>
+        public void EnterRescue(byte[] head, int len)
+        {
+            if (rescue) return;
+            rescue = true;
+            if (log == null) log = delegate(string s) { DiagLog.Info(s); };
+            if (sourceSize == 0) sourceSize = Length;
+            if (!deferFirst)
+            {
+                deferFirst = true;
+                // The first chunk may already be on the file and recorded for the read-back: it is read back after Complete instead.
+                if (check != null) check.ExcludeStart(len);
+            }
+            if (head == null)
+            {
+                noPlan = true;
+                DiagLog.Warn("target: sector for sector copy (the first chunk of the source could not be read when rescue mode began): no partition plan, no growing");
+            }
+            else if (first == null) SetHead(head, len);
+        }
+
+        /// <summary>The first chunk, held back until Complete (rescue: at the end, or before the passes of a resumed copy).</summary>
+        public void SetHead(byte[] head, int len)
+        {
+            bool again = first != null;
+            first = new byte[len];
+            Buffer.BlockCopy(head, 0, first, 0, len);
+            firstLen = len;
+            headLen = len;
+            if (!again && Length > sourceSize && !noPlan)
+            {
+                plan = PartitionPlan.Build(first, len, dev.SectorSize, sourceSize, Length, grow);
+                if (plan != null && plan.FinalFirst == null) { if (grow) log(L.T("log.grow.none")); plan = null; }
+                else if (plan != null && plan.NothingToGrow) log(L.T("log.grow.none"));
+                else if (plan == null && grow) log(L.T("log.grow.none"));
+            }
+            if (check != null) SplitFirst();
+        }
+
+        /// <summary>The copy is resumed without a readable first chunk: sector for sector, as the earlier run did.</summary>
+        public void PlainCopy() { noPlan = true; if (log == null) log = delegate(string s) { DiagLog.Info(s); }; if (sourceSize == 0) sourceSize = Length; deferFirst = true; rescue = true; }
+
+        /// <summary>Resuming: the target is in rescue mode from the start (the first chunk is held back, nothing goes through Mark).</summary>
+        public void BeginResume()
+        {
+            rescue = true;
+            deferFirst = true;
+            if (log == null) log = delegate(string s) { DiagLog.Info(s); };
+            if (sourceSize == 0) sourceSize = Length;
+        }
+
+        /// <summary>Writes the rescue marker to sector 0 as it is (never shifted, never recorded for the read-back).</summary>
+        public void WriteToken(byte[] sector)
+        {
+            WriteDev(0, sector, 0, sector.Length);
+        }
+
+        /// <summary>A piece of the source after the first chunk, at any offset (shifted or dropped as the partition plan says).</summary>
+        public void WriteRange(long offset, byte[] buf, int bufOff, int len)
+        {
+            Put(offset, buf, bufOff, len, false);
+        }
+
+        /// <summary>Flushes the target's write cache: 0 when the target confirms it, otherwise the Windows error.</summary>
+        public int FlushConfirm()
+        {
+            if (dev == null) return 1167;
+            try { dev.FlushStrict(); return 0; }
+            catch (RawIOException e) { return e.NativeErrorCode; }
+        }
+
+        /// <summary>Whether the target still answers (after a failed flush).</summary>
+        public bool Answers() { return dev != null && dev.Answers(); }
+
+        /// <summary>The state of the read-back record, to go back to when the target comes back (null without verification).</summary>
+        public long[] CheckMark() { return check != null ? check.Mark() : null; }
+        public void CheckTruncate(long[] mark) { if (check != null && mark != null) check.Truncate(mark); }
+
+        /// <summary>Where a span of the source layout lies on the target (false: dropped, or split by the partition plan).</summary>
+        public bool Locate(long offset, int len, out long at)
+        {
+            at = offset;
+            if (plan == null) return true;
+            long end = offset + len;
+            foreach (long[] m in plan.Moves)
+            {
+                if (offset >= m[0] && end <= m[1]) { at = offset + m[2]; return true; }
+                if (offset < m[1] && end > m[0]) return false;
+            }
+            if (plan.DropFrom >= 0 && end > plan.DropFrom) return false;
+            return true;
+        }
+
+        /// <summary>Reads len bytes of the target at a target offset.</summary>
+        public byte[] ReadBack(long at, int len)
+        {
+            byte[] b = new byte[len];
+            try { dev.ReadAt(at, b, 0, len); }
+            catch (Win32Exception ex) { throw DiskIOException.Make(true, title, at, ex); }
+            return b;
+        }
+
+        /// <summary>
+        /// After the target came back in rescue mode, before anything more is written to it: the disk behind the new handle must
+        /// still be the one the user chose (identity on the handle and in the disk list), must not be needed by Windows (Protect),
+        /// and sector 0 must still hold this copy's marker. Null when all holds, otherwise the reason (for the diagnostic log).
+        /// </summary>
+        public string RecheckAfterReturn(byte[] marker)
+        {
+            if (dev == null) return "the target is not open";
+            if (diskNumber >= 0)
+            {
+                DiskInfo now = DiskEnumerator.Query(dev.Handle);
+                now.Number = diskNumber;
+                if (expectedId == null || !DiskIdentity.MatchesHandle(expectedId, now, dev.Length)) return "the disk behind the handle is not the disk that was chosen";
+                DiskInfo info = null;
+                foreach (DiskInfo x in DiskEnumerator.List()) if (x.Number == diskNumber) info = x;
+                if (info == null) return "the disk is not in the disk list";
+                if (!DiskIdentity.Matches(expectedId, DiskIdentity.Of(info))) return "the disk under this number is not the disk that was chosen";
+                string refusal = Protect.Refusal(info);
+                if (refusal != null) return "refused by the protection rules: " + refusal;
+            }
+            byte[] got;
+            try { got = ReadBack(0, marker.Length); }
+            catch (Exception ex) { return "sector 0 could not be read: " + ex.Message; }
+            for (int i = 0; i < marker.Length; i++) if (got[i] != marker[i]) return "sector 0 no longer holds this copy's marker";
+            return null;
+        }
+
         public void Dispose()
         {
             if (dev != null) { dev.Dispose(); dev = null; }
@@ -1709,6 +2010,21 @@ namespace DiskDuplicator
             count = (int)mark[0];
             if (count > 0) segs[(count - 1) >> SegBits][(count - 1) & ((1 << SegBits) - 1)].Len = (int)mark[1];
             Bytes = mark[2];
+        }
+
+        /// <summary>
+        /// T22: forgets what was recorded for [0, len): the first chunk of a file target that switched to rescue mode after it had
+        /// been written in place. It is the first piece written (alone, or the start of a zero run), and it is read back after Complete.
+        /// </summary>
+        public void ExcludeStart(int len)
+        {
+            if (count == 0) return;
+            Piece[] s = segs[0];
+            if (s[0].Off >= len || s[0].Len <= 0) return;
+            long cut = Math.Min(s[0].Len, len - s[0].Off);
+            if (s[0].Zero && cut < s[0].Len) { s[0].Off += cut; s[0].Len -= (int)cut; }
+            else { cut = s[0].Len; s[0].Zero = true; s[0].Len = 0; }
+            Bytes -= cut;
         }
 
         static bool IsZero(byte[] buf, int off, int len)
