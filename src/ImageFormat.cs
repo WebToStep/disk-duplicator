@@ -21,7 +21,7 @@ namespace DiskDuplicator
     //    32  16  random image id
     //    48  32  PBKDF2 salt
     //    80   4  PBKDF2-HMAC-SHA256 iterations (1 .. Kdf.MaxIterations)
-    //    84  16  key check (since 2.3.1, encrypted images only): HMAC-SHA256(key, "ddup-key-check")[0..16];
+    //    84  16  key check (since 2.3.2, encrypted images only): HMAC-SHA256(key, "ddup-key-check")[0..16];
     //            all zeros = absent (images of older versions, and unencrypted images)
     //   100  28  reserved, zero
     //
@@ -225,7 +225,7 @@ namespace DiskDuplicator
             // The key check goes into the header before it is hashed, so the AAD of every record covers it.
             if (enc) Header.KeyCheck = Kdf.KeyCheck(key);
 #if VERIFYTEST
-            // T13: DDUP_TEST_NO_KEYCHECK=1 writes an image as versions before 2.3.1 did, without the key check.
+            // T13: DDUP_TEST_NO_KEYCHECK=1 writes an image as versions before 2.3.2 did, without the key check.
             if (Environment.GetEnvironmentVariable("DDUP_TEST_NO_KEYCHECK") == "1") Header.KeyCheck = new byte[16];
 #endif
             byte[] hb = Header.ToBytes();
@@ -329,7 +329,7 @@ namespace DiskDuplicator
         /// <summary>
         /// Same; the key derivation stops with OperationCanceledException when <paramref name="cancel"/> is set.
         /// With a key check in the header: a mismatch is a wrong password, a match with a failing first record is damage.
-        /// Without one (images of versions before 2.3.1) a failing first record can only be reported as a wrong password.
+        /// Without one (images of versions before 2.3.2) a failing first record can only be reported as a wrong password.
         /// </summary>
         public void Unlock(string password, CancellationToken cancel)
         {

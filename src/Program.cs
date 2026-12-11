@@ -11,7 +11,7 @@ namespace DiskDuplicator
 #if OLDVERSION
         public const string Version = "1.9.0";      // test builds only: lets the updater be tried against a real release
 #else
-        public const string Version = "2.3.1";
+        public const string Version = "2.3.2";
 #endif
         public static bool Demo, DemoUpdate, DemoOptions, DemoDonate, DemoSpace;
         public static string DemoRun = "";      // screenshot of the run screen: "", "verifyok" or "verifyfail"

@@ -274,7 +274,7 @@ A 128-byte header followed by records, one per 1 MiB block of the disk.
 | 32 | 16 | Random image id |
 | 48 | 32 | PBKDF2 salt |
 | 80 | 4 | PBKDF2 iterations (at most 2,000,000) |
-| 84 | 16 | Key check, encrypted images since 2.3.1; zeros when absent |
+| 84 | 16 | Key check, encrypted images since 2.3.2; zeros when absent |
 | 100 | 28 | Reserved, zeros |
 
 Each record is `type (1) · index (8) · length (4) · payload · tag (16)`:
