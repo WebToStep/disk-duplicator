@@ -61,12 +61,21 @@ namespace DiskDuplicator
                 expect("t29 map: the new keys are written (empty)", text.Contains("\nsource-snapread=\n") && text.Contains("\nsource-unguarded=\n"));
                 RescueSession r = Reload(path, text);
                 expect("t29 map: empty keys load as empty lists", r != null && r.EarlierSnap.Count == 0 && r.EarlierLive.Count == 0 && r.Mixed.Count == 0);
-                s.EarlierSnap.Add("T:"); s.EarlierSnap.Add("at offset 1 MB"); s.EarlierLive.Add("U:");
+                s.EarlierSnap.Add(new VolExtent(1048576, 536870912, "T:")); s.EarlierSnap.Add(new VolExtent(1L << 40, 4096, "по смещению 1 ТБ|x\ny"));
+                s.EarlierLive.Add(new VolExtent(0, 512, "U:"));
                 text = s.MapText("stopped", s.Map, head, 1, "");
-                expect("t29 map: format source-snapread=T:|at offset 1 MB", text.Contains("\nsource-snapread=T:|at offset 1 MB\n") && text.Contains("\nsource-unguarded=U:\n"));
+                expect("t29 map: format start+length:name, name without | and line breaks",
+                       text.Contains("\nsource-snapread=1048576+536870912:T:|1099511627776+4096:по смещению 1 ТБ x y\n") && text.Contains("\nsource-unguarded=0+512:U:\n"));
                 r = Reload(path, text);
-                expect("t29 map: round trip of the volumes read from a snapshot / unguarded", r != null && r.EarlierSnap.Count == 2 && r.EarlierSnap[0] == "T:" && r.EarlierSnap[1] == "at offset 1 MB" &&
-                                                                                           r.EarlierLive.Count == 1 && r.EarlierLive[0] == "U:" && r.Mixed.Count == 0);
+                expect("t29 map: round trip of the extents read from a snapshot / unguarded", r != null && r.EarlierSnap.Count == 2 && r.EarlierSnap[0].Start == 1048576 && r.EarlierSnap[0].Length == 536870912 &&
+                       r.EarlierSnap[0].Name == "T:" && r.EarlierSnap[1].Start == (1L << 40) && r.EarlierSnap[1].Name == "по смещению 1 ТБ x y" &&
+                       r.EarlierLive.Count == 1 && r.EarlierLive[0].Length == 512 && r.Mixed.Count == 0);
+                // An entry without an extent (the first T29 format) or a damaged one: mixed, the safe side.
+                r = Reload(path, text.Replace("source-unguarded=0+512:U:", "source-unguarded=U:"));
+                expect("t29 map: an entry without an extent counts as mixed", r != null && r.Mixed.Count == 1 && r.Mixed[0] == RescueSession.MixedUnknown && r.EarlierSnap.Count == 2);
+                r = Reload(path, text.Replace("source-snapread=1048576+536870912:T:", "source-snapread=-5+x:T:"));
+                expect("t29 map: a damaged entry counts as mixed", r != null && r.Mixed.Count == 1 && r.Mixed[0] == RescueSession.MixedUnknown);
+                expect("t29 map: parse refuses a zero length and a missing name separator", VolExtent.Parse("5+0:T:") == null && VolExtent.Parse("5+7") == null && VolExtent.Parse("5+7:") != null);
                 // Old maps (keys absent): a first run with snapshots counts as mixed, as before; without snapshots nothing.
                 s.EarlierSnap.Clear(); s.EarlierLive.Clear(); s.Snapshots = true;
                 string old = s.MapText("stopped", s.Map, head, 1, "").Replace("source-snapread=\n", "").Replace("source-unguarded=\n", "");
@@ -90,17 +99,40 @@ namespace DiskDuplicator
         static void Across()
         {
             RescueSession s = Session();
-            s.EarlierSnap.Add("T:"); s.EarlierLive.Add("U:"); s.EarlierLive.Add("T:");
+            s.EarlierSnap.Add(new VolExtent(0, 100, "T:")); s.EarlierLive.Add(new VolExtent(200, 100, "U:")); s.EarlierLive.Add(new VolExtent(0, 100, "T:"));
             JobContext c = Ctx();
-            expect("t29 across: nothing read now, no warning", RescueRun.AcrossRuns(s, new List<string>(), c) == 0 && c.Warnings.Count == 0);
+            expect("t29 across: nothing read now, no warning", RescueRun.AcrossRuns(s, delegate(long a, long n0) { return 0; }, c) == 0 && c.Warnings.Count == 0);
             c = Ctx();
-            int n = RescueRun.AcrossRuns(s, new List<string> { "T:", "U:", "V:" }, c);
-            expect("t29 across: one warning per volume read again (" + n + ")", n == 2 && c.Warnings.Count == 2 && c.Warnings[0] == L.F("warn.vss.across.snap", "T:") && c.Warnings[1] == L.F("warn.vss.across.live", "U:"));
+            int n = RescueRun.AcrossRuns(s, delegate(long a, long n0) { return 1; }, c);
+            expect("t29 across: one warning per extent read again (" + n + ")", n == 2 && c.Warnings.Count == 2 && c.Warnings[0] == L.F("warn.vss.across.snap", "T:") && c.Warnings[1] == L.F("warn.vss.across.live", "U:"));
             c = Ctx();
             s.Mixed.Add("T:");
-            expect("t29 across: a volume already warned as mixed is not warned twice", RescueRun.AcrossRuns(s, new List<string> { "T:", "U:" }, c) == 1 && c.Warnings.Count == 1 && c.Warnings[0].Contains("U:"));
+            expect("t29 across: a volume already warned as mixed is not warned twice", RescueRun.AcrossRuns(s, delegate(long a, long n0) { return 1; }, c) == 1 && c.Warnings.Count == 1 && c.Warnings[0].Contains("U:"));
             c = Ctx();
-            expect("t29 across: a volume not read now stays clean", RescueRun.AcrossRuns(s, new List<string> { "T:" }, c) == 0);
+            expect("t29 across: an extent not read now stays clean", RescueRun.AcrossRuns(s, delegate(long a, long n0) { return a == 0 ? 1 : 0; }, c) == 0);
+            // Matched by extent, not by name: another name for the same extent is still caught.
+            s.Mixed.Clear(); s.EarlierLive.Clear(); s.EarlierSnap.Clear(); s.EarlierSnap.Add(new VolExtent(4096, 100, ""));
+            c = Ctx();
+            expect("t29 across: an extent without a name is warned with its offset", RescueRun.AcrossRuns(s, delegate(long a, long n0) { return a == 4096 && n0 == 100 ? 7 : 0; }, c) == 1 && c.Warnings[0] == L.F("warn.vss.across.snap", L.F("vol.at", Fmt.Size(4096))));
+
+            // DiskSource.Watch counts every read of the extent, with no volume at all (no Guard).
+            string f = Path.Combine(Path.GetTempPath(), "ddup-t29-src-" + Guid.NewGuid().ToString("N") + ".img");
+            try
+            {
+                File.WriteAllBytes(f, new byte[4L << 20]);
+                using (DiskSource src = DiskSource.OpenFile(f))
+                {
+                    src.Watch(1L << 20, 1L << 20);
+                    byte[] b = new byte[1 << 20];
+                    src.ReadChunk(0, b, b.Length);
+                    expect("t29 watch: a read beside the extent is not counted", src.ReadFrom(1L << 20, 1L << 20) == 0);
+                    src.ReadChunk(1L << 20, b, 4096);
+                    expect("t29 watch: a read of the extent is counted without any volume", src.ReadFrom(1L << 20, 1L << 20) == 4096);
+                    src.ForgetReads();
+                    expect("t29 watch: ForgetReads starts it again", src.ReadFrom(1L << 20, 1L << 20) == 0);
+                }
+            }
+            finally { try { File.Delete(f); } catch (Exception) { } }
         }
 
         static void Marker()

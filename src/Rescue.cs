@@ -33,10 +33,12 @@ namespace DiskDuplicator
     //     counts as possibly inconsistent (RescueResult.Inconsistent, exit code 3). A volume read entirely one way gets none. The
     //     map file keeps the names of mixed volumes (source-mixed), so a resumed copy ends with the same warning (T26).
     //     T29, across runs: the map also keeps the volumes a run read from a snapshot (source-snapread) or live with neither a
-    //     lock nor a snapshot (source-unguarded). The change markers are taken live, so they cannot see what changed between the
-    //     snapshot and the stop: a later run that reads anything of such a volume (by any means) gives one warning for it and
-    //     "may be inconsistent" (exit code 3). A volume copied completely before the stop and not read again stays clean. A map
-    //     without these keys whose first run used snapshots counts as mixed. Backup (T29): the volume that holds the image is
+    //     lock nor a snapshot (source-unguarded), by its extent on the source disk ("start+length:name", the name for messages
+    //     only). The change markers are taken live, so they cannot see what changed between the snapshot and the stop: a resumed
+    //     run watches these extents (DiskSource.Watch; every read of the source is counted, with or without snapshots or locks)
+    //     and for each one it reads anything of gives one warning and "may be inconsistent" (exit code 3). A volume copied
+    //     completely before the stop and not read again stays clean. A map without these keys whose first run used snapshots,
+    //     or with an entry that cannot be read, counts as mixed. Backup (T29): the volume that holds the image is
     //     never locked (a lock would make writing the image fail): it gets a snapshot, and keeps it when rescue mode starts.
     //  D. A source whose health is bad (clone and backup): each NTFS volume is locked instead of getting a snapshot; a volume that
     //     cannot be locked gets its snapshot as in 2.3.3; only if that fails too: the 2.3.3 warning and the result may be
@@ -991,11 +993,12 @@ namespace DiskDuplicator
         public const string MixedUnknown = "*";
         /// <summary>
         /// T29: the volumes an EARLIER run of this copy read (at least one byte) from a snapshot (EarlierSnap, map key
-        /// source-snapread) or live with neither a lock nor a snapshot (EarlierLive, source-unguarded); names as in Mixed. Loaded
-        /// from the map; this run's own volumes are added to what the map file says (nowSnap, nowLive), never to these lists.
+        /// source-snapread) or live with neither a lock nor a snapshot (EarlierLive, source-unguarded), by their extent on the
+        /// source disk (VolExtent; the name is for messages only). Loaded from the map; this run's own volumes are added to what
+        /// the map file says (nowSnap, nowLive), never to these lists. An entry that cannot be read makes the copy mixed (*).
         /// </summary>
-        public readonly List<string> EarlierSnap = new List<string>(), EarlierLive = new List<string>();
-        readonly List<string> nowSnap = new List<string>(), nowLive = new List<string>();
+        public readonly List<VolExtent> EarlierSnap = new List<VolExtent>(), EarlierLive = new List<VolExtent>();
+        readonly List<VolExtent> nowSnap = new List<VolExtent>(), nowLive = new List<VolExtent>();
         public DiskTarget Target;
         public DiskSource Source;
         public JobContext Ctx;
@@ -1262,21 +1265,30 @@ namespace DiskDuplicator
         public void NoteReads()
         {
             if (Source == null) return;
-            foreach (string v in Source.SnapshotReadVolumes()) if (!nowSnap.Contains(v)) nowSnap.Add(v);
-            foreach (string v in Source.UnguardedReadVolumes()) if (!nowLive.Contains(v)) nowLive.Add(v);
+            foreach (VolExtent v in Source.SnapshotReadVolumes()) VolExtent.AddTo(nowSnap, v);
+            foreach (VolExtent v in Source.UnguardedReadVolumes()) VolExtent.AddTo(nowLive, v);
         }
 
-        static string Joined(List<string> a, List<string> b)
+        static string Joined(List<VolExtent> a, List<VolExtent> b)
         {
-            List<string> all = new List<string>(a);
-            foreach (string v in b) if (!all.Contains(v)) all.Add(v);
-            return OneLine(string.Join("|", all.ToArray()));
+            List<VolExtent> all = new List<VolExtent>(a);
+            foreach (VolExtent v in b) VolExtent.AddTo(all, v);
+            List<string> parts = new List<string>();
+            foreach (VolExtent v in all) parts.Add(v.ToString());
+            return OneLine(string.Join("|", parts.ToArray()));
         }
 
-        static void SplitInto(string value, List<string> into)
+        /// <summary>T29: the entries of a map value; false when one of them cannot be read (an older or damaged entry).</summary>
+        static bool SplitInto(string value, List<VolExtent> into)
         {
+            bool ok = true;
             foreach (string v in value.Split(new char[] { '|' }, StringSplitOptions.RemoveEmptyEntries))
-                if (!into.Contains(v)) into.Add(v);
+            {
+                VolExtent e = VolExtent.Parse(v);
+                if (e == null) ok = false;
+                else VolExtent.AddTo(into, e);
+            }
+            return ok;
         }
 
         static string OneLine(string s) { return (s ?? "").Replace('\r', ' ').Replace('\n', ' '); }
@@ -1494,10 +1506,12 @@ namespace DiskDuplicator
             else if (s.Snapshots) s.Mixed.Add(MixedUnknown);
             // T29: how earlier runs read the volumes. A map without these keys whose first run used snapshots: which volumes were
             // read from them is not known, so (as an older map without source-mixed) it counts as mixed.
+            // An entry that cannot be read (no extent: an older format, or damaged) is not known either: mixed, the safe side.
             if (h.ContainsKey("source-snapread") || h.ContainsKey("source-unguarded"))
             {
-                SplitInto(Get(h, "source-snapread"), s.EarlierSnap);
-                SplitInto(Get(h, "source-unguarded"), s.EarlierLive);
+                bool ok = SplitInto(Get(h, "source-snapread"), s.EarlierSnap);
+                ok &= SplitInto(Get(h, "source-unguarded"), s.EarlierLive);
+                if (!ok && !s.Mixed.Contains(MixedUnknown)) s.Mixed.Add(MixedUnknown);
             }
             else if (s.Snapshots && !s.Mixed.Contains(MixedUnknown) && s.Mixed.Count == 0) s.Mixed.Add(MixedUnknown);
             s.Token = Get(h, "target-token");
@@ -1819,6 +1833,10 @@ namespace DiskDuplicator
             // T26 (F2): what the source said when it was opened (a volume not locked, a non-NTFS volume) belongs to this job's summary.
             foreach (string w in src.OpenWarnings) ctx.Remember(w);
             src.ForgetReads();              // T29: the check read the start of the source; what this run copies is counted from here
+            // T29: the volumes an earlier run read from a snapshot or unguarded are watched by their extent on the disk, whatever
+            // this run does with them (lock, snapshot, no snapshots at all, another letter or language).
+            foreach (VolExtent e in rs.EarlierSnap) src.Watch(e.Start, e.Length);
+            foreach (VolExtent e in rs.EarlierLive) src.Watch(e.Start, e.Length);
 #if VERIFYTEST
             src.ResetTestCounters();        // the check read the start of the source; the copy's own reads are counted from here
             // T26: DDUP_TEST_MARKER_SWAP=1: another program overwrites sector 0 of the target between the check and the open.
@@ -2043,7 +2061,7 @@ namespace DiskDuplicator
             if (rs.Mixed.Count > 0) r.AddInconsistent("a volume was read partly from a snapshot and partly directly");
             // T29: a volume an earlier run read from a snapshot or unguarded, and of which this run read anything (by any means):
             // its copy comes from two moments in time that the change markers cannot connect.
-            if (AcrossRuns(rs, src.VolumesReadNow(), ctx) > 0)
+            if (AcrossRuns(rs, src.ReadFrom, ctx) > 0)
                 r.AddInconsistent("a volume was copied partly in an earlier run (from a snapshot or unguarded) and partly in this run");
             // T26, rule F: a volume read live with neither a lock nor a snapshot.
             string unguarded = src.UnguardedWhy(true);
@@ -2081,19 +2099,25 @@ namespace DiskDuplicator
 
         /// <summary>
         /// T29: one warning per volume that an earlier run of this copy read from a snapshot or unguarded and of which this run
-        /// read at least one byte (readNow). A volume already warned as mixed is not warned twice. Returns the number warned.
+        /// read at least one byte: readNow(start, length) gives the bytes of that extent of the disk this run read (watched since
+        /// the resume began; DiskSource.ReadFrom). Volumes are matched by extent, never by name (letters and languages change).
+        /// A volume already warned as mixed (same name from the same map) is not warned twice. Returns the number warned.
         /// </summary>
-        internal static int AcrossRuns(RescueSession rs, List<string> readNow, JobContext ctx)
+        internal static int AcrossRuns(RescueSession rs, Func<long, long, long> readNow, JobContext ctx)
         {
             int n = 0;
-            List<string> earlier = new List<string>(rs.EarlierSnap);
-            foreach (string v in rs.EarlierLive) if (!earlier.Contains(v)) earlier.Add(v);
-            foreach (string v in earlier)
+            List<VolExtent> earlier = new List<VolExtent>(rs.EarlierSnap);
+            foreach (VolExtent v in rs.EarlierLive) VolExtent.AddTo(earlier, v);
+            foreach (VolExtent v in earlier)
             {
-                if (rs.Mixed.Contains(v) || !readNow.Contains(v)) continue;
-                bool snap = rs.EarlierSnap.Contains(v);
-                ctx.Warn(L.F(snap ? "warn.vss.across.snap" : "warn.vss.across.live", v));
-                DiagLog.Warn("result: volume " + v + " was copied partly in an earlier run (" + (snap ? "from a snapshot" : "live with neither a lock nor a snapshot") +
+                if (readNow(v.Start, v.Length) <= 0) continue;
+                if (v.Name.Length > 0 && rs.Mixed.Contains(v.Name)) continue;
+                bool snap = false;
+                foreach (VolExtent x in rs.EarlierSnap) if (x.Start == v.Start && x.Length == v.Length) snap = true;
+                string name = v.Name.Length > 0 ? v.Name : L.F("vol.at", Fmt.Size(v.Start));
+                ctx.Warn(L.F(snap ? "warn.vss.across.snap" : "warn.vss.across.live", name));
+                DiagLog.Warn("result: the volume at disk offset " + v.Start.ToString(CultureInfo.InvariantCulture) + " (" + v.Length.ToString(CultureInfo.InvariantCulture) +
+                             " bytes) was copied partly in an earlier run (" + (snap ? "from a snapshot" : "live with neither a lock nor a snapshot") +
                              ") and partly in this run; the copy of this volume may be inconsistent");
                 n++;
             }

@@ -1448,7 +1448,7 @@ try {
     # Finding 1, scenario A: the first run reads T: from its snapshot; at the rescue switch T: cannot be locked, so it keeps the
     # snapshot (not mixed). Cancelled. The resume locks T: and reads the rest live: two moments in time, so exit 3 with a warning.
     First29
-    Check 'T29 A: first run cancelled, snapshot kept: exit 1, not mixed, the map names T: as read from a snapshot' (((C29 'y1') -eq 1) -and (LogHas "$Dir\y1.log" 'its snapshot is kept') -and (Map29).Contains("source-mixed=`n") -and (Map29).Contains("source-snapread=T:`n") -and (Map29).Contains("source-unguarded=`n"))
+    Check 'T29 A: first run cancelled, snapshot kept: exit 1, not mixed, the map names T: as read from a snapshot' (((C29 'y1') -eq 1) -and (LogHas "$Dir\y1.log" 'its snapshot is kept') -and (Map29).Contains("source-mixed=`n") -and ((Map29) -match "source-snapread=0\+$((Get-Item $src).Length):T:`n") -and (Map29).Contains("source-unguarded=`n"))
     Unset29 'DDUP_TEST_BAD','DDUP_TEST_BAD_ONCE','DDUP_TEST_SNAP_FAIL','DDUP_TEST_SNAP_FAIL_CODE','DDUP_TEST_CANCEL_AT','DDUP_TEST_VSS_LOCK'
     Check 'T29 A: resume (T: locked, read live): one warning naming T:, exit 3, may be inconsistent' (((C29 'y1' @('--resume')) -eq 3) -and ((Count "$Dir\y1.log" 'Volume T: was copied partly in an earlier run of this copy, from a snapshot, and partly now') -eq 2) -and (LastDiag).Contains($across29) -and (LastDiag).Contains('RESULT: partial: 0 bytes lost in 0 areas'))
     Remove-Item "$Dir\y1.out" -ErrorAction SilentlyContinue; Remove-Item "$maps29\*" -Force -ErrorAction SilentlyContinue
@@ -1461,9 +1461,35 @@ try {
     Check 'T29 older map without the new keys, first run with snapshots: counts as mixed, exit 3' (((C29 'y2' @('--resume')) -eq 3) -and (LogHas "$Dir\y2.log" 'Volume of the source disk was read partly from a snapshot') -and -not (LogHas "$Dir\y2.log" 'in an earlier run'))
     Remove-Item "$Dir\y2.out" -ErrorAction SilentlyContinue; Remove-Item "$maps29\*" -Force -ErrorAction SilentlyContinue
 
+    # The volume is named by its extent, not by its name: a volume without a letter (its name "at offset 0 B" is translated),
+    # the first run in Russian, the resume in English: still caught. The label never goes into the map.
+    First29; $env:DDUP_TEST_VSS_LABEL = 'Lbl-T29'
+    $a29 = @('clone',"`"$src`"","`"$Dir\y10.out`"",'--lang','ru','--log',"`"$Dir\y10.log`"")
+    Check 'T29 letterless volume, first run in Russian: exit 1, the map holds its extent, not its label' (((Run $a29) -eq 1) -and ((Map29) -match "source-snapread=0\+\d+:[^\n]+`n") -and -not (Map29).Contains('Lbl-T29'))
+    Unset29 'DDUP_TEST_BAD','DDUP_TEST_BAD_ONCE','DDUP_TEST_SNAP_FAIL','DDUP_TEST_SNAP_FAIL_CODE','DDUP_TEST_CANCEL_AT','DDUP_TEST_VSS_LOCK'
+    Check 'T29 letterless volume, resume in English: warning, exit 3' (((C29 'y10' @('--resume')) -eq 3) -and (LogHas "$Dir\y10.log" 'was copied partly in an earlier run of this copy, from a snapshot') -and (LastDiag).Contains($across29))
+    Unset29 'DDUP_TEST_VSS_LABEL'
+    Remove-Item "$Dir\y10.out" -ErrorAction SilentlyContinue; Remove-Item "$maps29\*" -Force -ErrorAction SilentlyContinue
+
+    # A resume with no snapshots and no volumes at all (--no-vss, the pretend volume gone): every read is still counted.
+    First29
+    [void](C29 'y11')
+    Unset29 'DDUP_TEST_BAD','DDUP_TEST_BAD_ONCE','DDUP_TEST_SNAP_FAIL','DDUP_TEST_SNAP_FAIL_CODE','DDUP_TEST_CANCEL_AT','DDUP_TEST_VSS_LOCK','DDUP_TEST_VSS'
+    Check 'T29 resume with --no-vss after a run that read from a snapshot: warning, exit 3' (((C29 'y11' @('--resume','--no-vss')) -eq 3) -and (LogHas "$Dir\y11.log" 'was copied partly in an earlier run of this copy, from a snapshot') -and (LastDiag).Contains($across29))
+    $env:DDUP_TEST_VSS = '1'
+    Remove-Item "$Dir\y11.out" -ErrorAction SilentlyContinue; Remove-Item "$maps29\*" -Force -ErrorAction SilentlyContinue
+
+    # An entry that cannot be read: mixed, the safe side.
+    First29
+    [void](C29 'y12')
+    Unset29 'DDUP_TEST_BAD','DDUP_TEST_BAD_ONCE','DDUP_TEST_SNAP_FAIL','DDUP_TEST_SNAP_FAIL_CODE','DDUP_TEST_CANCEL_AT','DDUP_TEST_VSS_LOCK'
+    $m12 = (Maps29)[0].FullName; [IO.File]::WriteAllText($m12, ([IO.File]::ReadAllText($m12) -replace "source-snapread=[^\n]*\n", "source-snapread=garbage`n"))
+    Check 'T29 unreadable entry in the map: counts as mixed, exit 3' (((C29 'y12' @('--resume')) -eq 3) -and (LogHas "$Dir\y12.log" 'Volume of the source disk was read partly from a snapshot'))
+    Remove-Item "$Dir\y12.out" -ErrorAction SilentlyContinue; Remove-Item "$maps29\*" -Force -ErrorAction SilentlyContinue
+
     # Scenario B: the first run reads T: live with neither a lock nor a snapshot (the snapshot fails); the resume locks T:.
     $env:DDUP_TEST_VSS_SNAPFAIL = '1'; $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_CANCEL_AT = '31457280'
-    Check 'T29 B: first run unguarded, cancelled: exit 1, the map names T: as read unguarded' (((C29 'y3') -eq 1) -and (Map29).Contains("source-unguarded=T:`n") -and (Map29).Contains("source-snapread=`n"))
+    Check 'T29 B: first run unguarded, cancelled: exit 1, the map names T: as read unguarded' (((C29 'y3') -eq 1) -and ((Map29) -match "source-unguarded=0\+\d+:T:`n") -and (Map29).Contains("source-snapread=`n"))
     Unset29 'DDUP_TEST_VSS_SNAPFAIL','DDUP_TEST_BAD','DDUP_TEST_CANCEL_AT'
     Check 'T29 B: resume (T: locked): warning naming T: (without protection), exit 3, data right' (((C29 'y3' @('--resume')) -eq 3) -and (LogHas "$Dir\y3.log" 'Volume T: was copied partly in an earlier run of this copy, without protection') -and (LastDiag).Contains($across29) -and ((Hash "$Dir\y3.out") -eq $h))
     Remove-Item "$Dir\y3.out" -ErrorAction SilentlyContinue; Remove-Item "$maps29\*" -Force -ErrorAction SilentlyContinue
@@ -1471,7 +1497,7 @@ try {
     # A volume copied completely before the stop and not read by the resume stays clean: T: is [0, 4) MiB, the error at 5 MiB.
     Unset29 'DDUP_TEST_VSS_SNAPFILE'
     $env:DDUP_TEST_VSS_VOLLEN = "$(4 * $MiB)"; $env:DDUP_TEST_VSS_LOCK = 'fail'; $env:DDUP_TEST_BAD = $bad; $env:DDUP_TEST_CANCEL_AT = '31457280'
-    Check 'T29 volume copied before the stop: first run exit 1, the map names T: as read from a snapshot' (((C29 'y4') -eq 1) -and (Map29).Contains("source-snapread=T:`n"))
+    Check 'T29 volume copied before the stop: first run exit 1, the map names T: as read from a snapshot' (((C29 'y4') -eq 1) -and (Map29).Contains("source-snapread=0+4194304:T:`n"))
     Unset29 'DDUP_TEST_VSS_LOCK','DDUP_TEST_BAD','DDUP_TEST_CANCEL_AT'
     Check 'T29 volume copied before the stop, not read by the resume: no warning, exit 0, identical' (((C29 'y4' @('--resume')) -eq 0) -and -not (LogHas "$Dir\y4.log" 'earlier run') -and (LastDiag).Contains('RESULT: ok') -and ((Hash "$Dir\y4.out") -eq $h))
     Unset29 'DDUP_TEST_VSS_VOLLEN'

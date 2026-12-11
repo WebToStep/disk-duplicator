@@ -836,6 +836,49 @@ namespace DiskDuplicator
 #endif
 
     /// <summary>
+    /// T29: a volume of the source as the rescue map keeps it: its extent on the source DISK (what identifies it across runs,
+    /// whatever its letter or the language) and a name for messages only. Map text: "start+length:name" (bytes, invariant
+    /// culture; the name without '|' and line breaks).
+    /// </summary>
+    internal sealed class VolExtent
+    {
+        public readonly long Start, Length;
+        public readonly string Name;
+
+        public VolExtent(long start, long length, string name)
+        {
+            Start = start; Length = length;
+            Name = (name ?? "").Replace('|', ' ').Replace('\r', ' ').Replace('\n', ' ');
+        }
+
+        public override string ToString()
+        {
+            return Start.ToString(System.Globalization.CultureInfo.InvariantCulture) + "+" + Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + Name;
+        }
+
+        /// <summary>One entry of the map text; null when it is not "start+length:name" with start >= 0 and length > 0.</summary>
+        public static VolExtent Parse(string s)
+        {
+            if (s == null) return null;
+            int colon = s.IndexOf(':'), plus = s.IndexOf('+');
+            if (colon < 0 || plus <= 0 || plus > colon) return null;
+            long a, n;
+            System.Globalization.NumberStyles ns = System.Globalization.NumberStyles.None;
+            System.Globalization.CultureInfo inv = System.Globalization.CultureInfo.InvariantCulture;
+            if (!long.TryParse(s.Substring(0, plus), ns, inv, out a) || !long.TryParse(s.Substring(plus + 1, colon - plus - 1), ns, inv, out n)) return null;
+            if (a < 0 || n <= 0 || a > long.MaxValue - n) return null;
+            return new VolExtent(a, n, s.Substring(colon + 1));
+        }
+
+        /// <summary>Adds e unless the list holds the same extent already.</summary>
+        public static void AddTo(List<VolExtent> list, VolExtent e)
+        {
+            foreach (VolExtent x in list) if (x.Start == e.Start && x.Length == e.Length) return;
+            list.Add(e);
+        }
+    }
+
+    /// <summary>
     /// A disk (or a raw file) as a readable source. Mounted NTFS volumes are read from VSS snapshots,
     /// and their free clusters are reported as free space instead of being read.
     /// </summary>
@@ -919,46 +962,68 @@ namespace DiskDuplicator
             return (v.Count == 1 ? "volume " : "volumes ") + string.Join(", ", v.ToArray()) + " read live with neither a lock nor a snapshot";
         }
 
-        /// <summary>T29: counts a read of [pos, pos + n) of the disk into the volumes it overlaps.</summary>
+        /// <summary>
+        /// T29: counts a read of [pos, pos + n) of the disk into the volumes and watched extents it overlaps. Called by the two
+        /// places every read of the job ends in (DiskRead: the disk itself; SnapRead: a snapshot), so it counts every read,
+        /// whether or not the volume has a region, a lock or a snapshot.
+        /// </summary>
         void Touch(long pos, long n)
         {
-            foreach (VolRead v in volReads)
-            {
-                long a = Math.Max(pos, v.Start), e = Math.Min(pos + n, v.Start + v.Length);
-                if (e > a) Interlocked.Add(ref v.Bytes, e - a);
-            }
+            foreach (VolRead v in volReads) Add(v, pos, n);
+            VolRead[] w = watched;
+            foreach (VolRead v in w) Add(v, pos, n);
         }
+
+        static void Add(VolRead v, long pos, long n)
+        {
+            long a = Math.Max(pos, v.Start), e = Math.Min(pos + n, v.Start + v.Length);
+            if (e > a) Interlocked.Add(ref v.Bytes, e - a);
+        }
+
+        // T29: extents of the source disk (volumes an earlier run of a resumed copy read from a snapshot or unguarded) whose reads
+        // are counted, independent of Guard. Replaced as a whole (copy on write), so reads can walk it without a lock.
+        VolRead[] watched = new VolRead[0];
 
         /// <summary>T29: what was read so far no longer counts as read by this run (a resume after its checks read the start of the source).</summary>
         public void ForgetReads()
         {
             foreach (VolRead v in volReads) Interlocked.Exchange(ref v.Bytes, 0);
+            foreach (VolRead v in watched) Interlocked.Exchange(ref v.Bytes, 0);
         }
 
-        /// <summary>T29: the volumes (names as in MixedVolumes) of which this run read at least one byte from a snapshot.</summary>
-        public List<string> SnapshotReadVolumes()
+        /// <summary>T29: from now on the reads of [start, start + length) of the disk are counted (ReadFrom).</summary>
+        public void Watch(long start, long length)
         {
-            List<string> res = new List<string>();
+            VolRead v = new VolRead();
+            v.Start = start; v.Length = length;
+            List<VolRead> l = new List<VolRead>(watched);
+            l.Add(v);
+            watched = l.ToArray();
+        }
+
+        /// <summary>T29: the bytes of [start, start + length) read since Watch was called for it (0 when it was not watched).</summary>
+        public long ReadFrom(long start, long length)
+        {
+            long n = 0;
+            foreach (VolRead v in watched) if (v.Start == start && v.Length == length) n += Interlocked.Read(ref v.Bytes);
+            return n;
+        }
+
+        /// <summary>T29: the volumes of which this run read at least one byte from a snapshot (extent on the disk, name for messages).</summary>
+        public List<VolExtent> SnapshotReadVolumes()
+        {
+            List<VolExtent> res = new List<VolExtent>();
             foreach (VolRead v in volReads)
-                if (v.R != null && v.R.WasSnapshot && v.R.SnapBytes > 0 && !res.Contains(v.Name)) res.Add(v.Name);
+                if (v.R != null && v.R.WasSnapshot && v.R.SnapBytes > 0) VolExtent.AddTo(res, new VolExtent(v.Start, v.Length, v.Name));
             return res;
         }
 
         /// <summary>T29: the volumes of which this run read at least one byte live with neither a lock nor a snapshot.</summary>
-        public List<string> UnguardedReadVolumes()
+        public List<VolExtent> UnguardedReadVolumes()
         {
-            List<string> res = new List<string>();
+            List<VolExtent> res = new List<VolExtent>();
             foreach (VolRead v in volReads)
-                if (v.Unguarded && Interlocked.Read(ref v.Bytes) > 0 && !res.Contains(v.Name)) res.Add(v.Name);
-            return res;
-        }
-
-        /// <summary>T29: the volumes of which this run read at least one byte by any means (since ForgetReads).</summary>
-        public List<string> VolumesReadNow()
-        {
-            List<string> res = new List<string>();
-            foreach (VolRead v in volReads)
-                if (Interlocked.Read(ref v.Bytes) > 0 && !res.Contains(v.Name)) res.Add(v.Name);
+                if (v.Unguarded && Interlocked.Read(ref v.Bytes) > 0) VolExtent.AddTo(res, new VolExtent(v.Start, v.Length, v.Name));
             return res;
         }
 
@@ -1302,6 +1367,7 @@ namespace DiskDuplicator
         /// <summary>A read of the disk itself: zero-filling as before, or, with StopAtMedia (T22), a MediaErrorException.</summary>
         void DiskRead(long pos, byte[] buf, int bo, int n)
         {
+            Touch(pos, n);          // T29: every read of the disk itself (with or without regions, locked or live)
             if (StopAtMedia) disk.ReadAtStrict(pos, buf, bo, n);
             else disk.ReadAtTolerant(pos, buf, bo, n);
         }
@@ -1345,7 +1411,6 @@ namespace DiskDuplicator
                 if (r == null)
                 {
                     DiskRead(pos, buf, bo, (int)(next - pos));
-                    Touch(pos, next - pos);         // T29: a volume read live in full (its snapshot failed) has no region
                     pos = next; any = true;
                     continue;
                 }
@@ -1377,7 +1442,6 @@ namespace DiskDuplicator
         /// </summary>
         void ReadRegion(Region r, long volOff, byte[] buf, int bo, int count)
         {
-            Touch(r.Start + volOff, count);         // T29
             if (r.Dev == null)
             {
                 // No snapshot: a volume that never had one (T22 test bitmap, a locked volume) or whose snapshot the program removed (T23).
@@ -1408,6 +1472,7 @@ namespace DiskDuplicator
 
         void SnapRead(Region r, long volOff, byte[] buf, int bo, int n)
         {
+            Touch(r.Start + volOff, n);     // T29: every read of a snapshot, at its offset on the disk
 #if VERIFYTEST
             long at = SnapshotTestHooks.FailAt - r.Start;
             if (SnapshotTestHooks.FailAt >= 0 && at >= volOff && at < volOff + n)
