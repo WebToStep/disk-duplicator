@@ -22,6 +22,10 @@ namespace DiskDuplicator
         public bool CheckFirst;         // restore: read the whole image first and open the target only if it is intact (T11)
         // The disks as the user saw them when choosing (null from the command line: Run takes them from the list at job start).
         public DiskIdentity SourceId, TargetId;
+        // T22: rescue mode of a clone.
+        public int RescueBudget = 30;   // minutes that may be spent in failed reads; 0: pass 1 only
+        public bool Resume;             // continue an unfinished rescue copy of this source to this target
+        public bool ResumeChanged;      // ... even when the source was written to since (the result is then "may be inconsistent")
     }
 
     internal sealed class JobContext
@@ -71,6 +75,12 @@ namespace DiskDuplicator
             if (n > 0) Log(L.F("log.snapclean", n));
         }
 
+        /// <summary>T22: what a clone in rescue mode could not read (null when rescue mode was not used).</summary>
+        public RescueResult Rescue;
+
+        /// <summary>T22: the job finished, but data was lost or the copy may be inconsistent (command line exit code 3).</summary>
+        public bool DataLost { get { RescueResult r = Rescue; return r != null && (r.HasLoss || r.Inconsistent); } }
+
         /// <summary>The lines that close the log of a job that finished with warnings; empty without warnings.</summary>
         public List<string> WarningSummary()
         {
@@ -99,7 +109,7 @@ namespace DiskDuplicator
         /// The disk under the endpoint's number, which must still be the disk described by <paramref name="expected"/>:
         /// disk numbers shift when disks are swapped or a dock re-enumerates. Null expected: no check.
         /// </summary>
-        static DiskInfo FindDisk(string endpoint, DiskIdentity expected)
+        internal static DiskInfo FindDisk(string endpoint, DiskIdentity expected)
         {
             if (expected == null) return FindDisk(endpoint);
             int n;
@@ -152,6 +162,12 @@ namespace DiskDuplicator
         /// </summary>
         static DiskTarget OpenTarget(JobSpec spec, long required, int sectorSize, JobContext ctx)
         {
+            return OpenTarget(spec, required, sectorSize, false, ctx);
+        }
+
+        /// <summary>As above. resume (T22): the target holds an unfinished rescue copy whose data stays (its layout is not deleted).</summary>
+        internal static DiskTarget OpenTarget(JobSpec spec, long required, int sectorSize, bool resume, JobContext ctx)
+        {
             if (!IsDisk(spec.Target))
             {
 #if VERIFYTEST
@@ -161,6 +177,9 @@ namespace DiskDuplicator
                     string why = DiskIdentity.SectorProblem(sectorSize, DiskIdentity.TestTargetSector);
                     if (why != null) throw new IOException(why);
                 }
+                // T22: a file target that pretends to be a disk the protection rules refuse.
+                string refused = RescueTestHooks.TargetRefusal();
+                if (refused != null) { DiagLog.Warn("target refused by the protection rules (test hook): " + refused); throw new IOException(refused); }
 #endif
                 return DiskTarget.OpenFile(spec.Target, required);
             }
@@ -170,14 +189,14 @@ namespace DiskDuplicator
             if (d.Size < required) throw new IOException(L.F("err.small", Fmt.Size(d.Size), Fmt.Size(required)));
             ctx.Log(L.F("log.target", d.Title, Fmt.Size(d.Size)));
             if (d.Size > required && !spec.Grow) ctx.Log(L.T("log.larger"));
-            return DiskTarget.OpenDisk(d, spec.TargetId ?? DiskIdentity.Of(d), sectorSize, required, spec.Grow, ctx.Log);
+            return DiskTarget.OpenDisk(d, spec.TargetId ?? DiskIdentity.Of(d), sectorSize, required, spec.Grow, resume, ctx.Log);
         }
 
         /// <summary>
         /// The checks of a disk target that need no size: what the running Windows needs (system, boot, page file, this program),
         /// the same disk as the source, the image stored on it. Returns the disk; throws when it must not be written.
         /// </summary>
-        static DiskInfo CheckTargetDisk(JobSpec spec)
+        internal static DiskInfo CheckTargetDisk(JobSpec spec)
         {
             DiskInfo d = FindDisk(spec.Target, spec.TargetId);
             string refusal = Protect.Refusal(d);
@@ -241,11 +260,17 @@ namespace DiskDuplicator
                         Engine.Backup(src, spec.Target, spec.Password, spec.Compress, ctx);
                     break;
                 case JobMode.Clone:
+                    // T22: resuming compares the change markers of the source volumes as they are before this run's snapshots.
+                    string markers = spec.Resume ? RescueSession.MarkersBeforeOpen(spec) : null;
                     using (DiskSource src = OpenSource(spec, ctx))
-                    using (DiskTarget dst = OpenTarget(spec, src.Length, IsDisk(spec.Source) ? src.SectorSize : 0, ctx))
                     {
-                        if (spec.VerifyWrite) dst.EnableVerify();
-                        Engine.Clone(src, dst, ctx);
+                        if (spec.Resume) RescueRun.Resume(spec, src, markers, ctx);
+                        else
+                            using (DiskTarget dst = OpenTarget(spec, src.Length, IsDisk(spec.Source) ? src.SectorSize : 0, ctx))
+                            {
+                                if (spec.VerifyWrite) dst.EnableVerify();
+                                Engine.Clone(src, dst, spec, ctx);
+                            }
                     }
                     break;
                 case JobMode.Restore:
@@ -479,13 +504,21 @@ namespace DiskDuplicator
             return new IOException(L.F("err.image.read", imagePath, pos >= 0 ? Fmt.Size(pos) : "?", Sentence(ex.Message)), ex);
         }
 
-        public static void Clone(DiskSource src, DiskTarget dst, JobContext ctx)
+        /// <summary>
+        /// Copies a disk to a disk. spec null: no rescue mode. T22: for a physical source (RescueCapable) the first media error
+        /// switches to the rescue copy (RescueRun.FromClone) for the rest of the job; until then every read, write, flush and
+        /// reconnect is the same as without it (a successful read is the same single request; only a failed one differs).
+        /// </summary>
+        public static void Clone(DiskSource src, DiskTarget dst, JobSpec spec, JobContext ctx)
         {
             long size = src.Length;
             long total = (size + ChunkSize - 1) / ChunkSize;
             byte[] buf = new byte[ChunkSize];
             long skipped = 0, reached = 0;      // reached: chunks done at least once (a reconnect goes back)
             int reconnects = 0;
+            bool canRescue = spec != null && src.RescueCapable;
+            byte[] head = null;                 // the first chunk as read, kept for rescue mode
+            if (canRescue) src.StopAtMedia = true;
             ctx.Report(0, size);
             foreach (string w in src.OpenWarnings) ctx.Remember(w);
             ctx.LogLeftovers();
@@ -494,7 +527,20 @@ namespace DiskDuplicator
                 if ((idx & 15) == 0) ctx.Cancel.ThrowIfCancellationRequested();
                 long off = idx * ChunkSize;
                 int len = (int)Math.Min(ChunkSize, size - off);
-                if (src.ReadChunk(off, buf, len))
+                bool data;
+                try { data = src.ReadChunk(off, buf, len); }
+                catch (MediaErrorException me)
+                {
+                    // The first media error of a physical source: the rest of the job is the rescue copy.
+                    RescueRun.FromClone(src, dst, spec, ctx, off, me, idx == 0 ? null : head, reconnects);
+                    return;
+                }
+                if (canRescue && idx == 0)
+                {
+                    head = new byte[len];
+                    if (data) Buffer.BlockCopy(buf, 0, head, 0, len);     // free space: zeros
+                }
+                if (data)
                 {
                     try { dst.Write(off, buf, len); }
                     catch (DiskIOException ex)

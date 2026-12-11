@@ -22,6 +22,7 @@ namespace DiskDuplicator
         public const uint FSCTL_GET_NTFS_VOLUME_DATA = 0x00090064;
         public const uint FSCTL_GET_VOLUME_BITMAP = 0x0009006F;
         public const uint FSCTL_ALLOW_EXTENDED_DASD_IO = 0x00090083;
+        public const uint FSCTL_QUERY_USN_JOURNAL = 0x000900F4;     // T22: change markers of a source volume (read-only)
         public const uint IOCTL_DISK_GET_DRIVE_GEOMETRY_EX = 0x000700A0;
         public const uint IOCTL_DISK_GET_LENGTH_INFO = 0x0007405C;
         public const uint IOCTL_DISK_UPDATE_PROPERTIES = 0x00070140;
@@ -454,6 +455,10 @@ namespace DiskDuplicator
         public string Path;
         public string Title;            // for messages; Path when null
         public bool Writable;           // opened for writing (a target)
+#if VERIFYTEST
+        public RescueTestFaults Faults;             // T22: simulated bad areas / a lost source (a file standing in for a failing disk)
+        public RescueTestTargetFaults TargetFaults; // T22: a target whose write cache is lost
+#endif
 
         public static bool IsDevicePath(string path)
         {
@@ -576,6 +581,8 @@ namespace DiskDuplicator
                         int fakeMs = -1;        // how long an injected failure "took"
                         if (!Writable && TestHooks.TransientReadAt >= o && TestHooks.TransientReadAt < offset + count && TestHooks.TakeTransientRead()) { ok = false; err = 1450; fakeMs = TestHooks.TransientReadMs; }
                         else if (!Writable && TestHooks.FailsRead(o, count - done)) { ok = false; err = TestHooks.FailReadCode; fakeMs = TestHooks.FailReadMs; }
+                        else if (Faults != null && Faults.Fail(o, count - done, out err, out fakeMs)) { ok = false; }      // T22
+                        else if (TargetFaults != null && TargetFaults.Failed) { ok = false; err = 1167; }
                         else
 #endif
                         {
@@ -612,6 +619,27 @@ namespace DiskDuplicator
 #endif
             if (!tolerant) { ReadAt(offset, buf, bufOffset, count); return; }
             TolerantRead.Read(ReadAt, Answers, SectorSize, offset, buf, bufOffset, count, AddBad);
+        }
+
+        /// <summary>
+        /// T22, the rescue copy: reads like ReadAtTolerant, but nothing is ever zero-filled. An error that ReadAtTolerant would
+        /// turn into zeros (a media error on a device that still answers) is thrown as MediaErrorException at once, without the
+        /// piece-by-piece and sector-by-sector reads; the rescue copy decides what to read again and when. Everything else is
+        /// thrown exactly as ReadAtTolerant throws it. A read that succeeds is the same single request ReadAtTolerant makes.
+        /// </summary>
+        public void ReadAtStrict(long offset, byte[] buf, int bufOffset, int count)
+        {
+            bool tolerant = IsDevice;
+#if VERIFYTEST
+            if (TestHooks.FailReadAt >= 0 || TestHooks.TransientReadAt >= 0 || Faults != null) tolerant = true;      // a test file stands in for a disk
+#endif
+            if (!tolerant) { ReadAt(offset, buf, bufOffset, count); return; }
+            try { ReadAt(offset, buf, bufOffset, count); }
+            catch (RawIOException e)
+            {
+                TolerantRead.Judge(e, Answers);         // throws unless the failed range would have become zeros
+                throw new MediaErrorException(e);
+            }
         }
 
         /// <summary>
@@ -687,6 +715,7 @@ namespace DiskDuplicator
                 TestHooks.FailWriteTimes--;
                 throw new RawIOException(433, offset);
             }
+            if (TargetFaults != null && TargetFaults.Write(offset, count)) return;      // T22: acknowledged, never stored
 #endif
             int done = 0;
             fixed (byte* p = buf)
@@ -734,6 +763,7 @@ namespace DiskDuplicator
         int FlushCode()
         {
 #if VERIFYTEST
+            if (TargetFaults != null) { int tf = TargetFaults.Flush(); if (tf != 0) return tf; }       // T22
             if (TestHooks.FailFlushCode != 0) return TestHooks.FailFlushCode;
 #endif
             if (Native.FlushFileBuffers(Handle)) return 0;
