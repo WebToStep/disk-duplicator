@@ -101,8 +101,9 @@ namespace DiskDuplicator
             RescueSession s = Session();
             s.EarlierSnap.Add(new VolExtent(0, 100, "T:")); s.EarlierLive.Add(new VolExtent(200, 100, "U:")); s.EarlierLive.Add(new VolExtent(0, 100, "T:"));
             JobContext c = Ctx();
-            // T30: an extent an earlier run read unguarded (U:) is warned whether or not this run reads it.
-            expect("t29 across: nothing read now, only the unguarded one warned", RescueRun.AcrossRuns(s, delegate(long a, long n0) { return 0; }, c) == 1 && c.Warnings.Count == 1 && c.Warnings[0] == L.F("warn.vss.earlier.live", "U:"));
+            // T30: an extent an earlier run read unguarded (U:, and T: which was also read live) is warned whether or not this run reads it.
+            expect("t29 across: nothing read now, only the unguarded ones warned", RescueRun.AcrossRuns(s, delegate(long a, long n0) { return 0; }, c) == 2 && c.Warnings.Count == 2 &&
+                   c.Warnings[0] == L.F("warn.vss.earlier.live", "T:") && c.Warnings[1] == L.F("warn.vss.earlier.live", "U:"));
             c = Ctx();
             int n = RescueRun.AcrossRuns(s, delegate(long a, long n0) { return 1; }, c);
             expect("t29 across: one warning per extent read again (" + n + ")", n == 2 && c.Warnings.Count == 2 && c.Warnings[0] == L.F("warn.vss.across.snap", "T:") && c.Warnings[1] == L.F("warn.vss.across.live", "U:"));
