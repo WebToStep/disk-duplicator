@@ -266,24 +266,25 @@ public static class DdRaw {
         function Drop($p) { Detach $p; Remove-Item $p -Force -ErrorAction SilentlyContinue }
         Reset-Hooks
 
-        # Where random.bin lies on the source disk: the bad range is 1 MiB at 4 MiB into the file.
+        # Where random.bin lies on the source disk: the bad range is 1 MiB, aligned to a MiB of the disk (so it is whole 64 KiB pieces of the
+        # rescue passes and exactly one MiB block of the raw comparison), 4 to 5 MiB into the file.
         $ns = Attach $a -ReadOnly
         $sp = Get-Partition -DiskNumber $ns | Where-Object { $_.Type -eq 'Basic' } | Select-Object -First 1
         $svol = @($sp.AccessPaths | Where-Object { $_ -like '\\?\Volume*' })[0]
         $sroot = if ($sp.DriveLetter) { "$($sp.DriveLetter):\" } else { $svol }
         $cluster = (Get-CimInstance Win32_Volume | Where-Object { $_.DeviceID -eq $svol }).BlockSize
         $ext = (fsutil file queryextents "$($sroot)random.bin") -join "`n"
-        $badAt = -1; $lcn = -1; $clusters = 0
+        $badAt = -1; $lcn = -1; $clusters = 0; $fstart = 0
         if ($ext -match 'VCN:\s*0x([0-9a-fA-F]+)\s+Clusters:\s*0x([0-9a-fA-F]+)\s+LCN:\s*0x([0-9a-fA-F]+)') {
             $clusters = [Convert]::ToInt64($Matches[2], 16); $lcn = [Convert]::ToInt64($Matches[3], 16)
-            if ([long]$cluster * $clusters -ge 5MB) { $badAt = [long]$sp.Offset + $lcn * $cluster + 4MB }
+            if ([long]$cluster * $clusters -ge 7MB) { $fstart = [long]$sp.Offset + $lcn * $cluster; $badAt = [long]([math]::Ceiling(($fstart + 4MB) / 1MB) * 1MB) }
         }
-        Log "      random.bin: first extent at LCN $lcn, $clusters clusters of $cluster bytes; bad range at disk offset $badAt"
+        Log "      random.bin: first extent at LCN $lcn, $clusters clusters of $cluster bytes, starts at disk offset $fstart; bad range at disk offset $badAt"
         $orig = [IO.File]::ReadAllBytes("$($sroot)random.bin")
         Detach $a
         Check 'rescue: the bad range lies inside random.bin' ($badAt -gt 0 -and $orig.Length -eq 30MB -and $badAt + 1MB -lt 512MB)
-        if (-not ($badAt -gt 0 -and $orig.Length -eq 30MB)) { throw 'random.bin was not found as one extent of 5 MiB or more: the rescue section cannot go on' }
-        [Array]::Clear($orig, 4MB, 1MB)
+        if (-not ($badAt -gt 0 -and $orig.Length -eq 30MB)) { throw 'random.bin was not found as one extent of 7 MiB or more: the rescue section cannot go on' }
+        [Array]::Clear($orig, [int]($badAt - $fstart), 1MB)
         $want2 = @{}; foreach ($k in $want.Keys) { $want2[$k] = $want[$k] }
         $sha = [Security.Cryptography.SHA256]::Create()
         $want2['random.bin'] = ([BitConverter]::ToString($sha.ComputeHash($orig))).Replace('-', '')
