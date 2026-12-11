@@ -141,6 +141,28 @@ namespace DiskDuplicator
             return PickFolder(RescueFolders(), RejectOnDisk(sourceDisk));
         }
 
+        /// <summary>
+        /// T29: the folders that may hold a map of a rescue copy of this source, best first: those of RescueFolders that already
+        /// exist and are not on the source disk (same rule as RescueFolder). Read-only: creates and writes nothing (the resume
+        /// probe of the window and --resume use it; a folder is created only when a map is first written).
+        /// </summary>
+        public static List<string> ExistingRescueFolders(int sourceDisk)
+        {
+            List<string> res = new List<string>();
+            Func<string, bool> reject = RejectOnDisk(sourceDisk);
+            foreach (string dir in RescueFolders())
+            {
+                try
+                {
+                    if (!Directory.Exists(dir)) continue;
+                    if (reject != null && reject(dir)) continue;
+                    res.Add(dir);
+                }
+                catch (Exception) { }
+            }
+            return res;
+        }
+
         /// <summary>T26: every folder RescueFolder may choose (for any source), whether or not it exists.</summary>
         public static List<string> RescueFolders()
         {

@@ -542,6 +542,15 @@ namespace DiskDuplicator
             A("vol.some", "of the source disk", "диска-источника");
             A("log.rescue.saved.window", "Progress is saved. To continue later, connect both disks and start the same clone again: the program offers to continue the copy. Do not open the volumes of the target disk before that.",
                                          "Прогресс сохранён. Чтобы продолжить позже, подключите оба диска и снова запустите то же клонирование: программа предложит продолжить копирование. До этого не открывайте тома целевого диска.");
+            // T29: audit A3 of rescue mode (volumes copied across runs, the volume that holds the image of a backup).
+            A("warn.vss.across.snap", "Volume {0} was copied partly in an earlier run of this copy, from a snapshot, and partly now: the copy of this volume may be inconsistent.",
+                                      "Том {0} скопирован частично в предыдущем запуске этого копирования (из снимка), частично сейчас: копия этого тома может быть несогласованной.");
+            A("warn.vss.across.live", "Volume {0} was copied partly in an earlier run of this copy, without protection (neither locked nor from a snapshot), and partly now: the copy of this volume may be inconsistent.",
+                                      "Том {0} скопирован частично в предыдущем запуске этого копирования (без защиты: без блокировки и без снимка), частично сейчас: копия этого тома может быть несогласованной.");
+            A("log.vss.targetsnap", "Volume {0} holds the image of this backup, so it is not locked: a snapshot of it is made instead.",
+                                    "Том {0} содержит образ этой резервной копии, поэтому он не блокируется: вместо этого создаётся его снимок.");
+            A("log.vss.kept.target", "Rescue mode: volume {0} holds the image of this backup, so it is not locked: its snapshot is kept and the volume is still read from it.",
+                                     "Режим спасения: том {0} содержит образ этой резервной копии, поэтому он не блокируется: его снимок сохраняется и том по-прежнему читается из него.");
         }
 
         public static string T(string key)

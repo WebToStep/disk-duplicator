@@ -665,6 +665,89 @@ namespace DiskDuplicator
     {
         public bool Avoid, Lock, Fallback;
         public string Why = "";
+        /// <summary>
+        /// T29: volumes (\\?\Volume{guid}\) that are never locked, neither when the job opens them nor when rescue mode starts:
+        /// the image of this backup (with its .partial and temporary file, all in the image's folder) is written to them.
+        /// </summary>
+        public readonly List<string> NoLock = new List<string>();
+
+        public bool Keeps(string volumeName)
+        {
+            foreach (string v in NoLock) if (string.Equals(v, volumeName, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool GetVolumePathNameW(string fileName, StringBuilder volumePathName, int bufferLength);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool GetVolumeNameForVolumeMountPointW(string volumeMountPoint, StringBuilder volumeName, int bufferLength);
+
+        /// <summary>The volume (\\?\Volume{guid}\) of the folder of a path, or null when Windows does not say.</summary>
+        static string VolumeOf(string path)
+        {
+            try
+            {
+                string full = Path.GetFullPath(path);
+                string dir = Path.GetDirectoryName(full) ?? full;
+                StringBuilder root = new StringBuilder(1024);
+                if (!GetVolumePathNameW(dir, root, root.Capacity)) return null;
+                string r = root.ToString();
+                if (!r.EndsWith("\\", StringComparison.Ordinal)) r += "\\";
+                StringBuilder name = new StringBuilder(128);
+                if (!GetVolumeNameForVolumeMountPointW(r, name, name.Capacity)) return null;
+                return name.ToString();
+            }
+            catch (Exception) { return null; }
+        }
+
+        /// <summary>
+        /// T29: a backup whose image is stored on the source disk itself: the volume that holds it is never locked (a lock would
+        /// make creating the image fail). Found by the volume of the image's folder, else by its drive letter; when neither tells
+        /// which volume it is, no volume of the source is locked (each gets a snapshot, as in 2.3.3). Other jobs: nothing.
+        /// </summary>
+        public void KeepImageVolume(JobSpec spec, DiskInfo d)
+        {
+            if (spec == null || spec.Mode != JobMode.Backup || !spec.Vss || string.IsNullOrEmpty(spec.Target)) return;
+#if VERIFYTEST
+            // DDUP_TEST_VSS_TARGETVOL=1: the image counts as stored on the pretend volume "T:" of a file source.
+            if (d == null)
+            {
+                if (Environment.GetEnvironmentVariable("DDUP_TEST_VSS_TARGETVOL") == "1")
+                {
+                    NoLock.Add(DiskSource.TestVolumeName);
+                    DiagLog.Info("snapshots: the image of this backup is on volume T: of the source (test hook): that volume is never locked");
+                }
+                return;
+            }
+#endif
+            if (d == null || !Space.IsOnDisk(d, spec.Target)) return;
+            string vol = VolumeOf(spec.Target);
+            string how = "its folder";
+            VolumeInfo hit = null;
+            if (vol != null)
+                foreach (VolumeInfo v in d.Volumes) if (string.Equals(v.Name, vol, StringComparison.OrdinalIgnoreCase)) hit = v;
+            if (hit == null)
+            {
+                how = "its drive letter";
+                try
+                {
+                    string root = Path.GetPathRoot(Path.GetFullPath(spec.Target)).TrimEnd('\\').ToUpperInvariant();
+                    if (root.Length > 0)
+                        foreach (VolumeInfo v in d.Volumes)
+                            if ((" " + v.Letters.ToUpperInvariant() + " ").Contains(" " + root + " ")) hit = v;
+                }
+                catch (Exception) { }
+            }
+            if (hit != null)
+            {
+                NoLock.Add(hit.Name);
+                DiagLog.Info("snapshots: the image of this backup is on volume " + DiskSource.VolLogName(hit) + " of the source (found by " + how + "): that volume is never locked");
+                return;
+            }
+            foreach (VolumeInfo v in d.Volumes) NoLock.Add(v.Name);
+            DiagLog.Warn("snapshots: the image of this backup is on the source disk, but not known on which of its volumes: no volume of the source is locked");
+        }
 
         /// <summary>Whether the health of a disk is bad: status bad, or a score in the red band. Unknown health is not bad.</summary>
         internal static bool HealthBad(int status, int score)
@@ -753,6 +836,49 @@ namespace DiskDuplicator
 #endif
 
     /// <summary>
+    /// T29: a volume of the source as the rescue map keeps it: its extent on the source DISK (what identifies it across runs,
+    /// whatever its letter or the language) and a name for messages only. Map text: "start+length:name" (bytes, invariant
+    /// culture; the name without '|' and line breaks).
+    /// </summary>
+    internal sealed class VolExtent
+    {
+        public readonly long Start, Length;
+        public readonly string Name;
+
+        public VolExtent(long start, long length, string name)
+        {
+            Start = start; Length = length;
+            Name = (name ?? "").Replace('|', ' ').Replace('\r', ' ').Replace('\n', ' ');
+        }
+
+        public override string ToString()
+        {
+            return Start.ToString(System.Globalization.CultureInfo.InvariantCulture) + "+" + Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + Name;
+        }
+
+        /// <summary>One entry of the map text; null when it is not "start+length:name" with start >= 0 and length > 0.</summary>
+        public static VolExtent Parse(string s)
+        {
+            if (s == null) return null;
+            int colon = s.IndexOf(':'), plus = s.IndexOf('+');
+            if (colon < 0 || plus <= 0 || plus > colon) return null;
+            long a, n;
+            System.Globalization.NumberStyles ns = System.Globalization.NumberStyles.None;
+            System.Globalization.CultureInfo inv = System.Globalization.CultureInfo.InvariantCulture;
+            if (!long.TryParse(s.Substring(0, plus), ns, inv, out a) || !long.TryParse(s.Substring(plus + 1, colon - plus - 1), ns, inv, out n)) return null;
+            if (a < 0 || n <= 0 || a > long.MaxValue - n) return null;
+            return new VolExtent(a, n, s.Substring(colon + 1));
+        }
+
+        /// <summary>Adds e unless the list holds the same extent already.</summary>
+        public static void AddTo(List<VolExtent> list, VolExtent e)
+        {
+            foreach (VolExtent x in list) if (x.Start == e.Start && x.Length == e.Length) return;
+            list.Add(e);
+        }
+    }
+
+    /// <summary>
     /// A disk (or a raw file) as a readable source. Mounted NTFS volumes are read from VSS snapshots,
     /// and their free clusters are reported as free space instead of being read.
     /// </summary>
@@ -806,6 +932,17 @@ namespace DiskDuplicator
         // unguardedPlain: the 2.3.3 case (a snapshot that failed on a healthy disk), which makes the result "may be inconsistent"
         // only in rescue mode. A mounted non-NTFS volume is in neither list: it keeps its 2.3.3 warning only.
         readonly List<string> unguarded = new List<string>(), unguardedPlain = new List<string>();
+        // T29: every NTFS volume the job guarded (or tried to): its extent, whether it is read unguarded, and the bytes of it
+        // read in this run by any means (snapshot, lock, live). Kept after ReleaseSnapshots, for the map file of a stopped copy.
+        sealed class VolRead
+        {
+            public string Name = "", LogName = "";
+            public long Start, Length, Bytes;
+            public bool Unguarded;
+            public Region R;
+        }
+        readonly List<VolRead> volReads = new List<VolRead>();
+        SnapshotPlan plan;          // T29: the plan the volumes were opened with (its volumes that hold the image are never locked)
 
         void OpenWarn(Action<string> log, string line)
         {
@@ -823,6 +960,71 @@ namespace DiskDuplicator
             if (rescue) foreach (string x in unguardedPlain) if (!v.Contains(x)) v.Add(x);
             if (v.Count == 0) return null;
             return (v.Count == 1 ? "volume " : "volumes ") + string.Join(", ", v.ToArray()) + " read live with neither a lock nor a snapshot";
+        }
+
+        /// <summary>
+        /// T29: counts a read of [pos, pos + n) of the disk into the volumes and watched extents it overlaps. Called by the two
+        /// places every read of the job ends in (DiskRead: the disk itself; SnapRead: a snapshot), so it counts every read,
+        /// whether or not the volume has a region, a lock or a snapshot.
+        /// </summary>
+        void Touch(long pos, long n)
+        {
+            foreach (VolRead v in volReads) Add(v, pos, n);
+            VolRead[] w = watched;
+            foreach (VolRead v in w) Add(v, pos, n);
+        }
+
+        static void Add(VolRead v, long pos, long n)
+        {
+            long a = Math.Max(pos, v.Start), e = Math.Min(pos + n, v.Start + v.Length);
+            if (e > a) Interlocked.Add(ref v.Bytes, e - a);
+        }
+
+        // T29: extents of the source disk (volumes an earlier run of a resumed copy read from a snapshot or unguarded) whose reads
+        // are counted, independent of Guard. Replaced as a whole (copy on write), so reads can walk it without a lock.
+        VolRead[] watched = new VolRead[0];
+
+        /// <summary>T29: what was read so far no longer counts as read by this run (a resume after its checks read the start of the source).</summary>
+        public void ForgetReads()
+        {
+            foreach (VolRead v in volReads) Interlocked.Exchange(ref v.Bytes, 0);
+            foreach (VolRead v in watched) Interlocked.Exchange(ref v.Bytes, 0);
+        }
+
+        /// <summary>T29: from now on the reads of [start, start + length) of the disk are counted (ReadFrom).</summary>
+        public void Watch(long start, long length)
+        {
+            VolRead v = new VolRead();
+            v.Start = start; v.Length = length;
+            List<VolRead> l = new List<VolRead>(watched);
+            l.Add(v);
+            watched = l.ToArray();
+        }
+
+        /// <summary>T29: the bytes of [start, start + length) read since Watch was called for it (0 when it was not watched).</summary>
+        public long ReadFrom(long start, long length)
+        {
+            long n = 0;
+            foreach (VolRead v in watched) if (v.Start == start && v.Length == length) n += Interlocked.Read(ref v.Bytes);
+            return n;
+        }
+
+        /// <summary>T29: the volumes of which this run read at least one byte from a snapshot (extent on the disk, name for messages).</summary>
+        public List<VolExtent> SnapshotReadVolumes()
+        {
+            List<VolExtent> res = new List<VolExtent>();
+            foreach (VolRead v in volReads)
+                if (v.R != null && v.R.WasSnapshot && v.R.SnapBytes > 0) VolExtent.AddTo(res, new VolExtent(v.Start, v.Length, v.Name));
+            return res;
+        }
+
+        /// <summary>T29: the volumes of which this run read at least one byte live with neither a lock nor a snapshot.</summary>
+        public List<VolExtent> UnguardedReadVolumes()
+        {
+            List<VolExtent> res = new List<VolExtent>();
+            foreach (VolRead v in volReads)
+                if (v.Unguarded && Interlocked.Read(ref v.Bytes) > 0) VolExtent.AddTo(res, new VolExtent(v.Start, v.Length, v.Name));
+            return res;
         }
 
         public long BadBytes
@@ -884,8 +1086,11 @@ namespace DiskDuplicator
             string label = Environment.GetEnvironmentVariable("DDUP_TEST_VSS_LABEL");
             if (string.IsNullOrEmpty(label)) r.Name = r.Label = r.LogName = "T:";
             else { r.Label = label; r.Name = L.F("vol.at", Fmt.Size(0)); r.LogName = "at disk offset 0"; }
-            r.VolName = @"\\?\Volume{00000000-0000-0000-0000-000000000023}\";
+            r.VolName = TestVolumeName;
             r.Start = 0; r.Length = Length;
+            // T29: DDUP_TEST_VSS_VOLLEN = bytes: the volume covers only the start of the file; the rest lies outside any volume.
+            long vl = SnapshotTestHooksEnv("DDUP_TEST_VSS_VOLLEN");
+            if (vl > 0 && vl < Length) r.Length = vl;
             Guard(r, plan, log, delegate(Region x)
             {
                 log(L.F("log.vss", x.Label));
@@ -893,9 +1098,19 @@ namespace DiskDuplicator
                 if (Environment.GetEnvironmentVariable("DDUP_TEST_VSS_SNAPFAIL") == "1") throw new IOException("VSS error 0x8004230F (test hook)");
                 string snap = Environment.GetEnvironmentVariable("DDUP_TEST_VSS_SNAPFILE");
                 x.Dev = RawDevice.OpenRead(string.IsNullOrEmpty(snap) ? Title : snap);
-                x.Bitmap = VssTestHooks.Bitmap("DDUP_TEST_VSS_OLDFREE", Length, out x.ClusterSize, out x.ClusterCount);
+                x.Bitmap = VssTestHooks.Bitmap("DDUP_TEST_VSS_OLDFREE", x.Length, out x.ClusterSize, out x.ClusterCount);
                 DiagLog.Info("test hook: snapshot of volume " + x.LogName + " created");
             });
+        }
+
+        /// <summary>Test builds only (T29): the volume GUID name of the pretend volume "T:".</summary>
+        internal const string TestVolumeName = @"\\?\Volume{00000000-0000-0000-0000-000000000023}\";
+
+        static long SnapshotTestHooksEnv(string name)
+        {
+            long v;
+            string s = Environment.GetEnvironmentVariable(name);
+            return s != null && long.TryParse(s, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out v) ? v : -1;
         }
 
         /// <summary>Test builds only: the whole file becomes one volume whose clusters alternate between used and free.</summary>
@@ -1018,7 +1233,19 @@ namespace DiskDuplicator
         /// </summary>
         bool Guard(Region r, SnapshotPlan plan, Action<string> log, Action<Region> snapshot)
         {
-            bool tryLock = plan != null && plan.Avoid;
+            this.plan = plan;
+            VolRead vr = new VolRead();
+            vr.Name = r.Name; vr.LogName = r.LogName; vr.Start = r.Start; vr.Length = r.Length; vr.R = r;
+            volReads.Add(vr);
+            bool avoid = plan != null && plan.Avoid;
+            bool tryLock = avoid;
+            if (avoid && plan.Keeps(r.VolName))
+            {
+                // T29: the image of this backup is written to this volume; a lock would make that fail. A snapshot instead.
+                tryLock = false;
+                log(L.F("log.vss.targetsnap", r.Name));
+                DiagLog.Info("volume " + r.LogName + " - holds the image of this backup: not locked (the image could not be written), a snapshot is made of it instead");
+            }
             if (tryLock)
             {
                 VolumeLock l = VolumeLock.Take(r.VolName, r.LogName, testVolumePath);
@@ -1030,6 +1257,7 @@ namespace DiskDuplicator
                     LiveBitmap(r, l);
                     l.Dispose();
                     unguarded.Add(r.LogName);
+                    vr.Unguarded = true;
                     regions.Add(r);
                     return false;
                 }
@@ -1050,7 +1278,8 @@ namespace DiskDuplicator
                 if (r.Shadow != null) { r.Shadow.Dispose(); r.Shadow = null; }
                 r.Bitmap = null;
                 OpenWarn(log, L.F("log.vssfail", r.Label, ex.Message));
-                if (tryLock)
+                vr.Unguarded = true;
+                if (avoid)
                 {
                     unguarded.Add(r.LogName);
                     DiagLog.Warn("volume " + r.LogName + " - neither locked nor in a snapshot: it is read live in full; the copy of this volume may be inconsistent");
@@ -1138,6 +1367,7 @@ namespace DiskDuplicator
         /// <summary>A read of the disk itself: zero-filling as before, or, with StopAtMedia (T22), a MediaErrorException.</summary>
         void DiskRead(long pos, byte[] buf, int bo, int n)
         {
+            Touch(pos, n);          // T29: every read of the disk itself (with or without regions, locked or live)
             if (StopAtMedia) disk.ReadAtStrict(pos, buf, bo, n);
             else disk.ReadAtTolerant(pos, buf, bo, n);
         }
@@ -1242,6 +1472,7 @@ namespace DiskDuplicator
 
         void SnapRead(Region r, long volOff, byte[] buf, int bo, int n)
         {
+            Touch(r.Start + volOff, n);     // T29: every read of a snapshot, at its offset on the disk
 #if VERIFYTEST
             long at = SnapshotTestHooks.FailAt - r.Start;
             if (SnapshotTestHooks.FailAt >= 0 && at >= volOff && at < volOff + n)
@@ -1394,6 +1625,13 @@ namespace DiskDuplicator
             foreach (Region r in regions)
             {
                 if (!r.WasSnapshot || r.Dev == null) continue;
+                if (plan != null && plan.Keeps(r.VolName))
+                {
+                    // T29: the image of this backup is written to this volume: never locked, its snapshot stays.
+                    ctx.Log(L.F("log.vss.kept.target", r.Name));
+                    DiagLog.Info("rescue: volume " + r.LogName + " holds the image of this backup: not locked, its snapshot is kept and the volume is still read from it (" + r.SnapBytes + " bytes so far)");
+                    continue;
+                }
                 VolumeLock l = VolumeLock.Take(r.VolName, r.LogName, testVolumePath);
                 if (!l.Locked)
                 {
@@ -1735,9 +1973,10 @@ namespace DiskDuplicator
 
         /// <summary>
         /// A file target. keep: the file holds an unfinished rescue copy (resume), nothing is changed; otherwise (T26, F4) its
-        /// first sector is zeroed at once, like the first sector of a disk target. beforeErase: called before that (may be null).
+        /// first sector is zeroed at once, like the first sector of a disk target. beforeErase: called before that (may be null)
+        /// with sector 0 as it is now (T29; null when it cannot be read).
         /// </summary>
-        public static DiskTarget OpenFile(string path, long length, bool keep, Action beforeErase)
+        public static DiskTarget OpenFile(string path, long length, bool keep, Action<byte[]> beforeErase)
         {
             DiskTarget t = new DiskTarget();
             try
@@ -1750,7 +1989,7 @@ namespace DiskDuplicator
 #endif
                 if (!keep)
                 {
-                    if (beforeErase != null) beforeErase();
+                    if (beforeErase != null) beforeErase(t.FirstSector());
                     t.ZeroFirstSector();
                 }
                 return t;
@@ -1763,6 +2002,20 @@ namespace DiskDuplicator
         /// still goes last). A rescue marker or a partition table from an earlier job can then never outlive that job. Through
         /// the same checked handle as every write; a whole logical sector.
         /// </summary>
+        /// <summary>T29: sector 0 as it is now, read through the opened (and checked) handle; null when it cannot be read.</summary>
+        byte[] FirstSector()
+        {
+            try
+            {
+                int n = Math.Max(512, dev.SectorSize);
+                if (Length < n) return null;
+                byte[] b = new byte[n];
+                dev.ReadAt(0, b, 0, n);
+                return b;
+            }
+            catch (Exception ex) { DiagLog.Warn("target: sector 0 could not be read before it is zeroed: " + ex.Message); return null; }
+        }
+
         void ZeroFirstSector()
         {
             int n = Math.Max(512, dev.SectorSize);
@@ -1790,8 +2043,11 @@ namespace DiskDuplicator
             return OpenDisk(d, expected, sectorSize, sourceSize, grow, keepLayout, log, null);
         }
 
-        /// <summary>As above. beforeErase (T26): called after every check, before the layout is deleted (may be null).</summary>
-        public static DiskTarget OpenDisk(DiskInfo d, DiskIdentity expected, int sectorSize, long sourceSize, bool grow, bool keepLayout, Action<string> log, Action beforeErase)
+        /// <summary>
+        /// As above. beforeErase (T26): called after every check, before the layout is deleted (may be null), with sector 0 as
+        /// it is now, read through the checked handle (T29; null when it cannot be read).
+        /// </summary>
+        public static DiskTarget OpenDisk(DiskInfo d, DiskIdentity expected, int sectorSize, long sourceSize, bool grow, bool keepLayout, Action<string> log, Action<byte[]> beforeErase)
         {
             DiskTarget t = new DiskTarget();
             try
@@ -1816,7 +2072,7 @@ namespace DiskDuplicator
                 if (bad != null) throw new IOException(bad);
                 // 4. Only now: lock and dismount its volumes, then delete the layout and (T26) zero sector 0: a new job leaves no
                 // rescue marker of an earlier copy behind, even when it is interrupted before its first chunk is written.
-                if (!keepLayout && beforeErase != null) beforeErase();
+                if (!keepLayout && beforeErase != null) beforeErase(t.FirstSector());
                 int n = t.LockVolumes(d);
                 if (n > 0) log(L.F("log.dismount", n));
                 if (!keepLayout)

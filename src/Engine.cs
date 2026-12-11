@@ -178,6 +178,7 @@ namespace DiskDuplicator
             {
                 SnapshotPlan fp = SnapshotPlan.For(spec, -1);
                 if (fp.Why.Length > 0) ctx.Log(L.T(fp.Why));
+                fp.KeepImageVolume(spec, null);         // T29 (test builds only for a file source)
                 return DiskSource.OpenFile(spec.Source, fp, ctx.Log);
             }
             DiskInfo d = FindDisk(spec.Source, spec.SourceId);
@@ -186,6 +187,7 @@ namespace DiskDuplicator
             ctx.Log(L.F("log.source", d.Title, Fmt.Size(d.Size)));
             SnapshotPlan plan = SnapshotPlan.For(spec, d.Number);
             if (plan.Why.Length > 0) ctx.Log(L.T(plan.Why));
+            plan.KeepImageVolume(spec, d);          // T29: the volume that holds the image of a backup is never locked
             return DiskSource.OpenDisk(d, spec.Vss, spec.Vss && spec.Smart, ctx.Log, plan);
         }
 
@@ -214,7 +216,7 @@ namespace DiskDuplicator
                 string refused = RescueTestHooks.TargetRefusal();
                 if (refused != null) { DiagLog.Warn("target refused by the protection rules (test hook): " + refused); throw new IOException(refused); }
 #endif
-                return DiskTarget.OpenFile(spec.Target, required, resume, delegate { RescueSession.ForgetTarget(spec, null); });
+                return DiskTarget.OpenFile(spec.Target, required, resume, delegate(byte[] sector0) { RescueSession.ForgetTarget(spec, null, sector0); });
             }
             DiskInfo d = CheckTargetDisk(spec);
             ctx.Secrets.AddDisk(d);
@@ -224,7 +226,7 @@ namespace DiskDuplicator
             if (d.Size > required && !spec.Grow) ctx.Log(L.T("log.larger"));
             // T26 (F4): a new job to this target ends every interrupted rescue copy to it: its maps are deleted before the target
             // is erased, and sector 0 (the marker of such a copy) is zeroed before anything else is written.
-            return DiskTarget.OpenDisk(d, spec.TargetId ?? DiskIdentity.Of(d), sectorSize, required, spec.Grow, resume, ctx.Log, delegate { RescueSession.ForgetTarget(spec, spec.TargetId ?? DiskIdentity.Of(d)); });
+            return DiskTarget.OpenDisk(d, spec.TargetId ?? DiskIdentity.Of(d), sectorSize, required, spec.Grow, resume, ctx.Log, delegate(byte[] sector0) { RescueSession.ForgetTarget(spec, spec.TargetId ?? DiskIdentity.Of(d), sector0); });
         }
 
         /// <summary>
