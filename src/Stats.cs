@@ -11,7 +11,7 @@ using Microsoft.Win32;
 namespace DiskDuplicator
 {
     /// <summary>
-    /// T27: anonymous usage statistics. Separate from error reports (ErrorReport): much smaller, on by default after a one-time notice,
+    /// T27: anonymous usage statistics. Separate from error reports (ErrorReport): much smaller, on by default, without a notice,
     /// its own random installation id, its own server routes (/v1/ping, /v1/event; /v1/report is not used here).
     ///
     /// WHAT LEAVES THE COMPUTER (and nothing else):
@@ -41,8 +41,8 @@ namespace DiskDuplicator
     /// Sending: a background thread, HttpWebRequest, 5 seconds at most, no retries, no queue, never throws, never shows anything.
     /// The command line (and the window) give an event that is still on its way up to 2 seconds at exit, then leave (FlushAtExit).
     ///
-    /// Switches: the setting in Options (StatsOn, default on); nothing is sent before the first-run notice was acknowledged in the window
-    /// (StatsNotice); --no-stats (one run); DISKDUPLICATOR_NO_STATS=1 (always). Test builds (VERIFYTEST) send only to a loopback address
+    /// Switches: the setting in Options (StatsOn, default on); sent from the first start;
+    /// --no-stats (one run); DISKDUPLICATOR_NO_STATS=1 (always). Test builds (VERIFYTEST) send only to a loopback address
     /// given in DDUP_TEST_STATS_URL and keep their settings in DDUP_TEST_STATS_DIR (or in memory), never in the registry.
     /// </summary>
     internal static class Stats
@@ -52,7 +52,7 @@ namespace DiskDuplicator
         const int SendMs = 5000;        // connect + send + answer, all together
         const int ExitMs = 2000;        // what an event still on its way may delay the end of the process
 
-        // ---------------------------------------------------------------- settings (HKCU\Software\DiskDuplicator: StatsId, StatsOn, StatsNotice)
+        // ---------------------------------------------------------------- settings (HKCU\Software\DiskDuplicator: StatsId, StatsOn; an old StatsNotice value is ignored)
 
 #if VERIFYTEST
         static readonly Dictionary<string, string> memStore = new Dictionary<string, string>();
@@ -94,14 +94,6 @@ namespace DiskDuplicator
                 if (k != null) k.DeleteValue(name, false);
 #endif
         }
-
-        /// <summary>The one-time notice in the window has been answered (OK or Turn off).</summary>
-        public static bool NoticeAcknowledged
-        {
-            get { try { return StoreGet("StatsNotice") == "1"; } catch (Exception) { return false; } }
-        }
-
-        public static void AcknowledgeNotice() { try { StoreSet("StatsNotice", "1"); } catch (Exception) { } }
 
         /// <summary>The setting in Options. On unless the user turned it off.</summary>
         public static bool Enabled
@@ -156,8 +148,7 @@ namespace DiskDuplicator
         }
 
         /// <summary>
-        /// True when statistics may be sent now: not a screenshot, not --no-stats, no DISKDUPLICATOR_NO_STATS, the setting is on and the
-        /// first-run notice was acknowledged (the command line has no notice of its own: it follows the window's).
+        /// True when statistics may be sent now: not a screenshot, not --no-stats, no DISKDUPLICATOR_NO_STATS, the setting is on (there is no first-run notice any more).
         /// </summary>
         public static bool Active
         {
@@ -166,7 +157,7 @@ namespace DiskDuplicator
                 try
                 {
                     if (Program.Demo || offForRun || EnvOff) return false;
-                    return Enabled && NoticeAcknowledged;
+                    return Enabled;
                 }
                 catch (Exception) { return false; }
             }

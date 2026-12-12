@@ -47,7 +47,7 @@ One file, about 0.8 MB, Windows 10/11 x64. No installation — download and run.
 - **The first sector of the target is cleared at the start of every new clone or restore to a physical disk** (together with its partition table), so an interrupted copy can never be mistaken for a finished disk, and an unfinished rescue copy cannot be resumed onto other data.
 - On a failing source disk a snapshot is replaced by a lock of the volume where possible: [Snapshots and a failing source disk](#snapshots-and-a-failing-source-disk).
 - A [diagnostic log](#diagnostic-log) is written for every job, locally.
-- [Anonymous statistics](#anonymous-statistics) (on by default, with a notice at the first start) and [error reports](#error-reports).
+- [Anonymous statistics](#anonymous-statistics) (on by default) and [error reports](#error-reports).
 
 ## Disk health
 
@@ -169,9 +169,7 @@ From the command line, `--send-report` sends a report when a command fails. The 
 
 ## Anonymous statistics
 
-![First-start notice](docs/stats-en.png)
-
-Separately from error reports, the program sends a few anonymous numbers so the developer can see which versions are in use and how often operations fail. **It is on by default.** At the first start after this feature appeared, the program shows a notice in the window (**OK** / **Turn off**); nothing is sent until you answer it.
+Separately from error reports, the program sends a few anonymous numbers so the developer can see which versions are in use and how often operations fail. **It is on by default.** There is no notice or question at the first start: the first start already sends the start message, so turn it off in **Options** before you begin if you do not want it.
 
 What is sent, as exactly these fields and nothing else:
 
@@ -195,11 +193,11 @@ What is sent, as exactly these fields and nothing else:
 
 To turn it off:
 
-- in the window: **Options**, switch **Send anonymous usage statistics** off (or press **Turn off** in the first-start notice); the setting is the registry value `StatsOn` (`on` / `off`);
+- in the window: **Options**, switch **Send anonymous usage statistics** off; the setting is the registry value `StatsOn` (`on` / `off`);
 - for one command-line run: `--no-stats`;
 - always, for everything: set the environment variable `DISKDUPLICATOR_NO_STATS=1`.
 
-The command line sends statistics only if the notice was already answered in the window on this computer for this user (otherwise it sends nothing), and the setting above applies to it as well.
+The command line sends statistics too, and the setting above applies to it as well.
 
 ## Diagnostic log
 
@@ -361,7 +359,7 @@ At the end of **Options** are the [error report](#error-reports) setting (**ask*
 Two of the options apply to backup, restore and clone alike:
 
 - **Play a sound when finished** (on by default). A short quiet signal marks the start. A longer and louder one, about five seconds, marks a successful finish; if the program window is not in front, it repeats once a minute until you return to the window. Turning the option off silences both.
-- **Shut down the computer when finished** (off by default). After a successful run a 60-second countdown starts, with a **Cancel shutdown** button. After an error or a stop the computer stays on, so the message remains on screen. The shutdown is not forced: a program with unsaved work can hold it.
+- **Shut down the computer when finished** (off by default). After a successful run, once the finish signal has played (if the sound is on; a few seconds), the computer shuts down at once, whether or not the program window is in front; there is no countdown. After an error, a stop, or a run with warnings the computer stays on, so the message remains on screen. The shutdown is not forced: a program with unsaved work can hold it.
 
 Both settings can also be changed while the job is running, with the switches under the animation.
 
@@ -393,7 +391,7 @@ Writing to a disk then requires an explicit confirmation: a dialog naming the di
 
 ## Testing status
 
-Automated tests cover the image format and the copy engine (more than 400 checks, run on plain files with simulated faults: bad areas, a lost source, a target that loses its write cache, an interrupted and resumed copy, snapshots and locks, the diagnostic log, error reports and statistics) and a real-disk run on virtual disks: clone, image, restore, file-by-file comparison and `chkdsk`. Writing to a larger disk was tested on virtual disks, 1 GB to 3 GB, with GPT (data partition followed by a recovery partition) and MBR layouts, with the option on and off. Verify after writing was exercised in these tests, and the engine test confirms that a deliberately damaged target is detected. A live 477 GB NVMe system disk was imaged and verified.
+Automated tests cover the image format and the copy engine (403 checks, run on plain files with simulated faults: bad areas, a lost source, a target that loses its write cache, an interrupted and resumed copy, snapshots and locks, the diagnostic log, error reports and statistics) and a real-disk run on virtual disks: clone, image, restore, file-by-file comparison and `chkdsk`. Writing to a larger disk was tested on virtual disks, 1 GB to 3 GB, with GPT (data partition followed by a recovery partition) and MBR layouts, with the option on and off. Verify after writing was exercised in these tests, and the engine test confirms that a deliberately damaged target is detected. A live 477 GB NVMe system disk was imaged and verified.
 
 For rescue mode the real-disk script has a section (`build\test-disks.ps1 -Rescue`, with the test build) that uses virtual disks: a clone with a bad area, a clone stopped part-way and continued, the same onto a larger target, and a refused continuation onto another disk. The read errors there are simulated by the test build; **no real failing disk has been used**.
 

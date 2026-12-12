@@ -464,12 +464,15 @@
           <TextBlock x:Name="TxtVersion" Foreground="#6E6C66" FontSize="11.5" FontFamily="{StaticResource Mono}" VerticalAlignment="Center" Margin="8,0,0,0"/>
           <Button x:Name="BtnLang" Style="{StaticResource Ghost}" Padding="10,5" FontSize="11.5" HorizontalAlignment="Right" shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
         </Grid>
-        <Border x:Name="UpdateBox" DockPanel.Dock="Bottom" Visibility="Collapsed" Background="{StaticResource AccentSoft}" BorderBrush="{StaticResource Accent}" BorderThickness="1" CornerRadius="10" Padding="12,10,12,12" Margin="0,0,0,12">
+        <Grid x:Name="UpdateHost" DockPanel.Dock="Bottom" Visibility="Collapsed" Margin="0,0,0,12">
+        <Border x:Name="UpdateBox" Visibility="Collapsed" Background="{StaticResource AccentSoft}" BorderBrush="{StaticResource Accent}" BorderThickness="1" CornerRadius="10" Padding="12,10,12,12">
           <StackPanel>
             <TextBlock x:Name="TxtUpdate" TextWrapping="Wrap" FontSize="12.5"/>
             <Button x:Name="BtnUpdate" Style="{StaticResource Primary}" Padding="14,6" FontSize="12" HorizontalAlignment="Left" Margin="0,9,0,0"/>
           </StackPanel>
         </Border>
+        <Canvas x:Name="UpdateGlow" IsHitTestVisible="False" Visibility="Collapsed"/>
+        </Grid>
         <StackPanel>
           <TextBlock x:Name="LblNav" Style="{StaticResource Label}" Margin="12,0,0,8"/>
           <RadioButton x:Name="NavBackup" Style="{StaticResource Nav}" GroupName="nav" IsChecked="True"/>
@@ -810,20 +813,6 @@
           </Border>
           <Button x:Name="BtnReportClose" Grid.Row="3" Style="{StaticResource Ghost}" HorizontalAlignment="Center" Margin="0,18,0,0"/>
         </Grid>
-      </Border>
-    </Grid>
-
-    <!-- T27: one-time notice about anonymous usage statistics (first start after this version) -->
-    <Grid x:Name="StatsOverlay" Grid.ColumnSpan="2" Background="#D9141413" Visibility="Collapsed">
-      <Border Background="{StaticResource Card}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="14" Padding="28" Width="500" VerticalAlignment="Center" HorizontalAlignment="Center">
-        <StackPanel>
-          <TextBlock x:Name="TxtStatsTitle" FontSize="19" FontWeight="SemiBold" TextWrapping="Wrap"/>
-          <TextBlock x:Name="TxtStatsBody" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,12,0,22" LineHeight="20"/>
-          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-            <Button x:Name="BtnStatsOff" Style="{StaticResource Ghost}"/>
-            <Button x:Name="BtnStatsOk" Style="{StaticResource Primary}" Margin="10,0,0,0"/>
-          </StackPanel>
-        </StackPanel>
       </Border>
     </Grid>
 
