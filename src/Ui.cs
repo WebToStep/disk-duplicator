@@ -54,9 +54,6 @@ namespace DiskDuplicator
         readonly CheckBox chkShutdown, chkSound, tglSound, tglShutdown;
         readonly FrameworkElement runToggles;
         readonly DispatcherTimer soundTimer = new DispatcherTimer();
-        readonly DispatcherTimer shutdownTimer = new DispatcherTimer();
-        int shutdownLeft;
-        string doneText;
 
         [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
         static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
@@ -81,6 +78,8 @@ namespace DiskDuplicator
         readonly TextBlock txtHealthTitle, txtHealthSub;
         readonly Button btnHealthRefresh;
         readonly Border updateBox;
+        readonly FrameworkElement updateHost;
+        UpdateGlow updateGlow;
         readonly TextBlock txtUpdate;
         readonly Button btnUpdate;
         UpdateInfo update;
@@ -174,7 +173,6 @@ namespace DiskDuplicator
                 }
             };
             if (Program.DemoDonate && donateOk) donateOverlay.Visibility = Visibility.Visible;
-            if (Program.DemoStatsNotice) Get<FrameworkElement>("StatsOverlay").Visibility = Visibility.Visible;     // T27: frame of the first-run notice
 
             rowRescue = Get<FrameworkElement>("RowRescue"); txtRescueBudget = Get<TextBox>("TxtRescueBudget"); lblRescueBudget = Get<TextBlock>("LblRescueBudget");
             txtRescue = Get<TextBlock>("TxtRescue");
@@ -251,8 +249,6 @@ namespace DiskDuplicator
             soundTimer.Interval = TimeSpan.FromMinutes(1);
             soundTimer.Tick += delegate { if (Window.IsActive) soundTimer.Stop(); else Sounds.PlayDone(); };
             Window.Activated += delegate { soundTimer.Stop(); };
-            shutdownTimer.Interval = TimeSpan.FromSeconds(1);
-            shutdownTimer.Tick += delegate { OnShutdownTick(); };
             Window.SourceInitialized += delegate
             {
                 // Rounded window corners (Windows 11; earlier versions ignore the request).
@@ -335,12 +331,13 @@ namespace DiskDuplicator
             deviceTimer.Interval = TimeSpan.FromSeconds(1);
             deviceTimer.Tick += delegate { OnDevicesChanged(); };
 
-            updateBox = Get<Border>("UpdateBox"); txtUpdate = Get<TextBlock>("TxtUpdate"); btnUpdate = Get<Button>("BtnUpdate");
+            updateBox = Get<Border>("UpdateBox"); updateHost = Get<FrameworkElement>("UpdateHost"); updateGlow = new UpdateGlow(updateBox, Get<Canvas>("UpdateGlow")); txtUpdate = Get<TextBlock>("TxtUpdate"); btnUpdate = Get<Button>("BtnUpdate");
             btnUpdate.Click += delegate { InstallUpdate(); };
             txtVersion.Text = "v" + Program.Version;
             ApplyTexts();
             RefreshDisks();
-            if (Program.DemoUpdate) { update = new UpdateInfo(); Version cur = new Version(Program.Version); update.Version = new Version(cur.Major, cur.Minor + 1, 0); ShowUpdate(); }
+            if (Program.DemoUpdating) { update = new UpdateInfo(); Version cur = new Version(Program.Version); update.Version = new Version(cur.Major, cur.Minor + 1, 0); ShowUpdate(); txtUpdate.Text = L.F("upd.downloading", 42); btnUpdate.Visibility = Visibility.Collapsed; updateGlow.Start(); }
+            else if (Program.DemoUpdate) { update = new UpdateInfo(); Version cur = new Version(Program.Version); update.Version = new Version(cur.Major, cur.Minor + 1, 0); ShowUpdate(); }
             else if (!Program.Demo && Updater.Enabled) CheckForUpdate();
         }
 
@@ -365,6 +362,7 @@ namespace DiskDuplicator
                 btnUpdate.Visibility = Visibility.Visible;
             }
             updateBox.Visibility = Visibility.Visible;
+            updateHost.Visibility = Visibility.Visible;
         }
 
         void InstallUpdate()
@@ -376,6 +374,7 @@ namespace DiskDuplicator
             btnStart.IsEnabled = false;
             btnUpdate.Visibility = Visibility.Collapsed;
             txtUpdate.Text = L.F("upd.downloading", 0);
+            updateGlow.Start();         // orange box and a gliding star, only while the download runs
             UpdateInfo u = update;
             int shown = -1;
             Task t = Task.Factory.StartNew(delegate
@@ -395,6 +394,7 @@ namespace DiskDuplicator
                     if (done.Exception != null)
                     {
                         updating = false;
+                        updateGlow.Stop();
                         SetNavEnabled(true);
                         btnStart.IsEnabled = true;
                         txtUpdate.Text = L.F("upd.failed", done.Exception.GetBaseException().Message);
@@ -487,8 +487,6 @@ namespace DiskDuplicator
             Get<FrameworkElement>("InfoReports").ToolTip = L.T("hint.reports");
             Get<Button>("BtnResetId").Content = L.T("opt.resetid"); Get<FrameworkElement>("InfoResetId").ToolTip = L.T("hint.resetid") + " " + L.T("hint.resetid.stats");
             Get<CheckBox>("ChkStats").Content = L.T("opt.stats"); Get<FrameworkElement>("InfoStats").ToolTip = L.T("hint.stats");
-            Get<TextBlock>("TxtStatsTitle").Text = L.T("stats.title"); Get<TextBlock>("TxtStatsBody").Text = L.T("stats.notice");
-            Get<Button>("BtnStatsOk").Content = L.T("stats.ok"); Get<Button>("BtnStatsOff").Content = L.T("stats.off");
             Get<TextBlock>("TxtResetDone").Text = "";
             tglSound.Content = L.T("run.tgl.sound"); tglShutdown.Content = L.T("run.tgl.shutdown");
             btnBrowseSrc.Content = L.T("btn.browse"); btnBrowseDst.Content = L.T("btn.browse");
@@ -921,6 +919,9 @@ namespace DiskDuplicator
         void OnStart()
         {
             txtError.Visibility = Visibility.Collapsed;
+            // The Partitions page may still be reading the disks in the background: not alongside a job (extra reads of a failing source,
+            // a short volume open colliding with the volume lock). The button simply tries again once the reads have ended.
+            if (PartsReading) { ShowError(L.T("val.partsbusy")); return; }
             JobSpec s = new JobSpec();
             s.Mode = mode;
             s.Password = pwd1.Password;
@@ -1541,7 +1542,8 @@ namespace DiskDuplicator
             btnCancel.IsEnabled = true;
             cts.Dispose();
             cts = null;
-            if (good && chkSound.IsChecked == true && !Program.Demo)
+            bool shutNow = good && !warned && chkShutdown.IsChecked == true && !Program.Demo && runSpec.Mode != JobMode.Verify;     // the option is hidden for verification
+            if (good && chkSound.IsChecked == true && !Program.Demo && !shutNow)
             {
                 Sounds.PlayDone();
                 if (!Window.IsActive) soundTimer.Start();
@@ -1552,15 +1554,38 @@ namespace DiskDuplicator
                 logQueue.Enqueue(L.T("log.noshutdown.warn"));
                 DrainLog();
             }
-            else if (good && chkShutdown.IsChecked == true && !Program.Demo && runSpec.Mode != JobMode.Verify)     // the option is hidden for verification
+            else if (shutNow)
             {
-                // A minute to change one's mind; only after a successful run, so an error stays on screen.
-                doneText = txtRunStatus.Text;
-                shutdownLeft = 60;
-                txtRunStatus.Text = doneText + "  ·  " + L.F("run.shutdown", shutdownLeft);
-                btnCancel.Content = L.T("btn.noshutdown");
-                shutdownTimer.Start();
+                // Only after a successful run, so an error stays on screen. No countdown and nothing tied to the window: the first signal
+                // (if the sound is on) plays to its end on its own thread, then the shutdown starts, whether the window is in front or not.
+                // The diagnostic log was closed (flushed) by EndJob above.
+                txtRunStatus.Text = txtRunStatus.Text + "  ·  " + L.T("run.shutdownnow");
+                ShutDownAfterSignal(chkSound.IsChecked == true);
             }
+        }
+
+        /// <summary>Plays the finish signal to its end (at most a few seconds) and starts the Windows shutdown; on a thread of its own, not the window's.</summary>
+        static void ShutDownAfterSignal(bool sound)
+        {
+            System.Threading.Thread th = new System.Threading.Thread(delegate()
+            {
+                try
+                {
+                    if (sound)
+                    {
+                        System.Threading.Thread snd = new System.Threading.Thread(delegate() { Sounds.PlayDoneAndWait(); });
+                        snd.IsBackground = true;
+                        snd.Start();
+                        snd.Join(6000);
+                    }
+                    System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo("shutdown.exe", "/s /t 0");
+                    psi.UseShellExecute = false; psi.CreateNoWindow = true;
+                    System.Diagnostics.Process.Start(psi);
+                }
+                catch (Exception) { }
+            });
+            th.IsBackground = false;
+            th.Start();
         }
 
         const string IconCross = "M12,2 a10,10 0 1 0 0.01,0 z M8.5,8.5 l7,7 M15.5,8.5 l-7,7";
@@ -1608,26 +1633,13 @@ namespace DiskDuplicator
             chkStats.Click += delegate { if (!Program.Demo) Stats.Enabled = chkStats.IsChecked == true; };
         }
 
-        /// <summary>
-        /// T27: at the start of the window. The first time (the notice was never answered) a card explains the statistics and nothing is sent
-        /// until it is answered: OK keeps them on and sends the start ping, Turn off switches them off. Afterwards the ping goes out at once.
-        /// </summary>
+        /// <summary>T27: at the start of the window: the start ping (nothing is sent if statistics are off). There is no first-run notice.</summary>
         public void StartStats()
         {
             try
             {
                 if (Program.Demo) return;
-                if (Stats.NoticeAcknowledged) { Stats.Ping(); return; }
-                FrameworkElement ov = Get<FrameworkElement>("StatsOverlay");
-                Button ok = Get<Button>("BtnStatsOk"), off = Get<Button>("BtnStatsOff");
-                ok.Click += delegate { Stats.AcknowledgeNotice(); ov.Visibility = Visibility.Collapsed; Stats.Ping(); };
-                off.Click += delegate
-                {
-                    Stats.Enabled = false; Stats.AcknowledgeNotice(); ov.Visibility = Visibility.Collapsed;
-                    Get<CheckBox>("ChkStats").IsChecked = false;
-                };
-                ov.Visibility = Visibility.Visible;
-                ok.Focus();
+                Stats.Ping();
             }
             catch (Exception) { }
         }
@@ -1659,19 +1671,6 @@ namespace DiskDuplicator
             pwd1.Visibility = pwd2.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
             btnEye.Foreground = (Brush)Window.FindResource(show ? "Accent" : "Muted");
             btnEye.ToolTip = L.T(show ? "tip.hidepwd" : "tip.showpwd");
-        }
-
-        void OnShutdownTick()
-        {
-            if (--shutdownLeft > 0) { txtRunStatus.Text = doneText + "  ·  " + L.F("run.shutdown", shutdownLeft); return; }
-            shutdownTimer.Stop();
-            try
-            {
-                System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo("shutdown.exe", "/s /t 0");
-                psi.UseShellExecute = false; psi.CreateNoWindow = true;
-                System.Diagnostics.Process.Start(psi);
-            }
-            catch (Exception) { }
         }
 
         // ---------------------------------------------------------------- error report
@@ -1820,13 +1819,6 @@ namespace DiskDuplicator
                 return;
             }
             soundTimer.Stop();
-            if (shutdownTimer.IsEnabled)
-            {
-                shutdownTimer.Stop();
-                txtRunStatus.Text = doneText;
-                btnCancel.Content = L.T("btn.back");
-                return;
-            }
             SetTaskbar(System.Windows.Shell.TaskbarItemProgressState.None, 0);
             HideReport();       // a send that is already under way goes on in the background
             runPanel.Visibility = Visibility.Collapsed;
@@ -1842,7 +1834,6 @@ namespace DiskDuplicator
         {
             try
             {
-                shutdownTimer.Stop();
                 if (running && cts != null)
                 {
                     cts.Cancel();

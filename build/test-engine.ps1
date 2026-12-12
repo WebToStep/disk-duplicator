@@ -1327,9 +1327,9 @@ try {
     Check 'T27 DISKDUPLICATOR_NO_STATS=1: job ok, nothing sent' (($r.code -eq 0) -and ($r.reqs.Count -eq 0))
     Remove-Item $s27img -ErrorAction SilentlyContinue
     Remove-Item Env:\DISKDUPLICATOR_NO_STATS
-    S27State $false $null
+    S27State $false $null     # nothing stored: the first start of a new installation
     $r = S27Job 'noack' @('backup',"`"$src`"","`"$s27img`"",'--lang','en','--log',"`"$Dir\t27i.log`"")
-    Check 'T27 notice not acknowledged: job ok, nothing sent, no id made' (($r.code -eq 0) -and ($r.reqs.Count -eq 0) -and -not (Test-Path "$st27\StatsId"))
+    Check 'T27 fresh state, no notice exists: job ok, ping and event sent, id made' (($r.code -eq 0) -and ($r.reqs.Count -eq 2) -and (Test-Path "$st27\StatsId"))
     Remove-Item $s27img -ErrorAction SilentlyContinue
     S27State $true 'off'
     $r = S27Job 'setoff' @('backup',"`"$src`"","`"$s27img`"",'--lang','en','--log',"`"$Dir\t27j.log`"")
@@ -1409,11 +1409,11 @@ try {
     Remove-Item "$Dir\t27*.out", "$Dir\t27*.ddup", $s27img -Force -ErrorAction SilentlyContinue
 }
 
-# Demo frames: the first-run notice and the Options with the new switch, both languages.
+# Demo frames: the Options with the statistics switch, both languages.
 $shotDir27 = "$Dir\shots27"
 New-Item -ItemType Directory -Force $shotDir27 | Out-Null
 foreach ($lang in 'en','ru') {
-    foreach ($fr in @(@('backup','statsnotice'), @('backup','options'), @('clone','options'))) {
+    foreach ($fr in @(@('backup','options'), @('clone','options'))) {
         $png = "$shotDir27\$($fr[0])-$($fr[1])-$lang.png"
         $code = Run @('--screenshot',"`"$png`"",$fr[0],$lang,$fr[1])
         Check "T27 frame $($fr[0]) $($fr[1]) ($lang): exit 0, non-empty PNG" (($code -eq 0) -and (Test-Path $png) -and ((Get-Item $png).Length -gt 5000))

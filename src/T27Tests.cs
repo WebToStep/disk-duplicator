@@ -112,9 +112,7 @@ namespace DiskDuplicator
             {
                 Environment.SetEnvironmentVariable("DISKDUPLICATOR_NO_STATS", null);
                 Stats.Configure(false);
-                Expect("rules: the notice was not acknowledged: nothing is sent", !Stats.NoticeAcknowledged && !Stats.Active);
-                Stats.AcknowledgeNotice();
-                Expect("rules: acknowledged and on by default", Stats.Enabled && Stats.Active);
+                Expect("rules: on by default, no notice needed", Stats.Enabled && Stats.Active);
                 Stats.Enabled = false;
                 Expect("rules: the setting off", !Stats.Active);
                 Stats.Enabled = true;

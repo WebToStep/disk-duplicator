@@ -27,7 +27,12 @@ namespace DiskDuplicator
         public static void PlayStart() { Play(ref start, StartNotes, 1.2, 0.30); }
         public static void PlayDone() { Play(ref done, DoneNotes, 5.0, 0.62); }
 
-        static void Play(ref SoundPlayer player, double[][] notes, double seconds, double peak)
+        /// <summary>Blocking: returns when the finish signal has ended (call from a thread of its own).</summary>
+        public static void PlayDoneAndWait() { Play(ref done, DoneNotes, 5.0, 0.62, true); }
+
+        static void Play(ref SoundPlayer player, double[][] notes, double seconds, double peak) { Play(ref player, notes, seconds, peak, false); }
+
+        static void Play(ref SoundPlayer player, double[][] notes, double seconds, double peak, bool wait)
         {
             try
             {
@@ -36,7 +41,7 @@ namespace DiskDuplicator
                     player = new SoundPlayer(new MemoryStream(Render(notes, seconds, peak)));
                     player.Load();
                 }
-                player.Play();
+                if (wait) player.PlaySync(); else player.Play();
             }
             catch (Exception) { }       // no audio device: stay silent
         }
