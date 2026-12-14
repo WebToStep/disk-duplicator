@@ -1,0 +1,4 @@
+# Files used inside Linux (live image recipe, shell scripts) must keep LF line endings
+*.sh text eol=lf
+/image/** text=auto eol=lf
+/probes/** text=auto eol=lf
