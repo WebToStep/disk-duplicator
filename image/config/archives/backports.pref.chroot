@@ -1,0 +1,4 @@
+# Take the kernel (and what it requires) from trixie-backports.
+Package: src:linux src:linux-signed-amd64 src:linux-base linux-base linux-image-amd64 linux-image-*
+Pin: release n=trixie-backports
+Pin-Priority: 900

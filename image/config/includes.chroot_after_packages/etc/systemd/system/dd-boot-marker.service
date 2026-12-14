@@ -1,0 +1,11 @@
+[Unit]
+Description=Disk Duplicator boot marker (serial)
+After=graphical.target display-manager.service
+Wants=graphical.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/dd-boot-marker
+
+[Install]
+WantedBy=graphical.target

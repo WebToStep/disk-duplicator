@@ -1,0 +1,16 @@
+#!/bin/sh
+# Runs inside the chroot at build time.
+set -e
+
+# Locales
+sed -i 's/^# *\(en_US.UTF-8 UTF-8\)/\1/; s/^# *\(ru_RU.UTF-8 UTF-8\)/\1/' /etc/locale.gen
+locale-gen
+update-locale LANG=en_US.UTF-8
+
+# Boot marker
+chmod 755 /usr/local/sbin/dd-boot-marker
+systemctl enable dd-boot-marker.service
+
+# Make sure lightdm is the display manager
+echo /usr/sbin/lightdm > /etc/X11/default-display-manager
+systemctl enable lightdm.service || true
