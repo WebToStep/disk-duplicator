@@ -1,0 +1,51 @@
+# Desktop: Xfce core (no xfce4-goodies), lightdm, file manager
+xserver-xorg
+xfce4
+lightdm
+lightdm-gtk-greeter
+dbus-user-session
+dbus-x11
+thunar
+thunar-volman
+gvfs
+gvfs-backends
+network-manager
+network-manager-gnome
+adwaita-icon-theme
+xdg-user-dirs-gtk
+
+# Disks and file systems
+ntfs-3g
+exfatprogs
+dosfstools
+
+# Firmware and microcode
+firmware-linux-free
+firmware-linux-nonfree
+firmware-misc-nonfree
+firmware-iwlwifi
+firmware-realtek
+firmware-amd-graphics
+intel-microcode
+amd64-microcode
+
+# Locales and fonts
+locales
+fonts-noto-core
+
+# Secure Boot chain (copied to the ISO by live-build)
+shim-signed
+grub-efi-amd64-signed
+mokutil
+
+# Misc
+pciutils
+usbutils
+
+# Needed because apt-recommends is off: live-config creates the live user via user-setup
+user-setup
+sudo
+accountsservice
+wpasupplicant
+udisks2
+xdg-utils

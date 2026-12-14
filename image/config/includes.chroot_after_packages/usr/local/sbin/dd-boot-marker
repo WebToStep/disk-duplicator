@@ -1,0 +1,29 @@
+#!/bin/sh
+# Waits for the autologin Xfce session and reports it on the serial port.
+# Does not depend on console= kernel parameters.
+i=0
+while [ "$i" -lt 600 ]; do
+    if pgrep -x xfce4-session >/dev/null 2>&1 && pgrep -x xfdesktop >/dev/null 2>&1 \
+       && pgrep -x xfce4-panel >/dev/null 2>&1; then
+        break
+    fi
+    i=$((i + 1))
+    sleep 1
+done
+
+up=$(cut -d' ' -f1 /proc/uptime)
+if [ -d /sys/firmware/efi ]; then
+    fw=uefi
+    v=$(ls /sys/firmware/efi/efivars/SecureBoot-* 2>/dev/null | head -n 1)
+    if [ -n "$v" ]; then
+        sb=$(tail -c 1 "$v" | od -An -tu1 | tr -d ' ')
+    else
+        sb=unknown
+    fi
+else
+    fw=bios
+    sb=na
+fi
+lock=$(cat /sys/kernel/security/lockdown 2>/dev/null | tr ' ' '_')
+[ -n "$lock" ] || lock=none
+printf 'DD-BOOT-OK %s FW=%s SB=%s KERNEL=%s LOCKDOWN=%s\n' "$up" "$fw" "$sb" "$(uname -r)" "$lock" > /dev/ttyS0
