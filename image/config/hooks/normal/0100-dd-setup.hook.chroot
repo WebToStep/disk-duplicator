@@ -2,14 +2,20 @@
 # Runs inside the chroot at build time.
 set -e
 
-# Locales
+# Locales: English is the default, Russian is available (stick.json picks it at boot)
 sed -i 's/^# *\(en_US.UTF-8 UTF-8\)/\1/; s/^# *\(ru_RU.UTF-8 UTF-8\)/\1/' /etc/locale.gen
 locale-gen
-update-locale LANG=en_US.UTF-8
+update-locale LANG=en_US.UTF-8 LANGUAGE=en_US:en
 
-# Boot marker
-chmod 755 /usr/local/sbin/dd-boot-marker
+
+# Scripts and units
+chmod 755 /usr/local/sbin/dd-boot-marker /usr/local/sbin/dd-stick-setup /usr/local/bin/dd-desktop
 systemctl enable dd-boot-marker.service
+systemctl enable dd-stick-setup.service
+
+# Desktop launchers: executable = trusted for xfdesktop; folders of the user template
+chmod 755 /etc/skel/Desktop/*.desktop
+mkdir -p /etc/skel/Documents /etc/skel/Downloads /media/DDDATA
 
 # Make sure lightdm is the display manager
 echo /usr/sbin/lightdm > /etc/X11/default-display-manager

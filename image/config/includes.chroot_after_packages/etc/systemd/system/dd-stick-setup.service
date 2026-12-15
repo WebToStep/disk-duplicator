@@ -1,0 +1,13 @@
+[Unit]
+Description=Disk Duplicator stick setup (stick.json language, user drivers from DDDATA)
+After=systemd-udevd.service systemd-udev-trigger.service live-config.service local-fs.target
+Before=display-manager.service lightdm.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=90
+ExecStart=/usr/local/sbin/dd-stick-setup
+
+[Install]
+WantedBy=multi-user.target

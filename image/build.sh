@@ -3,7 +3,7 @@
 # Run inside a debian:trixie container started with --privileged:
 #   docker run --rm --cpus=3 --memory=6g --memory-swap=6g --privileged -v <repo>/image:/image:ro -v <outdir>:/out debian:trixie bash /image/build.sh
 # Optional: -v <volume>:/work/cache keeps downloaded packages between builds
-# Output in /out: live-image-amd64.hybrid.iso, sizes.txt, build.log
+# Output in /out: live-image-amd64.hybrid.iso, sizes.txt, build.log. Exits non-zero when the ISO is over ISO_BUDGET (default 1400000000 bytes).
 set -euo pipefail
 
 SRC="$(cd "$(dirname "$0")" && pwd)"
@@ -96,4 +96,15 @@ KMETA=$(dpkg-query --admindir="$WORK/chroot/var/lib/dpkg" -W -f '${Package} ${Ve
 # Keep the file lists for diagnostics
 ls -l "$WORK/binary/live/" > "$OUT/binary-live-ls.txt"
 dpkg-query --admindir="$WORK/chroot/var/lib/dpkg" -W -f '${Package} ${Version}\n' > "$OUT/packages.txt"
-echo "== done"
+
+
+ISO_BYTES=$(stat -c %s "$OUT/live-image-amd64.hybrid.iso")
+SQ_BYTES=$(stat -c %s "$SQ")
+BUDGET="${ISO_BUDGET:-1400000000}"
+echo "== sizes: ISO $ISO_BYTES bytes, squashfs $SQ_BYTES bytes, packages $PKGS, budget $BUDGET"
+if [ "$ISO_BYTES" -gt "$BUDGET" ]; then
+    echo "ERROR: the ISO is $ISO_BYTES bytes, over the budget of $BUDGET bytes (over by $((ISO_BYTES - BUDGET)))." >&2
+    echo "       Remove packages from config/package-lists/dd.list.chroot." >&2
+    exit 1
+fi
+echo "== done (within the budget)"

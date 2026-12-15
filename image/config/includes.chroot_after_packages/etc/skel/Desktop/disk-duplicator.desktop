@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Disk Duplicator
+Name[ru]=Disk Duplicator
+Comment=Disk Duplicator
+Comment[ru]=Disk Duplicator
+Exec=/usr/local/bin/dd-desktop app
+Icon=drive-harddisk
+Terminal=false
+StartupNotify=true
+Categories=System;

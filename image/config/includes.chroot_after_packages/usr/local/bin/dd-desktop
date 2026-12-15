@@ -1,0 +1,221 @@
+#!/usr/bin/python3
+# Disk Duplicator live image: desktop helpers.
+#   dd-desktop app       open the DiskDuplicator folder of the DDDATA volume in Thunar
+#                        (TODO stage 2: start the Linux build of Disk Duplicator instead)
+#   dd-desktop drivers   window with devices that have no driver and how to add drivers
+#   dd-desktop shutdown  ask for confirmation, then power off
+import os
+import subprocess
+import sys
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk  # noqa: E402
+
+RU = os.environ.get("LANG", "").lower().startswith("ru")
+DATA = "/media/DDDATA"
+FOLDER = DATA + "/DiskDuplicator"
+
+
+def T(en, ru):
+    return ru if RU else en
+
+
+def run(cmd, timeout=20):
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           universal_newlines=True, timeout=timeout)
+        return r.stdout
+    except Exception as e:  # missing tool, timeout
+        return "(%s: %s)\n" % (cmd[0], e)
+
+
+def message(title, text, question=False):
+    d = Gtk.MessageDialog(modal=True,
+                          message_type=Gtk.MessageType.QUESTION if question else Gtk.MessageType.INFO,
+                          buttons=Gtk.ButtonsType.YES_NO if question else Gtk.ButtonsType.OK,
+                          text=text)
+    d.set_title(title)
+    d.set_keep_above(True)
+    r = d.run()
+    d.destroy()
+    return r == Gtk.ResponseType.YES
+
+
+def cmd_app():
+    if not os.path.isdir(FOLDER):
+        # DDDATA may be present but not mounted yet (e.g. mount failed at boot): try once
+        dev = run(["blkid", "-L", "DDDATA"], 5).strip()
+        if dev.startswith("/dev/"):
+            run(["udisksctl", "mount", "-b", dev], 30)
+    for base in (FOLDER, DATA):
+        if os.path.isdir(base):
+            os.execvp("thunar", ["thunar", base])
+    message("Disk Duplicator",
+            T("The DDDATA volume with the DiskDuplicator folder was not found.\n"
+              "Plug the stick in again or restart the computer from it.",
+              "Раздел DDDATA с папкой DiskDuplicator не найден.\n"
+              "Вставьте флешку заново или перезагрузите компьютер с неё."))
+    return 1
+
+
+def cmd_shutdown():
+    if not message(T("Shut down", "Выключить"),
+                   T("Shut down the computer now?", "Выключить компьютер сейчас?"), True):
+        return 0
+    for c in (["systemctl", "poweroff"], ["sudo", "-n", "systemctl", "poweroff"]):
+        try:
+            if subprocess.call(c) == 0:
+                return 0
+        except OSError:
+            pass
+    return 1
+
+
+def unbound_pci():
+    """lspci -k blocks without 'Kernel driver in use'."""
+    out = run(["lspci", "-k", "-nn"])
+    blocks, cur = [], []
+    for line in out.splitlines():
+        if line.startswith("lspci:"):      # warnings, not devices
+            continue
+        if line and not line[0].isspace():
+            if cur:
+                blocks.append(cur)
+            cur = [line]
+        elif cur:
+            cur.append(line)
+    if cur:
+        blocks.append(cur)
+    res = []
+    for b in blocks:
+        if not any("Kernel driver in use" in x for x in b):
+            res.append("\n".join(b))
+    return res
+
+
+def unbound_usb():
+    """lsusb -t interfaces with no driver."""
+    res = []
+    for line in run(["lsusb", "-t"]).splitlines():
+        s = line.strip()
+        if "Driver=[none]" in s or ", Driver=," in s or s.endswith("Driver="):
+            res.append(s)
+    return res
+
+
+def firmware_errors():
+    out = run(["sudo", "-n", "dmesg"]) if os.geteuid() != 0 else run(["dmesg"])
+    if "sudo" in out[:20] or not out.strip():
+        out = run(["journalctl", "-k", "--no-pager", "-b"])
+    keep = [l for l in out.splitlines()
+            if "firmware" in l.lower() and any(w in l.lower() for w in
+                                               ("failed", "error", "not found", "direct firmware load", "-2"))]
+    return keep[-30:]
+
+
+def report():
+    p = []
+    pci, usb = unbound_pci(), unbound_usb()
+    p.append(T("== Devices without a driver ==", "== Устройства без драйвера =="))
+    if not pci and not usb:
+        p.append(T("None found: every PCI and USB device has a driver.",
+                   "Не найдено: у всех устройств PCI и USB есть драйвер."))
+    for b in pci:
+        p.append("PCI  " + b)
+    for u in usb:
+        p.append("USB  " + u)
+    fe = firmware_errors()
+    p.append("")
+    p.append(T("== Firmware that could not be loaded (kernel log) ==",
+               "== Прошивки, которые не удалось загрузить (журнал ядра) =="))
+    p.extend(fe if fe else [T("(nothing)", "(ничего)")])
+    p.append("")
+    p.append(T("== How to add a driver ==", "== Как добавить драйвер =="))
+    p.append(T(
+        "On the DDDATA volume of this stick (it is visible in Windows too) create folders:\n"
+        "  DiskDuplicator\\drivers\\firmware\\   firmware files, with the same sub-folders as\n"
+        "                                     in /lib/firmware (for example rtl_nic\\rtl8168.fw)\n"
+        "  DiskDuplicator\\drivers\\             .deb packages (installed with dpkg -i)\n"
+        "Restart the computer from the stick: files are applied at every boot, before the\n"
+        "desktop starts. The result is written to DiskDuplicator\\logs\\drivers-<date>.log.\n"
+        "\n"
+        "Limits:\n"
+        "  - Windows drivers (.inf, .sys) do not work in Linux.\n"
+        "  - Unsigned kernel modules (.ko) load only when Secure Boot is turned off in the\n"
+        "    BIOS/UEFI setup. Firmware files and signed packages work with Secure Boot on.",
+        "На разделе DDDATA этой флешки (он виден и в Windows) создайте папки:\n"
+        "  DiskDuplicator\\drivers\\firmware\\   файлы прошивок с теми же подпапками, что и в\n"
+        "                                     /lib/firmware (например rtl_nic\\rtl8168.fw)\n"
+        "  DiskDuplicator\\drivers\\             пакеты .deb (ставятся через dpkg -i)\n"
+        "Перезагрузите компьютер с флешки: файлы применяются при каждой загрузке, до\n"
+        "запуска рабочего стола. Результат пишется в DiskDuplicator\\logs\\drivers-<дата>.log.\n"
+        "\n"
+        "Ограничения:\n"
+        "  - Драйверы Windows (.inf, .sys) в Linux не работают.\n"
+        "  - Неподписанные модули ядра (.ko) загружаются только при выключенном Secure Boot\n"
+        "    в настройках BIOS/UEFI. Файлы прошивок и подписанные пакеты работают и с ним."))
+    st = ""
+    try:
+        with open("/run/dd-stick.status") as f:
+            st = f.read()
+    except OSError:
+        pass
+    p.append("")
+    p.append(T("== This boot ==", "== Эта загрузка =="))
+    p.append(st.strip() if st else T("(no DDDATA status)", "(нет данных о DDDATA)"))
+    p.append("")
+    p.append("== lspci -k ==")
+    p.append(run(["lspci", "-k"]).rstrip())
+    p.append("")
+    p.append("== lsusb ==")
+    p.append(run(["lsusb"]).rstrip())
+    return "\n".join(p) + "\n"
+
+
+def cmd_drivers():
+    w = Gtk.Window(title=T("Drivers", "Драйверы"))
+    w.set_default_size(860, 600)
+    w.connect("destroy", Gtk.main_quit)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    box.set_border_width(8)
+    sw = Gtk.ScrolledWindow()
+    sw.set_vexpand(True)
+    tv = Gtk.TextView()
+    tv.set_editable(False)
+    tv.set_monospace(True)
+    tv.set_wrap_mode(Gtk.WrapMode.NONE)
+    tv.get_buffer().set_text(T("Collecting the list of devices...", "Собираю список устройств..."))
+    sw.add(tv)
+    box.pack_start(sw, True, True, 0)
+    bb = Gtk.Box(spacing=6)
+    ref = Gtk.Button.new_with_label(T("Refresh", "Обновить"))
+    cl = Gtk.Button.new_with_label(T("Close", "Закрыть"))
+    cl.connect("clicked", lambda b: w.destroy())
+
+    def fill(*_):
+        tv.get_buffer().set_text(report())
+
+    ref.connect("clicked", fill)
+    bb.pack_end(cl, False, False, 0)
+    bb.pack_end(ref, False, False, 0)
+    box.pack_start(bb, False, False, 0)
+    w.add(box)
+    w.show_all()
+    while Gtk.events_pending():
+        Gtk.main_iteration()
+    fill()
+    Gtk.main()
+    return 0
+
+
+def main():
+    cmds = {"app": cmd_app, "drivers": cmd_drivers, "shutdown": cmd_shutdown}
+    if len(sys.argv) != 2 or sys.argv[1] not in cmds:
+        sys.stderr.write("usage: dd-desktop app|drivers|shutdown\n")
+        return 2
+    return cmds[sys.argv[1]]()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
