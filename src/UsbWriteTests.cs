@@ -33,6 +33,8 @@ namespace DiskDuplicator
         public bool SkipZero = true;
         /// <summary>Called with each operation before it runs (the tests cancel or change things here).</summary>
         public Action<Op> OnOp;
+        /// <summary>The file system the "p2 root" reports (a real stick made by this program: exFAT).</summary>
+        public string P2FileSystem = "exFAT";
         FileStream fs;
         readonly long length;
         readonly HashSet<long> used = new HashSet<long>();
@@ -132,7 +134,8 @@ namespace DiskDuplicator
         {
             Record("p2root", offset, len, false);
             if (!Directory.Exists(P2Dir)) throw new UsbWriteException("nop2", L.T("usb.write.err.nop2"));
-            return new UsbP2Root(P2Dir, null);
+            // T-U19: as on a real stick, the root is a volume path (\\?\Volume{guid}\...), so the job uses it through UsbFs only.
+            return new UsbP2Root(UsbWriteTests.VolumePath(P2Dir), P2FileSystem);
         }
 
         public void Dispose()
@@ -191,6 +194,12 @@ namespace DiskDuplicator
         /// <summary>Writes head.bin, p1.img.gz (the raw image packed on the fly) and usb-manifest.json into dir; the pin matches.</summary>
         static Image MakeImage(string dir, byte[] head, long rawSize, int seed, int dataEvery, string tag)
         {
+            return MakeImage(dir, head, rawSize, seed, dataEvery, tag, false);
+        }
+
+        /// <summary>badRaw: the manifest names a wrong rawSha256 (the packed file itself matches it): the unpacked p1 fails its check at its end.</summary>
+        static Image MakeImage(string dir, byte[] head, long rawSize, int seed, int dataEvery, string tag, bool badRaw)
+        {
             Directory.CreateDirectory(dir);
             Image im = new Image();
             im.Dir = dir; im.Head = head; im.RawSize = rawSize; im.Tag = tag;
@@ -215,7 +224,7 @@ namespace DiskDuplicator
             string json = "{\"format\":1,\"base\":\"" + tag + "\",\"minApp\":\"2.6.0\",\"files\":[" +
                           "{\"role\":\"head\",\"name\":\"head.bin\",\"size\":" + head.Length + ",\"sha256\":\"" + UsbFetch.Sha256Hex(head) + "\"}," +
                           "{\"role\":\"p1\",\"name\":\"p1.img.gz\",\"size\":" + new FileInfo(gz).Length + ",\"sha256\":\"" + FileSha(gz) + "\",\"rawSize\":" + rawSize +
-                          ",\"rawSha256\":\"" + im.RawSha + "\"}]}";
+                          ",\"rawSha256\":\"" + (badRaw ? new string('0', 64) : im.RawSha) + "\"}]}";
             byte[] mb = Encoding.UTF8.GetBytes(json);
             File.WriteAllBytes(Path.Combine(dir, UsbFetch.ManifestName), mb);
             im.Pin = new UsbPin { Tag = tag, ManifestSha256 = UsbFetch.Sha256Hex(mb), UrlPrefix = UsbFetch.DownloadPrefix, AppVersion = "9.9.9" };
@@ -320,6 +329,13 @@ namespace DiskDuplicator
         }
 
         static string work, tempBase, prog, prog2;
+
+        /// <summary>The \\?\Volume{guid}\... path of a folder (what OpenP2Root of a real stick gives).</summary>
+        internal static string VolumePath(string dir)
+        {
+            using (Microsoft.Win32.SafeHandles.SafeFileHandle h = UsbFs.OpenRaw(dir, Native.FILE_READ_ATTRIBUTES, Native.SHARE_ALL, Native.OPEN_EXISTING, Native.FILE_FLAG_BACKUP_SEMANTICS, false))
+                return UsbFs.FinalPath(h) + "\\";
+        }
 
         sealed class Recorder
         {
@@ -436,6 +452,8 @@ namespace DiskDuplicator
                 UsbWriter.TestP1Bytes = SmallP1;
                 TUpdate(small2, head2, img, p2);
                 TUpdateProgram(img, p2);
+                TProgramRefusals(small, img, p2);
+                TUpdateBadP1(head, img, p2);
                 TForeign(small);
                 TCancel(small, small2, img, p2);
                 THeadChanged(small);
@@ -443,6 +461,8 @@ namespace DiskDuplicator
                 TVerifyFlip(small);
                 TIdentity(small);
                 TEligibility(small);
+                TProgramFile();
+                TFs();
             }
             catch (Exception ex)
             {
@@ -463,7 +483,8 @@ namespace DiskDuplicator
         {
             byte[] s0 = UsbPlan.BuildSector0(UsbPlanTests.TestHead(), 0x12345678, StickBytes / 512);
             Expect("inspect: zero sector 0 is blank", UsbStick.Inspect(new byte[512], StickBytes / 512, null, null).State == UsbStickState.Blank);
-            Expect("inspect: our table, p2 not visible: ours", UsbStick.Inspect(s0, StickBytes / 512, null, null).State == UsbStickState.Ours);
+            UsbStickInfo nv = UsbStick.Inspect(s0, StickBytes / 512, null, null);
+            Expect("inspect: our table, p2 not visible: unchecked (never ours), Finish offered", nv.State == UsbStickState.OursUnchecked && nv.CanUpdate && !nv.CanUpdateProgram && nv.Text.Length > 0);
             Expect("inspect: our table, p2 without a file system: no data", UsbStick.Inspect(s0, StickBytes / 512, null, false).State == UsbStickState.OursNoData);
             byte[] f = (byte[])s0.Clone();
             f[446 + 4] = 0x07;
@@ -481,6 +502,45 @@ namespace DiskDuplicator
             File.WriteAllText(Path.Combine(dd, UsbStick.Marker), "create\r\n");
             UsbStickInfo c = UsbStick.Inspect(s0, StickBytes / 512, root, true);
             Expect("inspect: marker create: incomplete, update offered", c.State == UsbStickState.OursIncomplete && c.CanUpdate && c.Text.Length > 0);
+
+            // T-U19 (F2, F8): the same through a volume path, read-only, capped, no links.
+            string vroot = VolumePath(root);
+            File.WriteAllText(Path.Combine(dd, UsbStick.Marker), "update\r\n");
+            Expect("inspect: through the volume path \\\\?\\Volume{guid}\\: marker update seen", vroot.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase) &&
+                   UsbStick.Inspect(s0, StickBytes / 512, vroot, true).State == UsbStickState.OursUpdateInterrupted, vroot);
+            File.WriteAllText(Path.Combine(dd, UsbStick.Marker), "program\r\n");
+            UsbStickInfo pi = UsbStick.Inspect(s0, StickBytes / 512, vroot, true);
+            Expect("inspect: marker program: program update incomplete, the program may be updated again", pi.State == UsbStickState.OursProgramIncomplete && pi.CanUpdateProgram && pi.Text.Length > 0);
+            File.Delete(Path.Combine(dd, UsbStick.Marker));
+            Expect("inspect: through the volume path, no marker: ours", UsbStick.Inspect(s0, StickBytes / 512, vroot, true).State == UsbStickState.Ours);
+            File.WriteAllText(Path.Combine(dd, UsbStick.Marker), "update" + new string(' ', 5000) + "\r\n");
+            Expect("inspect: a marker over 4 KB counts as an unfinished create", UsbStick.Inspect(s0, StickBytes / 512, vroot, true).State == UsbStickState.OursIncomplete);
+            File.Delete(Path.Combine(dd, UsbStick.Marker));
+            string sj = Path.Combine(dd, UsbStick.StickJson);
+            File.WriteAllText(sj, "{\"format\":1,\"base\":\"base-1\",\"pad\":\"" + new string('x', 5000) + "\"}");
+            Expect("inspect: a stick.json over 4 KB is not used: incomplete", UsbStick.Inspect(s0, StickBytes / 512, vroot, true).State == UsbStickState.OursIncomplete);
+            File.Delete(sj);
+            string elsewhere = Path.Combine(work, "inspect-elsewhere");
+            Directory.CreateDirectory(elsewhere);
+            Directory.CreateDirectory(Path.Combine(elsewhere, "j"));
+            Expect("inspect: a link (junction) in the place of stick.json is refused: unchecked", MakeJunction(sj, Path.Combine(elsewhere, "j")) &&
+                   UsbStick.Inspect(s0, StickBytes / 512, vroot, true).State == UsbStickState.OursUnchecked);
+            Directory.Delete(sj, false);
+            Directory.Delete(dd, true);
+            Directory.CreateDirectory(Path.Combine(elsewhere, "dd"));
+            File.WriteAllText(Path.Combine(elsewhere, "dd", UsbStick.StickJson), UsbJob.StickJson("en", "base-1", "2.6.0", "2026-12-15T00:00:00Z"));
+            Expect("inspect: a junction in the place of the DiskDuplicator folder is refused: unchecked", MakeJunction(dd, Path.Combine(elsewhere, "dd")) &&
+                   UsbStick.Inspect(s0, StickBytes / 512, vroot, true).State == UsbStickState.OursUnchecked);
+            Directory.Delete(dd, false);
+        }
+
+        /// <summary>A junction at link to the folder target (no administrator rights needed). True when it was made.</summary>
+        static bool MakeJunction(string link, string target)
+        {
+            ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", "/c mklink /J \"" + link + "\" \"" + target + "\"");
+            psi.CreateNoWindow = true; psi.UseShellExecute = false; psi.RedirectStandardOutput = true;
+            using (Process p = Process.Start(psi)) { p.StandardOutput.ReadToEnd(); p.WaitForExit(); }
+            return Directory.Exists(link) && (File.GetAttributes(link) & FileAttributes.ReparsePoint) != 0;
         }
 
         /// <summary>The one full 2 GiB pass: a new stick through the whole job, offline, then every byte that matters checked.</summary>
@@ -591,6 +651,17 @@ namespace DiskDuplicator
                 if (o.Offset + o.Length > UsbPlan.P2Offset) beyond++;
             }
             Expect("update: identity checked before the first write, p1 locked, properties updated after the last write", idBefore >= 0 && idBefore < firstWrite && lockOk == 1 && props > lastWrite);
+            int lastP1 = -1, gapAt = -1, bootAt = -1;
+            for (int i = 0; i < dev.Ops.Count; i++)
+            {
+                UsbFileDevice.Op o = dev.Ops[i];
+                if (o.Kind != "write") continue;
+                if (o.Offset >= UsbPlan.P1Offset) lastP1 = i;
+                if (o.Offset == 512) gapAt = i;
+                if (o.Offset == 0) bootAt = i;
+            }
+            Expect("update: p1 is written first, then the gap, then the boot code (T-U19)", lastP1 >= 0 && lastP1 < gapAt && gapAt < bootAt && firstWrite == dev.Ops.FindIndex(delegate(UsbFileDevice.Op x) { return x.Kind == "write"; }) &&
+                   dev.Ops[firstWrite].Offset == UsbPlan.P1Offset);
             Expect("update: no format, no write into p2", beyond == 0);
             Expect("update: user files, firmware and logs survive", File.Exists(Path.Combine(p2, @"keep\photo.txt")) && File.Exists(Path.Combine(dd, @"drivers\firmware\fw.bin")) && File.Exists(Path.Combine(dd, @"logs\run.log")));
             UsbStickInfo si = InspectFile(img, p2, true);
@@ -617,6 +688,84 @@ namespace DiskDuplicator
                    FileSha(Path.Combine(dd, "DiskDuplicator.exe")) == FileSha(prog2) && si.App == "7.7.9" && si.Base == old.Base && si.Created == old.Created, si.App + " " + si.Base);
             Expect("program update: drivers, logs, README and user files kept", File.Exists(Path.Combine(dd, @"drivers\firmware\fw.bin")) && File.Exists(Path.Combine(dd, @"logs\run.log")) &&
                    FileSha(Path.Combine(dd, @"drivers\README.txt")) == readme && File.Exists(Path.Combine(p2, @"keep\photo.txt")));
+            Expect("program update: no marker and no temporary file left, the stick is ours", !File.Exists(Path.Combine(dd, UsbStick.Marker)) &&
+                   Directory.GetFiles(p2, "*.tmp", SearchOption.AllDirectories).Length == 0 && si.State == UsbStickState.Ours && r.Left == UsbStickState.Ours);
+        }
+
+        /// <summary>T-U19 (F2, F7, F8, F9): when only the program may be updated, p2 checks, links on p2, and what a half-way failure leaves.</summary>
+        static void TProgramRefusals(Image small, string img, string p2)
+        {
+            string dd = Path.Combine(p2, UsbStick.Folder);
+            string exeSha = FileSha(Path.Combine(dd, "DiskDuplicator.exe"));
+
+            // An unfinished update of the system: only Finish may continue it.
+            File.WriteAllText(Path.Combine(dd, UsbStick.Marker), "update\r\n");
+            UsbFileDevice dev = UsbFileDevice.Reopen(img, p2, Id("USBTEST1"));
+            UsbJobResult r = Job(UsbJobMode.UpdateProgram, dev, null, null, prog, "7.7.10", null, null).Run(CancellationToken.None);
+            Expect("program update refused when the marker shows an unfinished update: nothing changed", r.Outcome == UsbJobOutcome.Failed && r.Code == "unfinished" &&
+                   r.Left == UsbStickState.Unchanged && FileSha(Path.Combine(dd, "DiskDuplicator.exe")) == exeSha && File.ReadAllText(Path.Combine(dd, UsbStick.Marker)).StartsWith("update"), Res(r));
+            File.WriteAllText(Path.Combine(dd, UsbStick.Marker), "create\r\n");
+            dev = UsbFileDevice.Reopen(img, p2, Id("USBTEST1"));
+            r = Job(UsbJobMode.UpdateProgram, dev, null, null, prog, "7.7.10", null, null).Run(CancellationToken.None);
+            Expect("program update refused when the marker shows an unfinished create", r.Outcome == UsbJobOutcome.Failed && r.Code == "unfinished" && FileSha(Path.Combine(dd, "DiskDuplicator.exe")) == exeSha, Res(r));
+            File.Delete(Path.Combine(dd, UsbStick.Marker));
+
+            // p2 that is not exFAT: both update modes refuse before anything changes.
+            dev = UsbFileDevice.Reopen(img, p2, Id("USBTEST1"));
+            dev.P2FileSystem = "NTFS";
+            r = Job(UsbJobMode.UpdateProgram, dev, null, null, prog, "7.7.10", null, null).Run(CancellationToken.None);
+            Expect("program update refused on a p2 that is not exFAT", r.Outcome == UsbJobOutcome.Failed && r.Code == "p2fs" && r.Left == UsbStickState.Unchanged &&
+                   FileSha(Path.Combine(dd, "DiskDuplicator.exe")) == exeSha, Res(r));
+            byte[] s0 = ReadFile(img, 0, 512);
+            dev = UsbFileDevice.Reopen(img, p2, Id("USBTEST1"));
+            dev.P2FileSystem = "FAT32";
+            r = Job(UsbJobMode.UpdateSystem, dev, small, null, prog, "7.7.10", null, null).Run(CancellationToken.None);
+            Expect("system update refused on a p2 that is not exFAT, before any raw write or marker", r.Outcome == UsbJobOutcome.Failed && r.Code == "p2fs" &&
+                   Writes(dev) == 0 && r.Left == UsbStickState.Unchanged && !File.Exists(Path.Combine(dd, UsbStick.Marker)) && Same(ReadFile(img, 0, 512), 0, s0, 0, 512), Res(r));
+
+            // A link on p2 is refused (the job uses the volume path, never follows a link).
+            string outside = Path.Combine(work, "p2-outside");
+            Directory.CreateDirectory(outside);
+            Directory.Move(Path.Combine(dd, "logs"), Path.Combine(work, "logs-saved"));
+            MakeJunction(Path.Combine(dd, "logs"), outside);
+            dev = UsbFileDevice.Reopen(img, p2, Id("USBTEST1"));
+            r = Job(UsbJobMode.UpdateProgram, dev, null, null, prog, "7.7.11", null, null).Run(CancellationToken.None);
+            Expect("program update: a junction on p2 is refused (reparse), nothing written through it; the half-way state is told, not unchanged",
+                   r.Outcome == UsbJobOutcome.Failed && r.Code == "reparse" && r.Left == UsbStickState.OursProgramIncomplete && Directory.GetFileSystemEntries(outside).Length == 0 &&
+                   InspectFile(img, p2, true).State == UsbStickState.OursProgramIncomplete, Res(r));
+            Directory.Delete(Path.Combine(dd, "logs"), false);
+            Directory.Move(Path.Combine(work, "logs-saved"), Path.Combine(dd, "logs"));
+
+            // A failure half way: DiskDuplicator.exe cannot be put in place (a folder with content blocks its temporary name).
+            string block = Path.Combine(dd, "DiskDuplicator.exe.tmp");
+            Directory.CreateDirectory(block); File.WriteAllText(Path.Combine(block, "x"), "x");
+            dev = UsbFileDevice.Reopen(img, p2, Id("USBTEST1"));
+            r = Job(UsbJobMode.UpdateProgram, dev, null, null, prog, "7.7.12", null, null).Run(CancellationToken.None);
+            Expect("program update failing half way: left = program update incomplete (not unchanged), marker program",
+                   r.Outcome == UsbJobOutcome.Failed && r.Code == "copy" && r.Left == UsbStickState.OursProgramIncomplete &&
+                   File.ReadAllText(Path.Combine(dd, UsbStick.Marker)).StartsWith("program") && InspectFile(img, p2, true).CanUpdateProgram, Res(r));
+            Directory.Delete(block, true);
+            dev = UsbFileDevice.Reopen(img, p2, Id("USBTEST1"));
+            r = Job(UsbJobMode.UpdateProgram, dev, null, null, prog2, "7.7.13", null, null).Run(CancellationToken.None);
+            Expect("program update again after a half-way failure: ours, marker gone", r.Outcome == UsbJobOutcome.Success && InspectFile(img, p2, true).State == UsbStickState.Ours &&
+                   FileSha(Path.Combine(dd, "DiskDuplicator.exe")) == FileSha(prog2), Res(r));
+        }
+
+        /// <summary>T-U19 (F4): an update whose p1 fails its check is stopped before the gap and the boot code change.</summary>
+        static void TUpdateBadP1(byte[] head, string img, string p2)
+        {
+            byte[] head3 = UsbPlanTests.TestHead();
+            for (int i = 0; i < 0x50; i++) head3[i] ^= 0x5C;
+            head3[512 + 100] ^= 0x21;
+            Image bad = MakeImage(Path.Combine(work, "badraw"), head3, SmallP1, 14, 1, "base-3", true);
+            byte[] s0Before = ReadFile(img, 0, 512), gapBefore = ReadFile(img, 512, UsbPlan.HeadBytes - 512);
+            UsbFileDevice dev = UsbFileDevice.Reopen(img, p2, Id("USBTEST1"));
+            UsbJobResult r = Job(UsbJobMode.UpdateSystem, dev, bad, null, prog, "7.9.0", null, null).Run(CancellationToken.None);
+            UsbStickInfo si = InspectFile(img, p2, true);
+            Expect("update with a bad p1: refused at the end of p1, boot code and gap unchanged, marker still says update",
+                   r.Outcome == UsbJobOutcome.Failed && (r.Code == "raw" || r.Code == "p1") && r.FailedStep == UsbJobStep.WriteSystem &&
+                   Same(ReadFile(img, 0, 512), 0, s0Before, 0, 512) && Same(ReadFile(img, 512, UsbPlan.HeadBytes - 512), 0, gapBefore, 0, gapBefore.Length) &&
+                   r.Left == UsbStickState.OursUpdateInterrupted && si.State == UsbStickState.OursUpdateInterrupted, Res(r) + " inspect " + si.State);
         }
 
         static byte[] ForeignMbr()
@@ -727,40 +876,62 @@ namespace DiskDuplicator
                    RangeSha(mainImg, UsbPlan.P1Offset, SmallP1) == small2.RawSha, Res(r));
         }
 
+        static bool TryFlip(string path, long at)
+        {
+            try { FlipFileByte(path, at); return true; }
+            catch (IOException) { return false; }
+        }
+
         static void THeadChanged(Image small)
         {
-            string img = Path.Combine(work, "h.img");
-            UsbFileDevice dev = UsbFileDevice.Create(img, StickBytes, Path.Combine(work, "h-p2"), Id("USBTEST1"));
+            // T-U19 (F4): from the check on, head.bin is held deny-write, so it cannot be changed; the job writes what was checked.
+            string img = Path.Combine(work, "h.img"), p2 = Path.Combine(work, "h-p2");
+            UsbFileDevice dev = UsbFileDevice.Create(img, StickBytes, p2, Id("USBTEST1"));
             Recorder rec = new Recorder();
-            bool flipped = false;
+            int tried = 0, changed = 0;
             rec.AfterEnd = delegate(UsbJobStep s, UsbStepEnd e)
             {
                 if (s != UsbJobStep.CheckImage || e != UsbStepEnd.Done) return;
-                foreach (string d in Directory.GetDirectories(UsbTemp.RootOf(tempBase), "usb-*")) { FlipFileByte(Path.Combine(d, "head.bin"), 1000); flipped = true; }
+                foreach (string d in Directory.GetDirectories(UsbTemp.RootOf(tempBase), "usb-*"))
+                {
+                    tried++;
+                    if (TryFlip(Path.Combine(d, "head.bin"), 1000)) changed++;
+                    if (TryFlip(Path.Combine(d, "p1.img.gz"), 100)) changed++;
+                }
             };
             UsbJobResult r = Job(UsbJobMode.Create, dev, null, small, prog, "7.7.7", rec, null).Run(CancellationToken.None);
-            Expect("head.bin changed after the check: refused before any write or lock", flipped && r.Outcome == UsbJobOutcome.Failed && r.Code == "head" &&
-                   Writes(dev) == 0 && Count(dev, "lock") == 0 && r.Left == UsbStickState.Unchanged, Res(r));
-            Expect("head.bin changed: the download folder is removed after the failure", UsbDirs() == 0);
+            Expect("head.bin and p1.img.gz cannot be changed after the check (held deny-write); the job writes the checked bytes",
+                   tried == 1 && changed == 0 && r.Outcome == UsbJobOutcome.Success && Same(ReadFile(img, 512, UsbPlan.HeadBytes - 512), 0, small.Head, 512, UsbPlan.HeadBytes - 512) &&
+                   RangeSha(img, UsbPlan.P1Offset, SmallP1) == small.RawSha, Res(r) + " tried " + tried + " changed " + changed);
+            Expect("head.bin held: the download folder is removed at the end", UsbDirs() == 0);
             File.Delete(img);
+
+            // A set that is not held yet is held and hashed again when the writer loads it: a head.bin changed before that is refused.
+            string copy = Path.Combine(work, "hc");
+            Directory.CreateDirectory(copy);
+            foreach (string f in Directory.GetFiles(small.Dir)) File.Copy(f, Path.Combine(copy, Path.GetFileName(f)));
+            UsbFetchOptions fo = new UsbFetchOptions(); fo.Pin = small.Pin;
+            string code = null;
+            using (UsbImageSet set = UsbFetch.OpenOffline(fo, copy))
+            {
+                set.Release();
+                FlipFileByte(Path.Combine(copy, "head.bin"), 1000);
+                try { UsbSource.Load(set); }
+                catch (UsbWriteException ex) { code = ex.Code; }
+                Expect("head.bin changed while not held: refused by the writer (head), nothing held", code == "head" && !set.Held, code);
+            }
         }
 
         static void TDamagedP1(Image small)
         {
-            string copy = Path.Combine(work, "dmg");
-            Directory.CreateDirectory(copy);
-            foreach (string f in Directory.GetFiles(small.Dir)) File.Copy(f, Path.Combine(copy, Path.GetFileName(f)));
-            Image im = new Image();
-            im.Dir = copy; im.Pin = small.Pin; im.RawSha = small.RawSha;
+            // The packed file matches the manifest, but the unpacked p1 does not match its rawSha256: found at the end of the p1 stream.
+            Image im = MakeImage(Path.Combine(work, "dmg"), small.Head, SmallP1, 15, 1, "base-1", true);
             string img = Path.Combine(work, "d.img");
             UsbFileDevice dev = UsbFileDevice.Create(img, StickBytes, Path.Combine(work, "d-p2"), Id("USBTEST1"));
-            Recorder rec = new Recorder();
-            string gz = Path.Combine(copy, "p1.img.gz");
-            rec.AfterEnd = delegate(UsbJobStep s, UsbStepEnd e) { if (s == UsbJobStep.CheckImage && e == UsbStepEnd.Done) FlipFileByte(gz, new FileInfo(gz).Length / 2); };
-            UsbJobResult r = Job(UsbJobMode.Create, dev, im, null, prog, "7.7.7", rec, null).Run(CancellationToken.None);
+            UsbJobResult r = Job(UsbJobMode.Create, dev, im, null, prog, "7.7.7", null, null).Run(CancellationToken.None);
             Expect("damaged p1 stream: the write fails (raw), LBA 0 left zero, no table, nothing formatted", r.Outcome == UsbJobOutcome.Failed && (r.Code == "raw" || r.Code == "p1") &&
                    r.Left == UsbStickState.Blank && AllZero(ReadFile(img, 0, 512)) && Count(dev, "format") == 0, Res(r));
-            Expect("damaged p1 stream: the offline files are kept", File.Exists(gz) && File.Exists(Path.Combine(copy, "head.bin")) && File.Exists(Path.Combine(copy, UsbFetch.ManifestName)));
+            Expect("damaged p1 stream: the offline files are kept", File.Exists(Path.Combine(im.Dir, "p1.img.gz")) && File.Exists(Path.Combine(im.Dir, "head.bin")) && File.Exists(Path.Combine(im.Dir, UsbFetch.ManifestName)));
             File.Delete(img);
         }
 
@@ -824,6 +995,87 @@ namespace DiskDuplicator
             Expect("eligibility: checked again right before writing (a page file appeared): refused, nothing written", calls == 2 && r.Outcome == UsbJobOutcome.Failed &&
                    r.Code == "eligibility" && r.FailedStep == UsbJobStep.Prepare && Writes(dev) == 0 && Count(dev, "lock") == 0 && r.Error.Contains("pagefile"), Res(r));
             File.Delete(img);
+        }
+
+        /// <summary>T-U19 (F6): the program copied to the stick is read from a handle held since the start, or checked against its first hash.</summary>
+        static void TProgramFile()
+        {
+            string exe = Path.Combine(work, "held.exe");
+            byte[] a = new byte[70000]; new Random(8).NextBytes(a);
+            File.WriteAllBytes(exe, a);
+            using (UsbProgramFile pf = UsbProgramFile.Open(exe, true))
+            {
+                bool writeRefused = false;
+                try { File.WriteAllBytes(exe, new byte[10]); }
+                catch (IOException) { writeRefused = true; }
+                Expect("program file: held, nobody can write it", pf.IsHeld && writeRefused);
+                // The updater renames the running exe: allowed; the handle still reads the program that was started.
+                File.Move(exe, exe + ".old");
+                File.WriteAllBytes(exe, new byte[10]);
+                byte[] got = pf.ReadAll();
+                Expect("program file: renamed and replaced at its path: the held bytes are copied", got.Length == a.Length && Same(got, 0, a, 0, a.Length));
+            }
+            File.Delete(exe); File.Delete(exe + ".old");
+            File.WriteAllBytes(exe, a);
+            UsbProgramFile un = UsbProgramFile.Open(exe, false);
+            Expect("program file not held: the same bytes pass the hash taken at the start", !un.IsHeld && un.ReadAll().Length == a.Length);
+            a[5] ^= 1; File.WriteAllBytes(exe, a);
+            string code = null;
+            try { un.ReadAll(); }
+            catch (UsbWriteException ex) { code = ex.Code; }
+            Expect("program file not held and changed since the start: refused (program)", code == "program", code);
+            un.Dispose();
+            File.Delete(exe);
+        }
+
+        /// <summary>T-U19 (F7, F9): p2 files through UsbFs: unbuffered read-back, atomic replace, no links.</summary>
+        static void TFs()
+        {
+            string d = Path.Combine(work, "fs");
+            Directory.CreateDirectory(d);
+            string vd = VolumePath(d);
+            bool ok = true;
+            foreach (int n in new int[] { 0, 1, 511, 4095, 4096, 4097, (1 << 20) - 1, 1 << 20, (1 << 20) + 3, 3 * (1 << 20) + 5 })
+            {
+                byte[] b = new byte[n]; new Random(n).NextBytes(b);
+                string f = UsbFs.Join(vd, "f" + n + ".bin");
+                UsbFs.WriteReplace(f, b, CancellationToken.None);
+                byte[] back = File.ReadAllBytes(Path.Combine(d, "f" + n + ".bin"));
+                if (back.Length != n || !Same(back, 0, b, 0, n) || !UsbFs.ReadBackEquals(f, b, CancellationToken.None)) ok = false;
+                if (n > 0)
+                {
+                    byte[] other = (byte[])b.Clone(); other[n - 1] ^= 1;
+                    if (UsbFs.ReadBackEquals(f, other, CancellationToken.None)) ok = false;
+                }
+                byte[] longer = new byte[n + 1]; Buffer.BlockCopy(b, 0, longer, 0, n);
+                if (UsbFs.ReadBackEquals(f, longer, CancellationToken.None)) ok = false;
+            }
+            Expect("fs: files written through the volume path, read back unbuffered and compared (sizes 0 .. 3 MiB + 5, aligned and not)", ok);
+            string t = UsbFs.Join(vd, "t.bin");
+            UsbFs.WriteReplace(t, new byte[] { 1, 2, 3 }, CancellationToken.None);
+            File.SetAttributes(Path.Combine(d, "t.bin"), FileAttributes.ReadOnly);
+            File.WriteAllText(Path.Combine(d, "t.bin.tmp"), "stale");
+            UsbFs.WriteReplace(t, new byte[] { 4, 5 }, CancellationToken.None);
+            byte[] tb = File.ReadAllBytes(Path.Combine(d, "t.bin"));
+            Expect("fs: replace over an existing (read-only) file, a stale .tmp removed first, no .tmp left", tb.Length == 2 && tb[0] == 4 && !File.Exists(Path.Combine(d, "t.bin.tmp")));
+            string outside = Path.Combine(work, "fs-outside");
+            Directory.CreateDirectory(outside);
+            MakeJunction(Path.Combine(d, "j"), outside);
+            string code = null;
+            try { UsbFs.EnsureDir(UsbFs.Join(vd, "j")); }
+            catch (UsbWriteException ex) { code = ex.Code; }
+            string code2 = null;
+            try { UsbFs.WriteReplace(UsbFs.Join(vd, "j"), new byte[] { 1 }, CancellationToken.None); }
+            catch (UsbWriteException ex) { code2 = ex.Code; }
+            catch (Exception ex) { code2 = ex.GetType().Name; }
+            Expect("fs: a junction is refused as a folder (reparse) and is not replaced; its target stays empty",
+                   code == "reparse" && code2 == "reparse" && Directory.Exists(Path.Combine(d, "j")) && Directory.GetFileSystemEntries(outside).Length == 0, code + " " + code2);
+            UsbFs.Delete(UsbFs.Join(vd, "j"));
+            Expect("fs: deleting a junction removes the link only", !Directory.Exists(Path.Combine(d, "j")) && Directory.Exists(outside));
+            bool tooBig;
+            File.WriteAllBytes(Path.Combine(d, "big.json"), new byte[UsbStick.MaxSmallFile + 1]);
+            Expect("fs: small reads are capped", UsbFs.ReadSmall(UsbFs.Join(vd, "big.json"), UsbStick.MaxSmallFile, out tooBig) == null && tooBig &&
+                   UsbFs.ReadSmall(UsbFs.Join(vd, "none.json"), UsbStick.MaxSmallFile, out tooBig) == null && !tooBig);
         }
 
         // ------------------------------------------------------------------ the benchmark

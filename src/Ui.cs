@@ -1196,7 +1196,7 @@ namespace DiskDuplicator
 
         void StartJob(JobSpec spec)
         {
-            if (updating || running) return;        // an update is being installed (or a job is already running): never start in between
+            if (updating || running || usbRunning) return;        // an update is being installed (or a job or a boot stick job is already running): never start in between
             setupPanel.Visibility = Visibility.Collapsed;
             runPanel.Visibility = Visibility.Visible;
             SetNavEnabled(false);

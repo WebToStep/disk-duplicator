@@ -1013,6 +1013,12 @@ namespace DiskDuplicator
             A("usb.fetch.log.ok", "{0} downloaded and verified", "{0} загружен и проверен");
             A("usb.fetch.log.check", "Checking {0}", "Проверка {0}");
             A("usb.fetch.log.stale", "Removed a leftover temporary folder {0}", "Удалена оставшаяся временная папка {0}");
+            A("usb.fetch.log.left", "The temporary folder {0} was not removed completely: {1}", "Временная папка {0} удалена не полностью: {1}");
+            A("usb.fetch.left.notempty", "{0} is a subfolder with content, which the program does not create, so it was not entered",
+                                         "{0} — вложенная папка с содержимым; программа таких не создаёт, поэтому в неё не заходила");
+            A("usb.fetch.left.moved", "{0} does not lie in the folder itself, so it was not deleted", "{0} находится не в самой папке, поэтому не удалён");
+            A("usb.fetch.log.foreign", "The leftover temporary folder {0} belongs to another account, so it was not removed",
+                                       "Оставшаяся временная папка {0} принадлежит другой учётной записи, поэтому не удалена");
         }
 
         // ---------------------------------------------------------------- Bootable USB drive: choice of the drive, layout (T-U12)
@@ -1102,6 +1108,10 @@ namespace DiskDuplicator
             A("usb.job.err.notours", "Disk {0} is not a bootable drive made by this program, so it cannot be updated: {1}",
                                      "Диск {0} не является загрузочной флешкой этой программы, поэтому обновить его нельзя: {1}");
             A("usb.job.err.eligibility", "Nothing will be written to disk {0}: {1}", "Запись на диск {0} не выполняется: {1}");
+            A("usb.job.err.unfinished", "Creating or updating the system on this drive did not finish, so only the program cannot be updated. Choose Finish in the list of drives.",
+                                        "Создание или обновление системы на этой флешке не завершено, поэтому обновить только программу нельзя. Выберите «Завершить» в списке флешек.");
+            A("usb.job.err.unchecked", "The data partition of the drive could not be checked, so only the program cannot be updated. Choose Finish in the list of drives.",
+                                       "Не удалось проверить раздел данных флешки, поэтому обновить только программу нельзя. Выберите «Завершить» в списке флешек.");
             // what the drive holds (after an interruption, and for the choice screen)
             A("usb.write.state.unchanged", "Nothing on the drive was changed.", "На флешке ничего не изменено.");
             A("usb.write.state.unknown", "The first sector of the drive could not be read.", "Не удалось прочитать первый сектор флешки.");
@@ -1116,6 +1126,10 @@ namespace DiskDuplicator
                                             "Создание этой загрузочной флешки не завершено: не хватает программы или итоговой проверки. Выберите «Завершить» в списке флешек, чтобы закончить.");
             A("usb.write.state.updateinterrupted", "The update of the system on this drive did not finish. Your files on the drive are intact, but the drive may not start a computer (computers in BIOS mode certainly will not start from it) until it is finished. Choose Finish in the list of drives to complete it.",
                                                    "Обновление системы на этой флешке не завершено. Ваши файлы на флешке целы, но компьютер с неё может не загрузиться (компьютеры в режиме BIOS точно не загрузятся) — пока обновление не завершено. Выберите «Завершить» в списке флешек, чтобы закончить.");
+            A("usb.write.state.unchecked", "This is a bootable drive made by Disk Duplicator, but its data partition could not be checked, so it may be unfinished. Choose Finish in the list of drives to make sure it is complete.",
+                                           "Это загрузочная флешка Disk Duplicator, но её раздел данных проверить не удалось, поэтому она может быть не завершена. Выберите «Завершить» в списке флешек, чтобы убедиться, что она готова.");
+            A("usb.write.state.programincomplete", "Updating the program on this drive did not finish: the program files on it may not match each other. The system on the drive is intact. Update the program again.",
+                                                   "Обновление программы на этой флешке не завершено: файлы программы на ней могут не соответствовать друг другу. Система на флешке цела. Обновите программу ещё раз.");
             // writer errors
             A("usb.write.err.sector", "{0} uses {1}-byte sectors; a bootable drive needs 512-byte sectors.", "У накопителя {0} секторы по {1} байт, а для загрузочной флешки нужны секторы по 512 байт.");
             A("usb.write.err.size", "The size of the drive changed since it was checked. Nothing was written.", "Объём флешки изменился после проверки. Ничего не записано.");
@@ -1141,7 +1155,11 @@ namespace DiskDuplicator
             A("usb.write.err.volmismatch", "The volume Windows shows for the data partition does not match its place on the drive, so it was not touched.",
                                            "Том, который Windows показывает для раздела данных, не совпадает с его положением на флешке, поэтому он не изменён.");
             A("usb.write.err.format", "Windows could not format the data partition (result {0}).", "Windows не смогла отформатировать раздел данных (результат {0}).");
-            A("usb.write.err.noletter", "There is no free drive letter for the data partition of the drive.", "Нет свободной буквы диска для раздела данных флешки.");
+            A("usb.write.err.p2fs", "The data partition of the drive is not exFAT ({0}), so it is not the one this program made. Nothing was changed. Create the bootable drive again.",
+                                    "Раздел данных флешки не exFAT ({0}), значит, его создала не эта программа. Ничего не изменено. Создайте загрузочную флешку заново.");
+            A("usb.write.err.reparse", "{0} on the drive is a link (a reparse point), so it was not used.", "{0} на флешке является ссылкой (точкой повторной обработки), поэтому не использован.");
+            A("usb.write.err.program", "The program file changed after the program started, so it was not copied to the drive. Start the program again.",
+                                       "Файл программы изменился после её запуска, поэтому он не скопирован на флешку. Запустите программу заново.");
             A("usb.write.err.copy", "Could not write {0} to the drive: {1}", "Не удалось записать {0} на флешку: {1}");
             A("usb.write.err.copyverify", "{0} read back from the drive differs from what was written. The drive may be faulty.",
                                           "{0}, прочитанный с флешки, отличается от записанного. Возможно, флешка неисправна.");
@@ -1161,8 +1179,6 @@ namespace DiskDuplicator
             A("usb.write.log.formatted", "The data partition is formatted", "Раздел данных отформатирован");
             A("usb.write.log.verify", "Reading the system partition back ({0})", "Чтение системного раздела для проверки ({0})");
             A("usb.write.log.verified", "The system on the drive matches the image", "Система на флешке совпадает с образом");
-            A("usb.write.log.letter", "Temporary drive letter {0} given to the data partition", "Разделу данных временно назначена буква {0}");
-            A("usb.write.log.unletter", "Temporary drive letter {0} removed", "Временная буква {0} снята");
             // DiskDuplicator\drivers\README.txt on the drive: always in both languages, so the same text in both columns
             const string readme =
                 "Drivers for the Disk Duplicator boot system\n" +

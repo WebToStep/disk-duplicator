@@ -208,7 +208,7 @@ namespace DiskDuplicator
             usbCards.Clear();
             usbCards.AddRange(cards);
             bool keep = false;
-            foreach (UsbCard c in usbCards) if (c.Disk.Number == usbSelDisk && c.Suitable && c.Info != null && c.Info.State == UsbStickState.Ours) keep = true;
+            foreach (UsbCard c in usbCards) if (c.Disk.Number == usbSelDisk && c.Suitable && c.Info != null && c.Info.CanUpdateProgram) keep = true;
             if (!keep) usbSelDisk = -1;
             RenderUsb();
         }
@@ -299,9 +299,9 @@ namespace DiskDuplicator
                 text.Children.Add(UsbLine(info.Text, st == UsbStickState.OursNoData ? "Warn" : "Muted", 12.5, false));
                 AddUsbAction(g, UsbButton(L.T("usb.ui.btn.create"), true), delegate { AskUsbCreate(c); });
             }
-            else if (st == UsbStickState.Ours)
+            else if (st == UsbStickState.Ours || st == UsbStickState.OursProgramIncomplete)
             {
-                text.Children.Add(UsbLine(info.Text, "Muted", 12.5, false));
+                text.Children.Add(UsbLine(info.Text, st == UsbStickState.Ours ? "Muted" : "Warn", 12.5, false));
                 string line = UsbInfoLine(info);
                 if (line.Length > 0) text.Children.Add(UsbLine(line, "Muted", 12, true));
                 Button u = UsbButton(L.T("usb.ui.btn.update"), !selected);
@@ -314,7 +314,7 @@ namespace DiskDuplicator
                     outer.Children.Add(UsbOption(L.T("usb.ui.upd.system"), L.T("usb.ui.upd.system.hint"), false, delegate { AskUsbSystem(c, false); }));
                 }
             }
-            else if (st == UsbStickState.OursIncomplete || st == UsbStickState.OursUpdateInterrupted)
+            else if (st == UsbStickState.OursIncomplete || st == UsbStickState.OursUpdateInterrupted || st == UsbStickState.OursUnchecked)
             {
                 text.Children.Add(UsbLine(info.Text, "Warn", 12.5, false));
                 string line = UsbInfoLine(info);
@@ -481,7 +481,8 @@ namespace DiskDuplicator
 
         void StartUsbJob(UsbJobSpec spec)
         {
-            if (updating || running || usbRunning) return;
+            // F3, F10 (T-U19): never alongside another job, a backup waiting for its size estimate, an update, or in a screenshot.
+            if (updating || running || startWait || usbRunning || Program.Demo) return;
             // The Partitions page may still be reading the disks: not alongside a job (as for the other jobs).
             if (PartsReading) { ShowUsbNote(L.T("val.partsbusy")); return; }
             usbSpec = spec; usbResult = null; usbStopping = false; usbClosePending = false;
@@ -710,6 +711,7 @@ namespace DiskDuplicator
             if (f == null) return;
             usbTempBase = f;
             usbSpec.TempBase = f;
+            UsbStartup.SaveTempBase(f);         // the next start removes what a crash may leave there
             StartUsbJob(usbSpec);
         }
 
@@ -861,7 +863,7 @@ namespace DiskDuplicator
                 if (!cancelled && !string.IsNullOrEmpty(r.Error)) s.Children.Add(UsbPara(r.Error, "Text", 13, false));
                 s.Children.Add(UsbPara(L.T("usb.ui.left.title"), "Muted", 12, false));
                 s.Children.Add(UsbPara(UsbStick.StateText(r.Left), "Text", 12.5, false));
-                bool again = r.Left == UsbStickState.Unchanged || r.Left == UsbStickState.Ours;
+                bool again = r.Left == UsbStickState.Unchanged || r.Left == UsbStickState.Ours || r.Left == UsbStickState.OursProgramIncomplete;
                 string tail = r.Code == "space" ? L.T("usb.ui.space.hint") : again ? L.T("usb.ui.again") : null;
                 if (tail != null) s.Children.Add(UsbPara(tail, "Muted", 12.5, false));
                 TextBlock tmp = UsbPara(L.T(UsbOffline ? "usb.ui.done.offline" : "usb.ui.done.temp"), "Muted", 12, false);
