@@ -303,6 +303,8 @@
 | T-U20 | Opus | APPROVED; ветка `stage2/platform-layer` (`1d3d171`), слияние после выхода 2.6.0 |
 | T-U21 | Opus | APPROVED; `stage2/platform-layer` → `b101bfd` |
 | T-U22 | Opus | APPROVED; `stage2/platform-layer` → `1c6ef51` |
+| T-U23 | Sonnet | в работе (Docker): самотесты под Mono, командная строка, JSON без System.Web.Extensions, скорость сжатия |
+| T-U24 | Opus | в работе (без Docker): `Features.cs`, тест паритета, правило в `ORCHESTRATION.md` |
 
 ### T-U20 — слой платформы `IPlatform` и `Platform.Windows`
 
