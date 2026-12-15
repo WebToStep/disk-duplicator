@@ -568,6 +568,7 @@ namespace DiskDuplicator
             AddPartStrings();
             AddUsbFetchStrings();
             AddUsbPlanStrings();
+            AddUsbWriteStrings();
         }
 
         // ---------------------------------------------------------------- Partitions page (T17)
@@ -1066,6 +1067,115 @@ namespace DiskDuplicator
                                      "Раздел 2 не является разделом данных загрузочной флешки этой программы.");
             A("usb.plan.notours.beyond", "The partition table describes a larger drive than this one.",
                                          "Таблица разделов описывает накопитель большего объёма, чем этот.");
+        }
+
+        // ---------------------------------------------------------------- Bootable USB drive: writing and the one-button job (T-U14)
+
+        static void AddUsbWriteStrings()
+        {
+            // the nine steps of the job (docs/BOOT_USB.md section 4)
+            A("usb.job.step.1", "Checking the drive", "Проверка флешки");
+            A("usb.job.step.2", "Downloading the system", "Скачивание системы");
+            A("usb.job.step.3", "Checking the system image", "Проверка образа системы");
+            A("usb.job.step.4", "Preparing the drive", "Подготовка флешки");
+            A("usb.job.step.5", "Writing the system", "Запись системы");
+            A("usb.job.step.6", "Adding the program", "Добавление программы");
+            A("usb.job.step.7", "Checking what was written", "Проверка записи");
+            A("usb.job.step.8", "Removing temporary files", "Удаление временных файлов");
+            A("usb.job.step.9", "Done", "Готово");
+            // the job log
+            A("usb.job.log.start.create", "Creating a bootable drive on disk {0} ({1}).", "Создание загрузочной флешки на диске {0} ({1}).");
+            A("usb.job.log.start.system", "Updating the system on the bootable drive, disk {0} ({1}). Your files on the drive are kept.",
+                                          "Обновление системы на загрузочной флешке, диск {0} ({1}). Ваши файлы на флешке сохраняются.");
+            A("usb.job.log.start.program", "Updating the program on the bootable drive, disk {0} ({1}).", "Обновление программы на загрузочной флешке, диск {0} ({1}).");
+            A("usb.job.log.offline", "Using the system files you chose: {0}", "Используются выбранные вами файлы системы: {0}");
+            A("usb.job.log.copied", "{0} copied to the drive and checked", "{0} скопирован на флешку и проверен");
+            A("usb.job.log.temp", "Temporary files removed", "Временные файлы удалены");
+            A("usb.job.log.done.create", "The bootable drive is ready.", "Загрузочная флешка готова.");
+            A("usb.job.log.done.update", "The bootable drive is updated.", "Загрузочная флешка обновлена.");
+            A("usb.job.log.cancelled", "Cancelled.", "Отменено.");
+            A("usb.job.log.failed", "Stopped because of an error: {0}", "Остановлено из-за ошибки: {0}");
+            A("usb.job.hint", "To start a computer from this drive, plug it in, switch the computer on and open its boot menu (usually F12, F11, F8 or Esc), then choose the USB drive.",
+                              "Чтобы загрузить компьютер с этой флешки, вставьте её, включите компьютер, откройте меню загрузки (обычно F12, F11, F8 или Esc) и выберите USB-накопитель.");
+            // job errors
+            A("usb.job.err.notours", "Disk {0} is not a bootable drive made by this program, so it cannot be updated: {1}",
+                                     "Диск {0} не является загрузочной флешкой этой программы, поэтому обновить его нельзя: {1}");
+            A("usb.job.err.eligibility", "Nothing will be written to disk {0}: {1}", "Запись на диск {0} не выполняется: {1}");
+            // what the drive holds (after an interruption, and for the choice screen)
+            A("usb.write.state.unchanged", "Nothing on the drive was changed.", "На флешке ничего не изменено.");
+            A("usb.write.state.unknown", "The first sector of the drive could not be read.", "Не удалось прочитать первый сектор флешки.");
+            A("usb.write.state.blank", "The drive has no partition table now, so Windows shows it as an empty disk. Part of its earlier contents is overwritten. Create the bootable drive again, or format the drive in Windows to use it as before.",
+                                       "Сейчас на флешке нет таблицы разделов, поэтому Windows показывает её как пустой диск. Часть прежнего содержимого перезаписана. Создайте загрузочную флешку заново или отформатируйте флешку в Windows, чтобы пользоваться ею как раньше.");
+            A("usb.write.state.foreign", "The drive holds other partitions or data. Creating a bootable drive erases everything on it.",
+                                         "На флешке другие разделы или данные. При создании загрузочной флешки всё её содержимое будет стёрто.");
+            A("usb.write.state.ours", "This is a bootable drive made by Disk Duplicator.", "Это загрузочная флешка, созданная Disk Duplicator.");
+            A("usb.write.state.nodata", "The system was written, but the data partition was not prepared. Create the bootable drive again.",
+                                        "Система записана, но раздел для данных не подготовлен. Создайте загрузочную флешку заново.");
+            A("usb.write.state.incomplete", "Creating this bootable drive did not finish: the program or the final check is missing. Choose Update to finish it, or create the drive again.",
+                                            "Создание этой загрузочной флешки не завершено: не хватает программы или итоговой проверки. Нажмите «Обновить», чтобы завершить, или создайте флешку заново.");
+            A("usb.write.state.updateinterrupted", "The update of the system on this drive did not finish. Your files on the drive are intact, but the drive may not start a computer (older computers in BIOS mode certainly not). Choose Update to finish it.",
+                                                   "Обновление системы на этой флешке не завершено. Ваши файлы на флешке целы, но компьютер с неё может не загрузиться (старые компьютеры в режиме BIOS — точно нет). Нажмите «Обновить», чтобы завершить.");
+            // writer errors
+            A("usb.write.err.sector", "{0} uses {1}-byte sectors; a bootable drive needs 512-byte sectors.", "У накопителя {0} секторы по {1} байт, а для загрузочной флешки нужны секторы по 512 байт.");
+            A("usb.write.err.size", "The size of the drive changed since it was checked. Nothing was written.", "Объём флешки изменился после проверки. Ничего не записано.");
+            A("usb.write.err.notours", "The drive is no longer a bootable drive made by this program ({0}). Nothing more is written.",
+                                       "Флешка больше не является загрузочной флешкой этой программы ({0}). Запись прекращена.");
+            A("usb.write.err.tablediff", "its partition table differs from the one checked before", "её таблица разделов отличается от проверенной ранее");
+            A("usb.write.err.changed", "The first sector of the drive changed during the update, so the update was stopped.",
+                                       "Первый сектор флешки изменился во время обновления, поэтому обновление остановлено.");
+            A("usb.write.err.head", "The boot code file (head.bin) does not match the system description: it may have changed after it was checked. Nothing was written.",
+                                    "Файл загрузчика (head.bin) не соответствует описанию системы: возможно, он изменился после проверки. Ничего не записано.");
+            A("usb.write.err.rawsize", "The system image has the wrong size: {0} bytes instead of {1}.", "Образ системы неверного размера: {0} байт вместо {1}.");
+            A("usb.write.err.p1short", "The system image ended too early.", "Образ системы закончился раньше времени.");
+            A("usb.write.err.verify", "The check after writing failed: the system on the drive differs from the image. The drive may be faulty; try another one.",
+                                      "Проверка после записи не прошла: система на флешке отличается от образа. Возможно, флешка неисправна; попробуйте другую.");
+            A("usb.write.err.readback", "The first sector read back from the drive differs from what was written. The drive may be faulty.",
+                                        "Первый сектор, прочитанный с флешки, отличается от записанного. Возможно, флешка неисправна.");
+            A("usb.write.err.invariant", "Internal error: the write plan breaks a safety rule ({0}). Nothing more is written.",
+                                         "Внутренняя ошибка: план записи нарушает правило безопасности ({0}). Запись прекращена.");
+            A("usb.write.err.beyond", "The step {0} would write beyond the end of the drive. Nothing more is written.",
+                                      "Шаг {0} записал бы данные за концом флешки. Запись прекращена.");
+            A("usb.write.err.nop2", "Windows does not show the data partition of the drive (this needs Windows 10 version 1703 or newer).",
+                                    "Windows не показывает раздел данных флешки (для этого нужна Windows 10 версии 1703 или новее).");
+            A("usb.write.err.volmismatch", "The volume Windows shows for the data partition does not match its place on the drive, so it was not touched.",
+                                           "Том, который Windows показывает для раздела данных, не совпадает с его положением на флешке, поэтому он не изменён.");
+            A("usb.write.err.format", "Windows could not format the data partition (result {0}).", "Windows не смогла отформатировать раздел данных (результат {0}).");
+            A("usb.write.err.noletter", "There is no free drive letter for the data partition of the drive.", "Нет свободной буквы диска для раздела данных флешки.");
+            A("usb.write.err.copy", "Could not write {0} to the drive: {1}", "Не удалось записать {0} на флешку: {1}");
+            A("usb.write.err.copyverify", "{0} read back from the drive differs from what was written. The drive may be faulty.",
+                                          "{0}, прочитанный с флешки, отличается от записанного. Возможно, флешка неисправна.");
+            // writer log
+            A("usb.write.log.lock", "Volumes on the drive locked and dismounted: {0}", "Тома на флешке заблокированы и отключены: {0}");
+            A("usb.write.log.lockfailed", "Volume {0} is in use. It is dismounted anyway: programs with files open there lose them.",
+                                          "Том {0} используется. Он всё равно отключается: программы, открывшие на нём файлы, потеряют к ним доступ.");
+            A("usb.write.log.zero", "The old partition table is erased", "Старая таблица разделов стёрта");
+            A("usb.write.log.p1", "Writing the system partition ({0})", "Запись системного раздела ({0})");
+            A("usb.write.log.gap", "Writing the BIOS boot loader", "Запись загрузчика BIOS");
+            A("usb.write.log.bootcode", "Updating the boot code in the first sector; the partition table is kept", "Обновление кода загрузки в первом секторе; таблица разделов сохраняется");
+            A("usb.write.log.table", "Writing the boot code and the new partition table", "Запись кода загрузки и новой таблицы разделов");
+            A("usb.write.log.props", "Windows reads the partition table of the drive again", "Windows заново читает таблицу разделов флешки");
+            A("usb.write.log.hold", "The system partition is locked until it has been checked", "Системный раздел заблокирован до окончания проверки");
+            A("usb.write.log.holdfail", "The system partition could not be locked; Windows may change it before the check", "Не удалось заблокировать системный раздел; Windows может изменить его до проверки");
+            A("usb.write.log.format", "Formatting the data partition (exFAT, DDDATA)", "Форматирование раздела данных (exFAT, DDDATA)");
+            A("usb.write.log.formatted", "The data partition is formatted", "Раздел данных отформатирован");
+            A("usb.write.log.verify", "Reading the system partition back ({0})", "Чтение системного раздела для проверки ({0})");
+            A("usb.write.log.verified", "The system on the drive matches the image", "Система на флешке совпадает с образом");
+            A("usb.write.log.letter", "Temporary drive letter {0} given to the data partition", "Разделу данных временно назначена буква {0}");
+            A("usb.write.log.unletter", "Temporary drive letter {0} removed", "Временная буква {0} снята");
+            // DiskDuplicator\drivers\README.txt on the drive: always in both languages, so the same text in both columns
+            const string readme =
+                "Drivers for the Disk Duplicator boot system\n" +
+                "\n" +
+                "Put firmware files (.bin, .fw, .ucode and the like) into the folder \"firmware\", and Debian packages (.deb) into this folder.\n" +
+                "They are installed automatically when a computer starts from this drive.\n" +
+                "Windows drivers (.inf, .sys) do not work in this system. Kernel modules (.ko) that are not signed load only when Secure Boot is turned off.\n" +
+                "\n" +
+                "Драйверы для системы загрузки Disk Duplicator\n" +
+                "\n" +
+                "Файлы прошивок (.bin, .fw, .ucode и подобные) положите в папку «firmware», а пакеты Debian (.deb) — в эту папку.\n" +
+                "Они устанавливаются автоматически при загрузке компьютера с этой флешки.\n" +
+                "Драйверы Windows (.inf, .sys) в этой системе не работают. Неподписанные модули ядра (.ko) загружаются только при выключенном Secure Boot.\n";
+            A("usb.write.readme", readme, readme);
         }
 
         public static string T(string key)

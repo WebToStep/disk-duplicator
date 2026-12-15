@@ -442,6 +442,8 @@ namespace DiskDuplicator
                 if (cmd == "pipeline-selftest" && pos.Count == 2) return P2SelfTest.Run(pos[1], log);     // P2
                 if (cmd == "usb-fetch-selftest" && pos.Count == 2) return UsbFetch.SelfTest(pos[1], log);     // T-U13
                 if (cmd == "usb-fetch-bench" && pos.Count == 2) return UsbFetch.Bench(pos[1], log);          // T-U13: gzip decompression speed
+                if (cmd == "usb-write-selftest" && pos.Count == 2) return UsbWriteTests.Run(pos[1], log);     // T-U14: writer and job on a sparse file
+                if (cmd == "usb-write-bench" && (pos.Count == 2 || pos.Count == 3)) return UsbWriteTests.Bench(pos[1], pos.Count == 3 ? pos[2] : null, log);     // T-U14
                 if (cmd == "where" && pos.Count == 2)
                 {
                     FileLocation.Where w = FileLocation.DisksOf(pos[1]);
