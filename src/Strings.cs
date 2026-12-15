@@ -566,6 +566,7 @@ namespace DiskDuplicator
             A("log.vss.kept.target", "Rescue mode: volume {0} holds the image of this backup, so it is not locked: its snapshot is kept and the volume is still read from it.",
                                      "Режим спасения: том {0} содержит образ этой резервной копии, поэтому он не блокируется: его снимок сохраняется и том по-прежнему читается из него.");
             AddPartStrings();
+            AddUsbPlanStrings();
         }
 
         // ---------------------------------------------------------------- Partitions page (T17)
@@ -969,6 +970,61 @@ namespace DiskDuplicator
                 A("partcode.gpt." + who + "-entries-location", "The partition entries of the " + en + " GPT overlap the usable area or the header.", "Записи разделов " + ru + " копии GPT пересекаются с рабочей областью или заголовком.");
                 A("partcode.gpt." + who + "-entries-crc", "The checksum (CRC) of the partition entries of the " + en + " GPT is wrong.", "Контрольная сумма (CRC) записей разделов " + ru + " копии GPT неверна.");
             }
+        }
+
+        // ---------------------------------------------------------------- Bootable USB drive: choice of the drive, layout (T-U12)
+
+        static void AddUsbPlanStrings()
+        {
+            // why a disk cannot become a bootable drive
+            A("usb.plan.notusb", "Disk {0} is not a USB drive (bus: {1}). A bootable drive can only be written to a USB flash drive or another USB drive.",
+                                 "Диск {0} подключён не по USB (шина: {1}). Загрузочную флешку можно записать только на USB-накопитель.");
+            A("usb.plan.busunknown", "unknown", "неизвестна");
+            A("usb.plan.protunknown", "Some system queries failed, so it is not known whether the running Windows needs disk {0}. Nothing will be written to it. Refresh the list of disks and try again.",
+                                      "Часть системных запросов не удалась, поэтому неизвестно, нужен ли диск {0} работающей Windows. Запись на него не выполняется. Обновите список дисков и попробуйте ещё раз.");
+            A("usb.plan.tempunknown", "The disk that holds the temporary folder could not be determined, so no drive can be chosen safely. Choose another temporary folder.",
+                                      "Не удалось определить, на каком диске находится временная папка, поэтому безопасно выбрать накопитель нельзя. Выберите другую временную папку.");
+            A("usb.plan.temptarget", "Disk {0} holds the temporary folder for the download. Choose another temporary folder or another drive.",
+                                     "На диске {0} находится временная папка для скачивания. Выберите другую временную папку или другой накопитель.");
+            A("usb.plan.imageunknown", "The disk that holds the image file {0} could not be determined. Copy the file to a local disk and choose it again.",
+                                       "Не удалось определить, на каком диске находится файл образа {0}. Скопируйте файл на локальный диск и выберите его снова.");
+            A("usb.plan.imagetarget", "Disk {0} holds the image file you chose ({1}). Copy the file to another disk first.",
+                                      "На диске {0} находится выбранный файл образа ({1}). Сначала скопируйте файл на другой диск.");
+            A("usb.plan.sector", "Disk {0} uses {1}-byte sectors. A bootable drive needs 512-byte sectors.",
+                                 "У диска {0} секторы по {1} байт, а для загрузочной флешки нужны секторы по 512 байт.");
+            A("usb.plan.toosmall", "Disk {0} is too small ({1}). A bootable drive needs a drive sold as 8 GB or larger.",
+                                   "Диск {0} слишком мал ({1}). Нужна флешка объёмом от 8 ГБ.");
+            A("usb.plan.mbrlimit", "Disk {0} is too large ({1}): the MBR partition table of a bootable drive can address at most 2 TB.",
+                                   "Диск {0} слишком велик ({1}): таблица разделов MBR загрузочной флешки охватывает не более 2 ТБ.");
+            // the extra confirmation for a large disk
+            A("usb.plan.large", "Disk {0} is {1}, which is large for a flash drive: it may be an external disk with your data. Everything on it will be erased. Make sure this is the right drive.",
+                                "Объём диска {0} — {1}. Для флешки это много: возможно, это внешний диск с вашими данными. Всё его содержимое будет стёрто. Убедитесь, что выбран нужный накопитель.");
+            // a volume on the drive, listed in the confirmation
+            A("usb.plan.volume", "{0} — {1}, {2}", "{0} — {1}, {2}");
+            A("usb.plan.vol.noletter", "(no drive letter)", "(без буквы диска)");
+            A("usb.plan.vol.label", "\"{0}\"", "«{0}»");
+            A("usb.plan.vol.nofs", "unknown file system", "файловая система не распознана");
+            // the system files and the layout
+            A("usb.plan.head.size", "The boot code file (head.bin) is {0} bytes long instead of {1}.",
+                                    "Размер файла загрузчика (head.bin) — {0} байт вместо {1}.");
+            A("usb.plan.head.bootcode", "The boot code file (head.bin) does not contain the expected GRUB boot code.",
+                                        "Файл загрузчика (head.bin) не содержит ожидаемого кода загрузки GRUB.");
+            A("usb.plan.head.core", "The boot code file (head.bin) does not contain a valid GRUB core image.",
+                                    "В файле загрузчика (head.bin) нет корректного основного образа GRUB (core.img).");
+            A("usb.plan.sigzero", "The disk signature must not be zero.", "Подпись диска не может быть нулевой.");
+            A("usb.plan.badsize", "A disk of {0} sectors cannot hold the layout of a bootable drive.",
+                                  "На диск из {0} секторов разметку загрузочной флешки записать нельзя.");
+            // why a drive is not a bootable drive made by this program (no update of the system)
+            A("usb.plan.notours.short", "The first sector of the drive could not be read in full.", "Первый сектор накопителя прочитан не полностью.");
+            A("usb.plan.notours.nombr", "The drive has no MBR partition table.", "На накопителе нет таблицы разделов MBR.");
+            A("usb.plan.notours.gpt", "The drive has a GPT partition table; a bootable drive made by this program uses MBR.",
+                                      "На накопителе таблица разделов GPT, а загрузочная флешка этой программы использует MBR.");
+            A("usb.plan.notours.p1", "Partition 1 is not the 2 GB system partition of a bootable drive made by this program.",
+                                     "Раздел 1 не является системным разделом (2 ГБ) загрузочной флешки этой программы.");
+            A("usb.plan.notours.p2", "Partition 2 is not the data partition of a bootable drive made by this program.",
+                                     "Раздел 2 не является разделом данных загрузочной флешки этой программы.");
+            A("usb.plan.notours.beyond", "The partition table describes a larger drive than this one.",
+                                         "Таблица разделов описывает накопитель большего объёма, чем этот.");
         }
 
         public static string T(string key)
