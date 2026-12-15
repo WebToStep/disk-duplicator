@@ -122,7 +122,12 @@ namespace DiskDuplicator
             Eligibility e = new Eligibility();
 
             string bus = (d.Bus ?? "").Trim();
-            if (!string.Equals(bus, "USB", StringComparison.OrdinalIgnoreCase))
+            bool busOk = string.Equals(bus, "USB", StringComparison.OrdinalIgnoreCase);
+#if VERIFYTEST
+            // T-U17, test builds only: build\test-usb.ps1 writes a stick onto a VHD; every other rule below stays.
+            if (!busOk && string.Equals(bus, "VHD", StringComparison.OrdinalIgnoreCase) && Environment.GetEnvironmentVariable("DDUP_TEST_USB_ALLOW_VHD") == "1") busOk = true;
+#endif
+            if (!busOk)
                 e.Refuse("bus", L.F("usb.plan.notusb", d.Number, bus.Length > 0 ? bus : L.T("usb.plan.busunknown")));
 
             if (!d.ProtectionKnown) e.Refuse("protection-unknown", L.F("usb.plan.protunknown", d.Number));
