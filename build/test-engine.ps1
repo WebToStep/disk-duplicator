@@ -1790,12 +1790,20 @@ Check 'T-U12 usb-selftest: eligibility, sector 0, our stick, write plans' (((Run
 # T-U14: boot stick writer and one-button job on an 8 GiB sparse file (one 2 GiB pass): bytes, write order, update, cancel points, refusals, temp cleanup.
 Check 'T-U14 usb-write-selftest: create, update, cancel, refusals, cleanup on a sparse file' (((Run @('usb-write-selftest',"`"$Dir\usbw`"",'--log',"`"$Dir\uw.log`"")) -eq 0) -and (LogHas "$Dir\uw.log" 'selftest OK'))
 
+# T-U17: the hooks of build\test-usb.ps1 (usb-run command, VHD allowance, pin override): their own checks, and none of their names in the release exe.
+Check 'T-U17 usb-run-selftest: VHD allowance keeps every other rule, pin from the environment, cancel rule' (((Run @('usb-run-selftest','--log',"`"$Dir\ur.log`"")) -eq 0) -and (LogHas "$Dir\ur.log" 'selftest OK'))
+
 # The release exe has no test hooks. Every hook of the test build is an environment variable named DDUP_TEST_<something> (the prefix
 # covers all of them), and the strings of a .NET assembly are stored as UTF-16 (ASCII is checked as well, for names in resources).
 $relPath = Join-Path (Split-Path $PSScriptRoot) 'dist\DiskDuplicator.exe'
 if (-not (Test-Path $relPath)) { $relPath = Join-Path $PSScriptRoot 'DiskDuplicator.exe' }
 $relBytes = [IO.File]::ReadAllBytes($relPath)
 Check 'release exe (dist\DiskDuplicator.exe) contains no DDUP_TEST string, neither ASCII nor UTF-16' (-not ([Text.Encoding]::ASCII.GetString($relBytes).Contains('DDUP_TEST')) -and -not ([Text.Encoding]::Unicode.GetString($relBytes).Contains('DDUP_TEST')) -and -not ([Text.Encoding]::Unicode.GetString($relBytes, 1, $relBytes.Length - 1 - (($relBytes.Length - 1) % 2)).Contains('DDUP_TEST')))
+
+$relText = [Text.Encoding]::ASCII.GetString($relBytes) + [Text.Encoding]::Unicode.GetString($relBytes) + [Text.Encoding]::Unicode.GetString($relBytes, 1, $relBytes.Length - 1 - (($relBytes.Length - 1) % 2))
+Check 'T-U17 release exe has no usb-run command, no DDUP_TEST_USB hook name' (-not $relText.Contains('usb-run') -and -not $relText.Contains('DDUP_TEST_USB') -and -not $relText.Contains('ALLOW_VHD'))
+$testBytes = [IO.File]::ReadAllBytes($exe)
+Check 'T-U17 test exe has the usb hooks (so the check above means something)' ([Text.Encoding]::Unicode.GetString($testBytes).Contains('DDUP_TEST_USB_ALLOW_VHD') -and [Text.Encoding]::Unicode.GetString($testBytes, 1, $testBytes.Length - 1 - (($testBytes.Length - 1) % 2)).Contains('usb-run'))
 
 "--- log of first backup ---"; Get-Content "$Dir\a.log"
 "FAILED: $fail"
