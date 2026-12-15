@@ -53,6 +53,7 @@ mokutil
 # Misc
 pciutils
 usbutils
+libglib2.0-bin
 
 # Needed because apt-recommends is off: live-config creates the live user via user-setup
 user-setup

@@ -29,14 +29,34 @@ debok=0
 
 # --- 1. locate and mount DDDATA ------------------------------------------------
 timeout 8 udevadm settle --timeout=5 >/dev/null 2>&1 || true
+
+# Is there a partition next to the boot medium that udev has not identified yet? Only then it is worth waiting
+# for DDDATA. No second partition, or all of them are identified (and none is DDDATA): no wait.
+pending_partitions() {
+    med=$(findmnt -n -o SOURCE /run/live/medium 2>/dev/null | head -n 1)
+    [ -b "$med" ] || return 0                       # medium unknown (e.g. toram): wait a little
+    pk=$(lsblk -no PKNAME "$med" 2>/dev/null | head -n 1)
+    [ -n "$pk" ] || return 1                        # medium is a whole disk or a loop: nothing to wait for
+    for p in /sys/class/block/"$pk"/"$pk"*; do
+        [ -e "$p/partition" ] || continue
+        pd=/dev/${p##*/}
+        [ "$pd" = "$med" ] && continue
+        # no ID_FS_TYPE in the udev database yet: not probed
+        udevadm info -q property -n "$pd" 2>/dev/null | grep -q '^ID_FS_TYPE=' || return 0
+    done
+    return 1
+}
+
 dev=
 i=0
-while [ "$i" -lt 4 ]; do
+while [ "$i" -lt 18 ]; do                           # 18 x 0.5 s: at most about 9 s, only while a partition is unprobed
     dev=$(timeout 5 blkid -L "$LABEL" 2>/dev/null | head -n 1)
     [ -n "$dev" ] && break
+    pending_partitions || break
     i=$((i + 1))
-    sleep 1
+    sleep 0.5
 done
+log "wait for $LABEL: $i step(s) of 0.5 s"
 
 if [ -n "$dev" ]; then
     found=yes

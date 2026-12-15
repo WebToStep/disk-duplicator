@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Trust desktop launchers
+Exec=/usr/local/bin/dd-trust-launchers
+Terminal=false
+NoDisplay=true
+OnlyShowIn=XFCE;

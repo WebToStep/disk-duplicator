@@ -1,0 +1,98 @@
+# Builds the live image of the boot stick, makes the release files and boot-tests an assembled stick.
+# Manual run only. It uploads the files as workflow artifacts and does NOT create or publish a release:
+# publishing (and pinning the manifest hash in src/UsbFetch.cs) is the owner's decision. See image/README.md.
+# The steps are the same commands as in image/README.md (build.sh, release.sh, test-stick.sh).
+name: boot-image
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Base image tag written to the manifest (for example base-1)'
+        required: true
+        default: 'base-1'
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Check the tag
+        run: |
+          case "$TAG" in
+            ''|*[!A-Za-z0-9._-]*) echo "::error::bad tag: '$TAG'"; exit 1 ;;
+          esac
+
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          if [ ! -w /dev/kvm ]; then
+            echo "::error::/dev/kvm is not available on this runner: the boot test cannot run and is not skipped"
+            ls -l /dev/kvm || true
+            exit 1
+          fi
+          ls -l /dev/kvm
+
+      - name: Build the live ISO (debian:trixie, privileged)
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          docker run --rm --privileged --name dd-build \
+            -v "$GITHUB_WORKSPACE/image:/image:ro" -v dd-cache:/work/cache -v "$RUNNER_TEMP/out:/out" \
+            debian:trixie bash /image/build.sh
+
+      - name: Make the release files (head.bin, p1.img.gz, manifest)
+        run: |
+          docker run --rm --privileged --name dd-release \
+            -v "$GITHUB_WORKSPACE/image:/image:ro" -v "$RUNNER_TEMP/out:/out" \
+            debian:trixie bash /image/release.sh /out/live-image-amd64.hybrid.iso "$TAG"
+          ls -l "$RUNNER_TEMP/out/release"
+
+      - name: Boot test of an assembled stick (UEFI + Secure Boot, UEFI, BIOS, 2 GB RAM, update)
+        run: |
+          docker run --rm --privileged --device /dev/kvm --name dd-test \
+            -v "$GITHUB_WORKSPACE/image:/image:ro" -v "$RUNNER_TEMP/out:/out" \
+            debian:trixie bash /image/test-stick.sh
+
+      - name: Boot test logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-test-${{ inputs.tag }}
+          path: |
+            ${{ runner.temp }}/out/stick-test
+            ${{ runner.temp }}/out/release/release.txt
+            ${{ runner.temp }}/out/sizes.txt
+            ${{ runner.temp }}/out/packages.txt
+            ${{ runner.temp }}/out/build.log
+          if-no-files-found: warn
+
+      - name: Release files
+        uses: actions/upload-artifact@v4
+        with:
+          name: usb-release-${{ inputs.tag }}
+          path: |
+            ${{ runner.temp }}/out/release/head.bin
+            ${{ runner.temp }}/out/release/p1.img.gz
+            ${{ runner.temp }}/out/release/usb-manifest.json
+            ${{ runner.temp }}/out/release/usb-manifest.json.sha256
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Manifest hash (the value to pin in src/UsbFetch.cs)
+        run: |
+          echo "usb-manifest.json sha256: $(cat "$RUNNER_TEMP/out/release/usb-manifest.json.sha256")"
+          echo "usb-manifest.json sha256: $(cat "$RUNNER_TEMP/out/release/usb-manifest.json.sha256")" >> "$GITHUB_STEP_SUMMARY"
