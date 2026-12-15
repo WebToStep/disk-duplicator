@@ -88,7 +88,7 @@ The **Partitions** page is a preview. It works in read-only mode and changes not
 
 ![Boot USB: choosing a drive](docs/usb-choose-en.png)
 
-The **Boot USB** page makes a USB drive that starts any x64 computer into a light Debian desktop with Disk Duplicator on it. It boots on UEFI (also with Secure Boot on) and on older BIOS computers. The desktop has a file manager, document, photo, PDF and video viewers, a browser, office files and Disk Duplicator, so you can copy, restore and rescue disks even when Windows will not start.
+The **Boot USB** page makes a USB drive that starts any x64 computer into a light Debian desktop. It boots on UEFI (also with Secure Boot on) and on older BIOS computers. The desktop has a file manager, document, photo, PDF and video viewers, a browser and office files, so you can open your files and copy them to another disk even when Windows will not start. A copy of Disk Duplicator is kept on the drive; running it inside the started system is planned for a later version.
 
 - **One button.** Choose the drive and press **Create**. The program downloads the system image (about 1.15 GB), checks it, writes it to the drive, adds itself, reads back what was written, removes its temporary files and says **Done**. There is nothing else to set. If you already have the image files, press **I already have the downloaded image…** and choose their folder instead of downloading.
 - **The drive is erased.** Before anything is written, the program lists the volumes that will be erased and asks you to confirm. The content cannot be recovered.
@@ -97,7 +97,7 @@ The **Boot USB** page makes a USB drive that starts any x64 computer into a ligh
 ![Boot USB: creating the drive](docs/usb-run-en.png)
 
 - **Updating.** A drive made earlier by the program offers **Update** instead of **Create**. **Update the program** copies the current version of Disk Duplicator to the drive in a few seconds; nothing is downloaded. **Update the system** downloads the newest system and writes it again; this takes several minutes. Your files stay.
-- **An interrupted drive.** If creating or updating was stopped, the drive will not start a computer until the work is finished. Plug it in and press **Finish**.
+- **An interrupted drive.** If creating or updating was stopped, the drive may not start a computer until the work is finished. Plug it in and press **Finish**.
 - If a computer refuses to start from the drive, open its UEFI settings and either enable **Microsoft 3rd-party UEFI CA** (a Secure Boot key) or turn Secure Boot off.
 
 ![Boot USB: ready](docs/usb-done-en.png)
