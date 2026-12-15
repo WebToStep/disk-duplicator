@@ -9,7 +9,7 @@ update-locale LANG=en_US.UTF-8 LANGUAGE=en_US:en
 
 
 # Scripts and units
-chmod 755 /usr/local/sbin/dd-boot-marker /usr/local/sbin/dd-stick-setup /usr/local/bin/dd-desktop
+chmod 755 /usr/local/sbin/dd-boot-marker /usr/local/sbin/dd-stick-setup /usr/local/bin/dd-desktop /usr/local/bin/dd-trust-launchers
 systemctl enable dd-boot-marker.service
 systemctl enable dd-stick-setup.service
 

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Marks the desktop launchers of the session user as trusted for xfdesktop: it asks "Untrusted application
+# launcher" for every .desktop file on the desktop unless metadata::xfce-exe-checksum holds the SHA-256 of the file
+# (the same thing "Mark As Secure And Launch" stores). Runs at the start of every session (xdg autostart).
+for f in "$HOME"/Desktop/*.desktop; do
+    [ -f "$f" ] || continue
+    sum=$(sha256sum "$f" | cut -d' ' -f1)
+    gio set -t string "$f" metadata::xfce-exe-checksum "$sum" >/dev/null 2>&1
+done
+exit 0

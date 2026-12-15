@@ -5,6 +5,7 @@
 #   dd-desktop drivers   window with devices that have no driver and how to add drivers
 #   dd-desktop shutdown  ask for confirmation, then power off
 import os
+import re
 import subprocess
 import sys
 
@@ -15,6 +16,7 @@ from gi.repository import Gtk  # noqa: E402
 RU = os.environ.get("LANG", "").lower().startswith("ru")
 DATA = "/media/DDDATA"
 FOLDER = DATA + "/DiskDuplicator"
+BRIDGE_RE = re.compile(r"\[(0600|0601|0604|0680)\]:")
 
 
 def T(en, ru):
@@ -89,6 +91,9 @@ def unbound_pci():
         blocks.append(cur)
     res = []
     for b in blocks:
+        # host, ISA and PCI bridges (classes 0600, 0601, 0604, 0680) work without a driver of their own
+        if BRIDGE_RE.search(b[0]):
+            continue
         if not any("Kernel driver in use" in x for x in b):
             res.append("\n".join(b))
     return res
