@@ -439,6 +439,8 @@ namespace DiskDuplicator
                 if (cmd == "part-selftest") return PartLayoutTests.Run(log);       // T15: partition layout parser on synthetic images
                 if (cmd == "plan-selftest") return PartPlanTests.Run(log);         // T16: capabilities, planner, Dry Run, Safety on synthetic layouts
                 if (cmd == "pipeline-selftest" && pos.Count == 2) return P2SelfTest.Run(pos[1], log);     // P2
+                if (cmd == "usb-fetch-selftest" && pos.Count == 2) return UsbFetch.SelfTest(pos[1], log);     // T-U13
+                if (cmd == "usb-fetch-bench" && pos.Count == 2) return UsbFetch.Bench(pos[1], log);          // T-U13: gzip decompression speed
                 if (cmd == "where" && pos.Count == 2)
                 {
                     FileLocation.Where w = FileLocation.DisksOf(pos[1]);
