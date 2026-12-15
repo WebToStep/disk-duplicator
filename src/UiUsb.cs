@@ -123,7 +123,7 @@ namespace DiskDuplicator
             if (navUsb == null) return;
             navUsb.Content = L.T("usb.ui.nav");
             txtUsbTitle.Text = L.T("usb.ui.title"); txtUsbSub.Text = L.T("usb.ui.sub");
-            btnUsbRefresh.Content = L.T("btn.refresh");
+            btnUsbRefresh.Content = L.T("usb.ui.refresh");
             btnUsbOffline.Content = L.T("usb.ui.offline.link");
             btnUsbOfflineClear.Content = L.T("usb.ui.offline.clear");
             btnUsbDlgCancel.Content = L.T("btn.cancel");
@@ -446,7 +446,7 @@ namespace DiskDuplicator
         {
             DiskInfo d = c.Disk;
             string body = L.F("usb.ui.dlg.system.body", d.Title, d.Subtitle);
-            if (finish && c.Info != null) body = d.Title + "\n" + d.Subtitle + "\n\n" + c.Info.Text + "\n\n" + L.T("usb.ui.dlg.system.stay");
+            if (finish) body = L.F("usb.ui.dlg.finish.body", d.Title, d.Subtitle);
             ShowUsbDlg(L.F(finish ? "usb.ui.dlg.finish.title" : "usb.ui.dlg.system.title", d.Number), body, null, null, null, null, null,
                        L.T(finish ? "usb.ui.btn.finish" : "usb.ui.dlg.system.ok"), false, false, null, delegate { StartUsbFromCard(c, UsbJobMode.UpdateSystem); });
         }

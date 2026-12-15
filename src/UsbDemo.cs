@@ -57,7 +57,7 @@ namespace DiskDuplicator
             UsbStickInfo r = new UsbStickInfo();
             if (d.Number == OursNumber)
             {
-                r.State = UsbStickState.Ours;
+                r.State = Program.DemoUsb == "incomplete" ? UsbStickState.OursIncomplete : Program.DemoUsb == "interrupted" ? UsbStickState.OursUpdateInterrupted : UsbStickState.Ours;
                 r.Base = "base-3"; r.App = "2.5.0"; r.Lang = "en"; r.Created = "2026-10-14T09:30:00Z";
             }
             else r.State = UsbStickState.Foreign;

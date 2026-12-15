@@ -1112,10 +1112,10 @@ namespace DiskDuplicator
             A("usb.write.state.ours", "This is a bootable drive made by Disk Duplicator.", "Это загрузочная флешка, созданная Disk Duplicator.");
             A("usb.write.state.nodata", "The system was written, but the data partition was not prepared. Create the bootable drive again.",
                                         "Система записана, но раздел для данных не подготовлен. Создайте загрузочную флешку заново.");
-            A("usb.write.state.incomplete", "Creating this bootable drive did not finish: the program or the final check is missing. Choose Update to finish it, or create the drive again.",
-                                            "Создание этой загрузочной флешки не завершено: не хватает программы или итоговой проверки. Нажмите «Обновить», чтобы завершить, или создайте флешку заново.");
-            A("usb.write.state.updateinterrupted", "The update of the system on this drive did not finish. Your files on the drive are intact, but the drive may not start a computer (older computers in BIOS mode certainly not). Choose Update to finish it.",
-                                                   "Обновление системы на этой флешке не завершено. Ваши файлы на флешке целы, но компьютер с неё может не загрузиться (старые компьютеры в режиме BIOS — точно нет). Нажмите «Обновить», чтобы завершить.");
+            A("usb.write.state.incomplete", "Creating this bootable drive did not finish: the program or the final check is missing. Choose Finish in the list of drives to complete it.",
+                                            "Создание этой загрузочной флешки не завершено: не хватает программы или итоговой проверки. Выберите «Завершить» в списке флешек, чтобы закончить.");
+            A("usb.write.state.updateinterrupted", "The update of the system on this drive did not finish. Your files on the drive are intact, but the drive may not start a computer (computers in BIOS mode certainly will not start from it) until it is finished. Choose Finish in the list of drives to complete it.",
+                                                   "Обновление системы на этой флешке не завершено. Ваши файлы на флешке целы, но компьютер с неё может не загрузиться (компьютеры в режиме BIOS точно не загрузятся) — пока обновление не завершено. Выберите «Завершить» в списке флешек, чтобы закончить.");
             // writer errors
             A("usb.write.err.sector", "{0} uses {1}-byte sectors; a bootable drive needs 512-byte sectors.", "У накопителя {0} секторы по {1} байт, а для загрузочной флешки нужны секторы по 512 байт.");
             A("usb.write.err.size", "The size of the drive changed since it was checked. Nothing was written.", "Объём флешки изменился после проверки. Ничего не записано.");
@@ -1196,6 +1196,7 @@ namespace DiskDuplicator
             A("usb.ui.info.app", "program {0}", "программа {0}");
             A("usb.ui.info.created", "created {0}", "создана {0}");
             A("usb.ui.btn.create", "Create", "Создать");
+            A("usb.ui.refresh", "Refresh list", "Обновить список");
             A("usb.ui.btn.update", "Update", "Обновить");
             A("usb.ui.btn.close", "Close", "Свернуть");
             A("usb.ui.btn.finish", "Finish", "Завершить");
@@ -1228,6 +1229,8 @@ namespace DiskDuplicator
             A("usb.ui.dlg.finish.title", "Finish the bootable drive on disk {0}?", "Завершить создание флешки на диске {0}?");
             A("usb.ui.dlg.system.body", "{0}\n{1}\n\nThe system on the drive is replaced with the newest one: it is downloaded and written again. Your files on the DDDATA partition stay untouched. Keep the drive plugged in until it is done.",
                                         "{0}\n{1}\n\nСистема на флешке заменяется свежей: она скачивается и записывается заново. Ваши файлы на разделе DDDATA остаются нетронутыми. Не вынимайте флешку, пока всё не закончится.");
+            A("usb.ui.dlg.finish.body", "{0}\n{1}\n\nThe system on the drive is written again and the program is added, which completes the drive. Your files on the DDDATA partition stay untouched. Keep the drive plugged in until it is done.",
+                                        "{0}\n{1}\n\nСистема на флешке записывается заново и добавляется программа: так флешка будет завершена. Ваши файлы на разделе DDDATA остаются нетронутыми. Не вынимайте флешку, пока всё не закончится.");
             A("usb.ui.dlg.system.stay", "Your files on the DDDATA partition stay untouched. Keep the drive plugged in until it is done.",
                                         "Ваши файлы на разделе DDDATA остаются нетронутыми. Не вынимайте флешку, пока всё не закончится.");
             A("usb.ui.dlg.system.ok", "Update the system", "Обновить систему");
