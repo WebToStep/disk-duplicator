@@ -569,6 +569,7 @@ namespace DiskDuplicator
             AddUsbFetchStrings();
             AddUsbPlanStrings();
             AddUsbWriteStrings();
+            AddUsbUiStrings();
         }
 
         // ---------------------------------------------------------------- Partitions page (T17)
@@ -1176,6 +1177,99 @@ namespace DiskDuplicator
                 "Они устанавливаются автоматически при загрузке компьютера с этой флешки.\n" +
                 "Драйверы Windows (.inf, .sys) в этой системе не работают. Неподписанные модули ядра (.ko) загружаются только при выключенном Secure Boot.\n";
             A("usb.write.readme", readme, readme);
+        }
+
+        // ---------------------------------------------------------------- Bootable USB drive: the page (T-U15)
+
+        static void AddUsbUiStrings()
+        {
+            A("usb.ui.nav", "Bootable USB", "Загрузочная флешка");
+            A("usb.ui.title", "Bootable USB drive", "Загрузочная флешка");
+            A("usb.ui.sub", "Make a USB drive that starts any computer into a ready system with Disk Duplicator on it: to copy, restore and rescue disks even when Windows will not start. One button does it all: the program downloads the system, writes it and adds itself.",
+                            "Создайте флешку, с которой запускается любой компьютер: на ней готовая система и Disk Duplicator, чтобы копировать, восстанавливать и спасать диски, даже если Windows не загружается. Всё делает одна кнопка: программа скачивает систему, записывает её и добавляет себя.");
+            A("usb.ui.loading", "Reading the disks…", "Чтение дисков…");
+            A("usb.ui.nousb", "No suitable USB drive found. Plug in a USB drive of 8 GB or more; everything on it will be erased.",
+                              "Подходящей USB-флешки не найдено. Вставьте флешку от 8 ГБ: всё на ней будет стёрто.");
+            A("usb.ui.group.other", "Not suitable", "Не подходят");
+            A("usb.ui.empty", "An empty drive.", "Пустая флешка.");
+            A("usb.ui.info.base", "System {0}", "Система {0}");
+            A("usb.ui.info.app", "program {0}", "программа {0}");
+            A("usb.ui.info.created", "created {0}", "создана {0}");
+            A("usb.ui.btn.create", "Create", "Создать");
+            A("usb.ui.btn.update", "Update", "Обновить");
+            A("usb.ui.btn.close", "Close", "Свернуть");
+            A("usb.ui.btn.finish", "Finish", "Завершить");
+            A("usb.ui.btn.list", "Back to the list", "К списку флешек");
+            A("usb.ui.btn.done", "Done", "Готово");
+            A("usb.ui.btn.otherfolder", "Choose another folder…", "Выбрать другую папку…");
+            A("usb.ui.upd.program", "Update the program", "Обновить программу");
+            A("usb.ui.upd.program.hint", "Puts this version of the program on the drive. Takes a few seconds, nothing is downloaded, your files stay.",
+                                         "Кладёт на флешку эту версию программы. Занимает несколько секунд, ничего не скачивается, ваши файлы остаются.");
+            A("usb.ui.upd.system", "Update the system", "Обновить систему");
+            A("usb.ui.upd.system.hint", "Downloads the newest system and writes it to the drive again. Takes several minutes, your files stay.",
+                                        "Скачивает свежую систему и записывает её на флешку заново. Занимает несколько минут, ваши файлы остаются.");
+            A("usb.ui.offline.link", "I already have the downloaded image…", "У меня уже есть скачанный образ…");
+            A("usb.ui.offline.pick", "Choose the folder with the system image (usb-manifest.json, head.bin, p1.img.gz)",
+                                     "Выберите папку с образом системы (usb-manifest.json, head.bin, p1.img.gz)");
+            A("usb.ui.offline.chosen", "Image from the folder: {0}", "Образ из папки: {0}");
+            A("usb.ui.offline.clear", "Download it instead", "Скачивать из интернета");
+            A("usb.ui.folder.space", "Choose a folder on a disk with more free space", "Выберите папку на диске с большим свободным местом");
+            A("usb.ui.note.changed", "The disks changed, so the question was closed. Choose the drive again.", "Список дисков изменился, поэтому вопрос закрыт. Выберите флешку снова.");
+
+            // the confirmations
+            A("usb.ui.dlg.create.title", "Create a bootable drive on disk {0}?", "Создать загрузочную флешку на диске {0}?");
+            A("usb.ui.dlg.create.body", "{0}\n{1}\n\nEverything on this drive will be erased and replaced with the boot system. This cannot be undone.",
+                                        "{0}\n{1}\n\nВсё содержимое этой флешки будет стёрто и заменено системой для загрузки. Это нельзя отменить.");
+            A("usb.ui.dlg.create.vols", "These volumes will be erased:", "Будут стёрты тома:");
+            A("usb.ui.dlg.create.check", "I understand that everything on this drive will be erased", "Я понимаю, что всё на этой флешке будет стёрто");
+            A("usb.ui.dlg.create.check2", "Yes, I mean to erase this large disk", "Да, я хочу стереть именно этот большой диск");
+            A("usb.ui.dlg.create.ok", "Erase and create", "Стереть и создать");
+            A("usb.ui.dlg.system.title", "Update the system on disk {0}?", "Обновить систему на диске {0}?");
+            A("usb.ui.dlg.finish.title", "Finish the bootable drive on disk {0}?", "Завершить создание флешки на диске {0}?");
+            A("usb.ui.dlg.system.body", "{0}\n{1}\n\nThe system on the drive is replaced with the newest one: it is downloaded and written again. Your files on the DDDATA partition stay untouched. Keep the drive plugged in until it is done.",
+                                        "{0}\n{1}\n\nСистема на флешке заменяется свежей: она скачивается и записывается заново. Ваши файлы на разделе DDDATA остаются нетронутыми. Не вынимайте флешку, пока всё не закончится.");
+            A("usb.ui.dlg.system.stay", "Your files on the DDDATA partition stay untouched. Keep the drive plugged in until it is done.",
+                                        "Ваши файлы на разделе DDDATA остаются нетронутыми. Не вынимайте флешку, пока всё не закончится.");
+            A("usb.ui.dlg.system.ok", "Update the system", "Обновить систему");
+            A("usb.ui.dlg.stop.title", "Stop writing the drive?", "Остановить запись флешки?");
+            A("usb.ui.dlg.stop.early", "Nothing has been written to the drive yet. Temporary files are removed.", "На флешку пока ничего не записано. Временные файлы удаляются.");
+            A("usb.ui.dlg.stop.late", "The drive is being written. If you stop now, it will not start a computer until you create it again (an update keeps your files). Temporary files are removed.",
+                                      "Флешка записывается. Если остановить сейчас, с неё не загрузится компьютер, пока вы не создадите её заново (при обновлении ваши файлы остаются). Временные файлы удаляются.");
+            A("usb.ui.dlg.stop.ok", "Stop", "Остановить");
+            A("usb.ui.dlg.stop.keep", "Keep going", "Продолжить");
+
+            // the run screen
+            A("usb.ui.run.create", "Creating the bootable drive", "Создание загрузочной флешки");
+            A("usb.ui.run.system", "Updating the system on the drive", "Обновление системы на флешке");
+            A("usb.ui.run.program", "Updating the program on the drive", "Обновление программы на флешке");
+            A("usb.ui.status", "Step {0} of 9: {1}", "Шаг {0} из 9: {1}");
+            A("usb.ui.stopping", "Stopping…", "Останавливаю…");
+            A("usb.ui.skipped", "skipped", "пропущено");
+            A("usb.ui.stepof", "This step: {0}%", "Этот шаг: {0}%");
+            A("usb.ui.speed", "{0}/s", "{0}/с");
+            A("usb.ui.left", "{0} left", "осталось {0}");
+            A("usb.ui.node.web", "Internet", "Интернет");
+            A("usb.ui.node.folder", "Your folder", "Ваша папка");
+            A("usb.ui.node.pc", "This computer", "Этот компьютер");
+            A("usb.ui.node.stick", "Drive (disk {0})", "Флешка (диск {0})");
+
+            // the results
+            A("usb.ui.done.title", "Ready", "Готово");
+            A("usb.ui.done.create", "The bootable drive is ready. It took {0}.", "Загрузочная флешка готова. Это заняло {0}.");
+            A("usb.ui.done.update", "The bootable drive is updated. It took {0}.", "Загрузочная флешка обновлена. Это заняло {0}.");
+            A("usb.ui.done.boot.title", "How to start a computer from this drive", "Как загрузить компьютер с этой флешки");
+            A("usb.ui.done.boot", "Plug the drive in, switch the computer on and open its boot menu at once: usually F12 (Dell, Lenovo, Acer, Gigabyte), F11 (MSI, ASRock), F8 or Esc (ASUS), Esc then F9 (HP). Choose the USB drive in the menu.",
+                                  "Вставьте флешку, включите компьютер и сразу откройте меню загрузки: обычно F12 (Dell, Lenovo, Acer, Gigabyte), F11 (MSI, ASRock), F8 или Esc (ASUS), Esc, затем F9 (HP). Выберите в меню USB-накопитель.");
+            A("usb.ui.done.secure", "If the computer refuses to start from the drive, open its UEFI settings and either enable \"Microsoft 3rd-party UEFI CA\" (a Secure Boot key) or turn Secure Boot off.",
+                                    "Если компьютер не загружается с флешки, откройте настройки UEFI и включите «Microsoft 3rd-party UEFI CA» (ключ Secure Boot) либо выключите Secure Boot.");
+            A("usb.ui.done.temp", "Temporary files were removed.", "Временные файлы удалены.");
+            A("usb.ui.done.offline", "Your image files were not touched.", "Ваши файлы образа не тронуты.");
+            A("usb.ui.failed.title", "Stopped because of an error", "Остановлено из-за ошибки");
+            A("usb.ui.cancelled.title", "Cancelled", "Отменено");
+            A("usb.ui.left.title", "What the drive holds now", "Что сейчас на флешке");
+            A("usb.ui.again", "You can try again from the list of drives.", "Можно попробовать снова из списка флешек.");
+            A("usb.ui.space.hint", "Choose a folder on a disk with more free space: the download goes there, and the job starts again.",
+                                   "Выберите папку на диске с большим свободным местом: скачивание пойдёт туда, и работа начнётся заново.");
         }
 
         public static string T(string key)

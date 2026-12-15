@@ -280,9 +280,10 @@ namespace DiskDuplicator
             healthList = Get<StackPanel>("HealthList");
             txtHealthTitle = Get<TextBlock>("TxtHealthTitle"); txtHealthSub = Get<TextBlock>("TxtHealthSub");
             btnHealthRefresh = Get<Button>("BtnHealthRefresh");
-            navHealth.Checked += delegate { healthView = true; partsView = false; partsPanel.Visibility = Visibility.Collapsed; setupPanel.Visibility = Visibility.Collapsed; healthPanel.Visibility = Visibility.Visible; LoadHealth(); };
+            navHealth.Checked += delegate { healthView = true; partsView = false; usbView = false; usbPanel.Visibility = Visibility.Collapsed; partsPanel.Visibility = Visibility.Collapsed; setupPanel.Visibility = Visibility.Collapsed; healthPanel.Visibility = Visibility.Visible; LoadHealth(); };
             btnHealthRefresh.Click += delegate { LoadHealth(); };
             InitParts();
+            InitUsb();
             listSrc.AddHandler(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, new RoutedEventHandler(OnDiskListButton));
             listDst.AddHandler(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, new RoutedEventHandler(OnDiskListButton));
             btnDetails.Click += delegate { ShowDetails(logBox.Visibility != Visibility.Visible); };
@@ -305,7 +306,7 @@ namespace DiskDuplicator
             navRestore.Checked += delegate { SetMode(JobMode.Restore); };
             navClone.Checked += delegate { SetMode(JobMode.Clone); };
             navVerify.Checked += delegate { SetMode(JobMode.Verify); };
-            btnLang.Click += delegate { L.Ru = !L.Ru; ApplyTexts(); RefreshDisks(); UpdateImageInfo(); if (healthView) LoadHealth(); ApplyPartTexts(); };
+            btnLang.Click += delegate { L.Ru = !L.Ru; ApplyTexts(); RefreshDisks(); UpdateImageInfo(); if (healthView) LoadHealth(); ApplyPartTexts(); ApplyUsbTexts(); };
             btnRefresh.Click += delegate { RefreshDisks(); };
             btnBrowseSrc.Click += delegate { BrowseSource(); };
             btnBrowseDst.Click += delegate { BrowseTarget(); };
@@ -368,7 +369,7 @@ namespace DiskDuplicator
         void InstallUpdate()
         {
             // Not while a job runs or is about to start (the estimate is awaited, or the confirmation is open): the restart would end it.
-            if (update == null || updating || running || startWait || pending != null || overlay.Visibility == Visibility.Visible || resumeOverlay.Visibility == Visibility.Visible) return;
+            if (update == null || updating || running || usbRunning || startWait || pending != null || overlay.Visibility == Visibility.Visible || resumeOverlay.Visibility == Visibility.Visible) return;
             updating = true;
             SetNavEnabled(false);
             btnStart.IsEnabled = false;
@@ -420,8 +421,8 @@ namespace DiskDuplicator
         void SetMode(JobMode m)
         {
             mode = m;
-            healthView = false; partsView = false;
-            healthPanel.Visibility = Visibility.Collapsed; partsPanel.Visibility = Visibility.Collapsed;
+            healthView = false; partsView = false; usbView = false;
+            healthPanel.Visibility = Visibility.Collapsed; partsPanel.Visibility = Visibility.Collapsed; usbPanel.Visibility = Visibility.Collapsed;
             setupPanel.Visibility = Visibility.Visible;
             txtError.Visibility = Visibility.Collapsed;
             ApplyTexts();
@@ -446,6 +447,7 @@ namespace DiskDuplicator
             txtHealthTitle.Text = L.T("title.health"); txtHealthSub.Text = L.T("sub.health");
             btnHealthRefresh.Content = L.T("btn.refresh");
             ApplyPartTexts();
+            ApplyUsbTexts();
 
             string m = mode.ToString().ToLowerInvariant();
             txtTitle.Text = L.T("title." + m);
@@ -597,7 +599,7 @@ namespace DiskDuplicator
         void OnDevicesChanged()
         {
             deviceTimer.Stop();
-            if (running || Program.Demo) return;
+            if (running || usbRunning || Program.Demo) return;
             if (resumeOverlay.Visibility == Visibility.Visible)
             {
                 // the question was asked about the disks of the old list
@@ -614,6 +616,7 @@ namespace DiskDuplicator
                 pending = null;
             }
             RefreshDisks();
+            if (usbView) UsbDevicesChanged();
             if (erasePending) ShowError(L.T("note.diskschanged"));
         }
 
@@ -1187,7 +1190,7 @@ namespace DiskDuplicator
 
         void SetNavEnabled(bool on)
         {
-            navBackup.IsEnabled = on; navRestore.IsEnabled = on; navClone.IsEnabled = on; navVerify.IsEnabled = on; navHealth.IsEnabled = on; navParts.IsEnabled = on;
+            navBackup.IsEnabled = on; navRestore.IsEnabled = on; navClone.IsEnabled = on; navVerify.IsEnabled = on; navHealth.IsEnabled = on; navParts.IsEnabled = on; navUsb.IsEnabled = on;
             btnLang.IsEnabled = on;
         }
 
@@ -1834,6 +1837,7 @@ namespace DiskDuplicator
         {
             try
             {
+                UsbSessionEnding();
                 if (running && cts != null)
                 {
                     cts.Cancel();
@@ -1846,6 +1850,7 @@ namespace DiskDuplicator
 
         void OnClosing(object sender, System.ComponentModel.CancelEventArgs e)
         {
+            if (UsbClosing(e)) return;
             if (!running) return;
             // Let the job stop cleanly (snapshots are removed, partial image deleted), then close.
             e.Cancel = true;
@@ -1984,6 +1989,7 @@ namespace DiskDuplicator
             Window.Loaded += delegate
             {
                 if (Program.DemoParts) PreparePartsScreenshot();
+                if (Program.DemoUsb != null) PrepareUsbScreenshot();
                 if (listSrc.Items.Count > 0) listSrc.SelectedIndex = 0;
                 if (listDst.Items.Count > 1) listDst.SelectedIndex = 1;
                 if (Program.DemoSpace) txtDstFile.Text = @"D:\Backups\disk0.ddup";
