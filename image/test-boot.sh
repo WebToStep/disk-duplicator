@@ -137,7 +137,7 @@ fail=0
 }
 
 case " $MODES " in *" uefi-sb "*)
-grep -q 'SB=1' "$OUT/boot-uefi-sb.serial.log" 2>/dev/null \
+grep -q 'SB=1' "$OUT/boot-uefi-sb$SUFFIX.serial.log" 2>/dev/null \
     && echo "uefi-sb: Secure Boot confirmed inside the guest (SB=1)"  \
     || { echo "uefi-sb: Secure Boot NOT confirmed (no SB=1)" ; fail=1; }
 ;; esac
