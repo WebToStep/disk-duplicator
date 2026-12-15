@@ -14,6 +14,7 @@ namespace DiskDuplicator
         public const string Version = "2.5.1";
 #endif
         public static bool Demo, DemoUpdate, DemoUpdating, DemoOptions, DemoDonate, DemoSpace, DemoParts, DemoPartsMore;
+        public static string DemoUsb;           // the bootable USB page in a screenshot: choose, confirm, run, done, failed, update (and space, cancelled); null elsewhere
         public static bool DemoStage;           // screenshot of the run screen during stage 1 of a restore with a check first
         public static string DemoRun = "";      // screenshot of the run screen: "", "verifyok", "verifyfail", "report...", "rescue", "rescuedone", "resume" or "resumechanged"
 
@@ -128,15 +129,16 @@ namespace DiskDuplicator
                 if (ex != null) DiagLog.Crash(ex, "UnobservedTask", false);
                 if (ex != null) { Thread t = new Thread(delegate() { OnCrash(ex, false); }); t.IsBackground = true; t.Start(); }
             };
-            // --screenshot <file.png> [backup|restore|clone|verify|run|health|partitions] [en|ru]
+            // --screenshot <file.png> [backup|restore|clone|verify|run|health|partitions|usb] [en|ru]
             if (openImage == null && args.Length > 3) L.Ru = args[3] == "ru";
             Demo = args.Length > 0 && openImage == null;
-            DemoUpdate = Demo && args.Length > 4 && args[4] == "update";
+            DemoUpdate = Demo && args.Length > 4 && args[4] == "update" && args[2] != "usb";
             DemoUpdating = Demo && args.Length > 4 && args[4] == "updating";
             DemoOptions = Demo && args.Length > 4 && args[4] == "options";
             DemoDonate = Demo && args.Length > 4 && args[4] == "donate";
             DemoSpace = Demo && args.Length > 4 && args[4] == "space";
             DemoParts = Demo && args.Length > 2 && args[2] == "partitions";
+            DemoUsb = Demo && args.Length > 2 && args[2] == "usb" ? (args.Length > 4 ? args[4] : "choose") : null;
             DemoPartsMore = DemoParts && args.Length > 4 && args[4] == "more";
             DemoStage = Demo && args.Length > 4 && args[4] == "stage1";
             if (Demo && args.Length > 4 && (args[4].StartsWith("verify") || args[4].StartsWith("report") || args[4].StartsWith("rescue") || args[4].StartsWith("resume"))) DemoRun = args[4];
@@ -152,6 +154,7 @@ namespace DiskDuplicator
                 JobMode m;
                 if (view == "health") ui.SelectHealth();
                 else if (view == "partitions") ui.SelectPartitions();
+                else if (view == "usb") ui.SelectUsb();
                 else if (view != "run" && Enum.TryParse(view, true, out m)) ui.SelectMode(m);
                 ui.ScreenshotAndExit(Path.GetFullPath(args[1]), view == "run");
             }
