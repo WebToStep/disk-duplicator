@@ -1,0 +1,166 @@
+#!/bin/sh
+# Disk Duplicator stick setup. Runs once per boot, before the display manager.
+#  1. finds the exFAT volume labelled DDDATA and mounts it on /media/DDDATA
+#  2. reads DiskDuplicator/stick.json and sets the session language (default: English)
+#  3. applies DiskDuplicator/drivers/: firmware/** -> /lib/firmware, *.deb -> dpkg -i
+# Never fails the boot: every step has a timeout and errors are only logged.
+# Status for the boot marker and the Drivers window: /run/dd-stick.status
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+
+LABEL=DDDATA
+MNT=/media/DDDATA
+STATUS=/run/dd-stick.status
+LOG=/run/dd-stick.log
+FWLIST=/run/dd-stick.firmware.list
+: > "$LOG"
+: > "$FWLIST"
+
+log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG"; }
+
+lang=en
+found=no
+mounted=no
+rw=no
+drvlog=none
+nfw=0
+ndeb=0
+debok=0
+
+# --- 1. locate and mount DDDATA ------------------------------------------------
+timeout 8 udevadm settle --timeout=5 >/dev/null 2>&1 || true
+dev=
+i=0
+while [ "$i" -lt 4 ]; do
+    dev=$(timeout 5 blkid -L "$LABEL" 2>/dev/null | head -n 1)
+    [ -n "$dev" ] && break
+    i=$((i + 1))
+    sleep 1
+done
+
+if [ -n "$dev" ]; then
+    found=yes
+    log "volume $LABEL: $dev"
+    if mountpoint -q "$MNT" 2>/dev/null; then
+        mounted=yes
+    else
+        mkdir -p "$MNT" 2>/dev/null
+        opts=noatime,uid=1000,gid=1000,fmask=0002,dmask=0002,iocharset=utf8
+        if timeout 30 mount -t exfat -o "rw,$opts" "$dev" "$MNT" >>"$LOG" 2>&1; then
+            mounted=yes; rw=yes
+        elif timeout 30 mount -t exfat -o "ro,$opts" "$dev" "$MNT" >>"$LOG" 2>&1; then
+            mounted=yes
+            log "mounted read-only"
+        else
+            log "cannot mount $dev"
+        fi
+    fi
+    # mountpoint may already have been mounted by someone else: find out whether it is writable
+    if [ "$mounted" = yes ] && [ "$rw" = no ]; then
+        grep -q " $MNT .* rw[ ,]" /proc/mounts 2>/dev/null && rw=yes
+    fi
+else
+    log "volume $LABEL not found"
+fi
+
+BASE="$MNT/DiskDuplicator"
+
+# --- 2. language from stick.json -----------------------------------------------
+if [ "$mounted" = yes ] && [ -f "$BASE/stick.json" ]; then
+    lang=$(timeout 10 python3 -I -c '
+import json, sys
+try:
+    with open(sys.argv[1], "rb") as f:
+        raw = f.read(65536)
+    d = json.loads(raw.decode("utf-8-sig"))
+    v = str(d.get("lang", "")) if isinstance(d, dict) else ""
+except Exception:
+    v = ""
+print("ru" if v.strip().lower().startswith("ru") else "en")
+' "$BASE/stick.json" 2>>"$LOG")
+    case "$lang" in ru|en) ;; *) lang=en ;; esac
+    log "stick.json: lang=$lang"
+else
+    log "no stick.json: lang=en"
+fi
+
+case "$lang" in
+    ru) loc=ru_RU.UTF-8; language=ru:en ;;
+    *)  loc=en_US.UTF-8; language=en_US:en ;;
+esac
+printf 'LANG=%s\nLANGUAGE=%s\n' "$loc" "$language" > /etc/default/locale
+# live-config / AccountsService may have set a language for the user already: keep them in step
+for f in /var/lib/AccountsService/users/*; do
+    [ -f "$f" ] || continue
+    sed -i "s/^Language=.*/Language=$loc/" "$f" 2>/dev/null
+done
+
+# --- 3. drivers ------------------------------------------------------------------
+DRV="$BASE/drivers"
+if [ "$mounted" = yes ] && [ -d "$DRV" ]; then
+    stamp=$(date '+%Y%m%d-%H%M%S')
+    [ "$rw" = yes ] && mkdir -p "$BASE/logs" 2>/dev/null && drvlog="$BASE/logs/drivers-$stamp.log"
+    log "drivers folder: $DRV"
+
+    # firmware/** -> /lib/firmware (the live overlay, gone after reboot)
+    if [ -d "$DRV/firmware" ]; then
+        ( cd "$DRV/firmware" && find . -type f 2>/dev/null ) | while IFS= read -r f; do
+            f=${f#./}
+            mkdir -p "/lib/firmware/$(dirname "$f")" 2>/dev/null
+            if timeout 60 cp -f "$DRV/firmware/$f" "/lib/firmware/$f" 2>>"$LOG"; then
+                echo "$f" >> "$FWLIST"
+                log "firmware: $f"
+            else
+                log "firmware FAILED: $f"
+            fi
+        done
+        nfw=$(wc -l < "$FWLIST" | tr -d ' ')
+    fi
+
+    # *.deb -> dpkg -i
+    for deb in "$DRV"/*.deb; do
+        [ -f "$deb" ] || continue
+        ndeb=$((ndeb + 1))
+        log "dpkg -i $(basename "$deb")"
+        if timeout 120 dpkg -i "$deb" >>"$LOG" 2>&1; then
+            debok=$((debok + 1))
+        else
+            log "dpkg FAILED: $(basename "$deb")"
+        fi
+    done
+    [ "$ndeb" -gt 0 ] && { timeout 60 depmod -a >>"$LOG" 2>&1 || true; }
+
+    # make the kernel look at devices again (new firmware or modules)
+    if [ "$nfw" -gt 0 ] || [ "$debok" -gt 0 ]; then
+        log "re-triggering udev"
+        timeout 30 udevadm trigger --action=add --type=devices >>"$LOG" 2>&1 || true
+        timeout 40 udevadm settle --timeout=30 >>"$LOG" 2>&1 || true
+        for d in /sys/bus/pci/devices/*; do
+            [ -e "$d" ] || continue
+            [ -e "$d/driver" ] && continue
+            echo "${d##*/}" > /sys/bus/pci/drivers_probe 2>/dev/null || true
+        done
+    fi
+    log "drivers done: firmware=$nfw deb=$debok/$ndeb"
+fi
+
+# --- status ----------------------------------------------------------------------
+{
+    echo "found=$found"
+    echo "device=$dev"
+    echo "mounted=$mounted"
+    echo "writable=$rw"
+    echo "lang=$lang"
+    echo "locale=$loc"
+    echo "firmware_files=$nfw"
+    echo "deb_total=$ndeb"
+    echo "deb_ok=$debok"
+    echo "drivers_log=$drvlog"
+} > "$STATUS"
+cp -f "$LOG" /var/log/dd-stick.log 2>/dev/null || true
+# copy the log to the stick (only when a drivers folder was processed)
+if [ "$drvlog" != none ]; then
+    cp -f "$LOG" "$drvlog" 2>/dev/null || true
+    sync -f "$BASE" 2>/dev/null || sync
+fi
+exit 0

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Shut down
+Name[ru]=Выключить
+Comment=Shut down
+Comment[ru]=Выключить
+Exec=/usr/local/bin/dd-desktop shutdown
+Icon=system-shutdown
+Terminal=false
+StartupNotify=true
+Categories=System;

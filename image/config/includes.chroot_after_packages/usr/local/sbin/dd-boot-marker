@@ -26,4 +26,34 @@ else
 fi
 lock=$(cat /sys/kernel/security/lockdown 2>/dev/null | tr ' ' '_')
 [ -n "$lock" ] || lock=none
-printf 'DD-BOOT-OK %s FW=%s SB=%s KERNEL=%s LOCKDOWN=%s\n' "$up" "$fw" "$sb" "$(uname -r)" "$lock" > /dev/ttyS0
+
+# Session language: LANG of the running xfce4-session (what the desktop really uses)
+sl=none
+pid=$(pgrep -x xfce4-session 2>/dev/null | head -n 1)
+if [ -n "$pid" ] && [ -r "/proc/$pid/environ" ]; then
+    sl=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^LANG=//p' | head -n 1)
+    [ -n "$sl" ] || sl=unset
+fi
+
+# Result of dd-stick-setup (DDDATA, stick.json, drivers)
+st=/run/dd-stick.status
+stick=none; userfw=0; drvlog=none
+if [ -f "$st" ]; then
+    stick=$(sed -n 's/^found=//p' "$st")/$(sed -n 's/^mounted=//p' "$st")
+    userfw=$(sed -n 's/^firmware_files=//p' "$st")
+    drvlog=$(sed -n 's/^drivers_log=//p' "$st")
+fi
+
+printf 'DD-BOOT-OK %s FW=%s SB=%s KERNEL=%s LOCKDOWN=%s LANG=%s STICK=%s USERFW=%s DRVLOG=%s\n' \
+    "$up" "$fw" "$sb" "$(uname -r)" "$lock" "$sl" "$stick" "$userfw" "$drvlog" > /dev/ttyS0
+
+# Extra evidence lines (the test only looks at the first line with DD-BOOT-OK)
+if [ -f "$st" ]; then
+    sed 's/^/DD-STICK-STATUS /' "$st" > /dev/ttyS0
+    sed 's/^/DD-STICK-FIRMWARE /' /run/dd-stick.firmware.list > /dev/ttyS0 2>/dev/null
+    sed 's/^/DD-STICK-LOG /' /run/dd-stick.log > /dev/ttyS0 2>/dev/null
+    # files that really exist in /lib/firmware now
+    while IFS= read -r f; do
+        [ -f "/lib/firmware/$f" ] && echo "DD-STICK-FWFILE /lib/firmware/$f" > /dev/ttyS0
+    done < /run/dd-stick.firmware.list
+fi
