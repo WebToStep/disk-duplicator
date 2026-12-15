@@ -42,7 +42,7 @@ namespace DiskDuplicator
         public string TempBase;
         /// <summary>Pin and transport of the download (Cancel, Progress and Log are set by the job). Null: the defaults.</summary>
         public UsbFetchOptions Fetch;
-        /// <summary>The program copied to the stick; null: the running DiskDuplicator.exe.</summary>
+        /// <summary>The program copied to the stick; null: the running DiskDuplicator.exe (held open since the start, UsbProgramFile.Running).</summary>
         public string ProgramPath;
         /// <summary>The version written to stick.json; null: Program.Version.</summary>
         public string AppVersion;
@@ -106,6 +106,8 @@ namespace DiskDuplicator
         UsbImageSet image;
         UsbP2Root p2;
         UsbPlan.StickInfo stick;
+        UsbProgramFile program;
+        bool ownProgram;
 
         public UsbJob(UsbJobSpec spec)
         {
@@ -268,8 +270,9 @@ namespace DiskDuplicator
 
         void CleanUp()
         {
-            try { if (p2 != null) p2.Dispose(); } catch (Exception ex) { Say(ex.Message); }
             p2 = null;
+            try { if (ownProgram && program != null) program.Dispose(); } catch (Exception ex) { Say(ex.Message); }
+            program = null;
             try { if (dev != null) dev.Dispose(); } catch (Exception ex) { Say(ex.Message); }
             dev = null;
             if (image != null)
@@ -291,6 +294,7 @@ namespace DiskDuplicator
             // 1. The stick: the rules of section 4 against the disk as Windows lists it now, then the disk opened (nothing changes) and
             // checked against the identity the user confirmed. An update needs a stick made by this program.
             Begin(UsbJobStep.Check);
+            OpenProgram();
             CheckEligible(null);
             dev = spec.OpenDevice != null ? spec.OpenDevice(spec.Disk, spec.Identity) : UsbDiskDevice.Open(spec.Disk, spec.Identity);
             dev.Log = Say;
@@ -307,9 +311,19 @@ namespace DiskDuplicator
                 dev.CheckIdentity();
                 stick = ReadOurs();
                 p2 = dev.OpenP2Root(stick.P2Lba * UsbPlan.Sector, stick.P2Sectors * UsbPlan.Sector, cancel);
+                CheckP2Ours();
+                // Only the program files of a complete stick: an unfinished create or update of the system needs Finish instead.
+                UsbStickInfo now = new UsbStickInfo();
+                string marker;
+                if (!UsbStick.TryReadMarker(Dir, out marker)) throw new UsbWriteException("unfinished", L.T("usb.job.err.unchecked"));
+                UsbStick.ReadStickJson(UsbFs.Join(Dir, UsbStick.StickJson), now);
+                if ((marker != null && marker != "program") || now.Base == null) throw new UsbWriteException("unfinished", L.T("usb.job.err.unfinished"));
                 Skip(UsbJobStep.WriteSystem);
                 Begin(UsbJobStep.AddProgram);
+                WriteMarker("program");
+                left = UsbStickState.OursProgramIncomplete;
                 AddProgram(false);
+                RemoveMarker();
                 Skip(UsbJobStep.VerifyWrite);
                 End(UsbStepEnd.Done);
                 return;
@@ -322,6 +336,8 @@ namespace DiskDuplicator
                 Begin(UsbJobStep.Download);
                 image = UsbFetch.Download(fo, spec.TempBase);
                 Begin(UsbJobStep.CheckImage);
+                // The downloaded files are checked again through handles that stay open until the end (nobody can change them meanwhile).
+                UsbFetch.Hold(fo, image, false);
             }
             else
             {
@@ -331,6 +347,7 @@ namespace DiskDuplicator
                 image = UsbFetch.OpenOffline(fo, spec.OfflinePaths);
             }
             // Cheap checks now, so that a bad image is refused before the stick is touched; UsbWriter hashes head.bin again before writing.
+            // From here on head.bin and p1.img.gz are read only through the handles the image set holds.
             UsbSource.Load(image);
             cancel.ThrowIfCancellationRequested();
 
@@ -366,8 +383,9 @@ namespace DiskDuplicator
             wo.BeforeFirstWrite = delegate
             {
                 if (plan.Create) return;
-                // The update needs p2 for its marker and for step 6; when Windows does not show p2, nothing is written.
+                // The update needs p2 for its marker and for step 6; when Windows does not show p2, or it is not exFAT, nothing is written.
                 p2 = dev.OpenP2Root(stick.P2Lba * UsbPlan.Sector, stick.P2Sectors * UsbPlan.Sector, cancel);
+                CheckP2Ours();
                 WriteMarker("update");
                 left = UsbStickState.OursUpdateInterrupted;
             };
@@ -377,6 +395,7 @@ namespace DiskDuplicator
                 if (plan.Create)
                 {
                     p2 = dev.OpenP2Root(UsbPlan.P2Offset, plan.P2Sectors * UsbPlan.Sector, cancel);
+                    CheckP2Ours();
                     WriteMarker("create");
                 }
                 AddProgram(plan.Create);
@@ -444,48 +463,64 @@ namespace DiskDuplicator
         }
 
         // ------------------------------------------------------------------ step 6: the program on p2
+        // T-U19: every file and folder on p2 is used through UsbFs: the volume path (no drive letter), no link followed or accepted.
 
-        string Dir { get { return Path.Combine(p2.Path, UsbStick.Folder); } }
+        string Dir { get { return UsbFs.Join(p2.Path, UsbStick.Folder); } }
+
+        /// <summary>The program to copy, opened now: the running one is held since the program started (UsbProgramFile.Running).</summary>
+        void OpenProgram()
+        {
+            if (spec.ProgramPath != null) { program = UsbProgramFile.Open(spec.ProgramPath, true); ownProgram = true; }
+            else if (UsbProgramFile.Running != null) { program = UsbProgramFile.Running; ownProgram = false; }
+            else { program = UsbProgramFile.Open(Protect.ProgramPath, true); ownProgram = true; }
+        }
+
+        /// <summary>F8: p2 of a stick made by this program is exFAT; anything else is refused before it is changed.</summary>
+        void CheckP2Ours()
+        {
+            if (!p2.IsExFat) throw new UsbWriteException("p2fs", L.F("usb.write.err.p2fs", p2.FileSystem.Length > 0 ? p2.FileSystem : "?"));
+        }
 
         void WriteMarker(string kind)
         {
-            Directory.CreateDirectory(Dir);
-            WriteFile(Path.Combine(Dir, UsbStick.Marker), Encoding.ASCII.GetBytes(kind + "\r\n" + DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ") + "\r\n"));
+            UsbFs.EnsureDir(Dir);
+            WriteFile(UsbFs.Join(Dir, UsbStick.Marker), Encoding.ASCII.GetBytes(kind + "\r\n" + DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ") + "\r\n"));
         }
 
         void RemoveMarker()
         {
             if (p2 == null) return;
-            string m = Path.Combine(Dir, UsbStick.Marker);
-            try { if (File.Exists(m)) File.Delete(m); }
+            try { UsbFs.Delete(UsbFs.Join(Dir, UsbStick.Marker)); }
             catch (Exception ex) { throw new UsbWriteException("copy", L.F("usb.write.err.copy", UsbStick.Marker, ex.Message), ex); }
         }
 
         /// <summary>
         /// DiskDuplicator\ on p2: the running program, stick.json, drivers\firmware\, logs\ and drivers\README.txt. fresh (a new stick):
         /// everything is written; otherwise the program and stick.json are replaced and drivers\ and logs\ are kept as they are.
-        /// Each file is written under a temporary name, read back and compared, then put in place.
+        /// Each file is written under a temporary name, read back from the device and compared, then put in place (UsbFs.WriteReplace).
         /// </summary>
         void AddProgram(bool fresh)
         {
             cancel.ThrowIfCancellationRequested();
             string dir = Dir;
-            string drivers = Path.Combine(dir, "drivers");
-            Directory.CreateDirectory(Path.Combine(drivers, "firmware"));
-            Directory.CreateDirectory(Path.Combine(dir, "logs"));
-            string readme = Path.Combine(drivers, "README.txt");
-            if (fresh || !File.Exists(readme)) WriteFile(readme, new UTF8Encoding(true).GetBytes(L.T("usb.write.readme").Replace("\n", "\r\n")));
+            string drivers = UsbFs.Join(dir, "drivers");
+            UsbFs.EnsureDir(dir);
+            UsbFs.EnsureDir(drivers);
+            UsbFs.EnsureDir(UsbFs.Join(drivers, "firmware"));
+            UsbFs.EnsureDir(UsbFs.Join(dir, "logs"));
+            string readme = UsbFs.Join(drivers, "README.txt");
+            if (fresh || !UsbFs.Exists(readme)) WriteFile(readme, new UTF8Encoding(true).GetBytes(L.T("usb.write.readme").Replace("\n", "\r\n")));
 
-            string exe = spec.ProgramPath ?? Protect.ProgramPath;
-            byte[] program;
-            try { program = File.ReadAllBytes(exe); }
-            catch (Exception ex) { throw new UsbWriteException("copy", L.F("usb.write.err.copy", Path.GetFileName(exe), ex.Message), ex); }
+            byte[] bytes;
+            try { bytes = program.ReadAll(); }
+            catch (UsbWriteException) { throw; }
+            catch (Exception ex) { throw new UsbWriteException("copy", L.F("usb.write.err.copy", "DiskDuplicator.exe", ex.Message), ex); }
             cancel.ThrowIfCancellationRequested();
-            WriteFile(Path.Combine(dir, "DiskDuplicator.exe"), program);
+            WriteFile(UsbFs.Join(dir, "DiskDuplicator.exe"), bytes);
             Say(L.F("usb.job.log.copied", "DiskDuplicator.exe"));
 
             UsbStickInfo old = new UsbStickInfo();
-            string json = Path.Combine(dir, UsbStick.StickJson);
+            string json = UsbFs.Join(dir, UsbStick.StickJson);
             if (!fresh) UsbStick.ReadStickJson(json, old);
             string tag = image != null ? image.Manifest.Base : (old.Base ?? "");
             string created = !fresh && !string.IsNullOrEmpty(old.Created) ? old.Created : DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
@@ -511,42 +546,128 @@ namespace DiskDuplicator
             return sb.Append('"').ToString();
         }
 
-        /// <summary>Writes data to path.tmp, flushes it to the device, reads it back and compares, then replaces path with it.</summary>
+        /// <summary>UsbFs.WriteReplace with the errors of the job ("copy", "reparse", cancellation).</summary>
         void WriteFile(string path, byte[] data)
         {
-            string name = Path.GetFileName(path);
-            string tmp = path + ".tmp";
+            try { UsbFs.WriteReplace(path, data, cancel); }
+            catch (OperationCanceledException) { throw; }
+            catch (UsbWriteException) { throw; }
+            catch (Exception ex) { throw new UsbWriteException("copy", L.F("usb.write.err.copy", UsbFs.NameOf(path), ex.Message), ex); }
+        }
+    }
+
+    /// <summary>
+    /// T-U19 (F6): the program file that step 6 copies to the stick. Normally it is held open from the start of the program with
+    /// FileShare.Read | FileShare.Delete and read through that handle: nobody can change its bytes while it is open, and a file put at
+    /// its path later is not the one copied. Delete sharing is allowed on purpose: the program's own updater renames the running exe
+    /// (DiskDuplicator.exe.old); a rename does not change what the handle reads. When the file cannot be held, its SHA-256 is taken at
+    /// once and the bytes read later must match it ("program" otherwise).
+    /// </summary>
+    internal sealed class UsbProgramFile : IDisposable
+    {
+        /// <summary>The running program, held since the start of the window (UsbStartup); null before that and in other modes.</summary>
+        public static UsbProgramFile Running;
+
+        public readonly string Path;
+        FileStream held;
+        string sha;
+
+        UsbProgramFile(string path) { Path = path; }
+
+        public bool IsHeld { get { return held != null; } }
+
+        /// <summary>Holds the file (hold true and it can be opened), or else records its SHA-256 now.</summary>
+        public static UsbProgramFile Open(string path, bool hold)
+        {
+            UsbProgramFile p = new UsbProgramFile(path);
+            if (hold)
+            {
+                try { p.held = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1 << 16); return p; }
+                catch (Exception) { }
+            }
+            p.sha = UsbFetch.Sha256Hex(File.ReadAllBytes(path));
+            return p;
+        }
+
+        /// <summary>The bytes of the program: from the held handle, or read again and compared with the SHA-256 taken when it was opened.</summary>
+        public byte[] ReadAll()
+        {
+            FileStream f = held;
+            if (f != null)
+            {
+                lock (f)
+                {
+                    if (f.Length > int.MaxValue) throw new IOException(Path);
+                    byte[] b = new byte[f.Length];
+                    f.Position = 0;
+                    int got = 0;
+                    while (got < b.Length)
+                    {
+                        int n = f.Read(b, got, b.Length - got);
+                        if (n <= 0) throw new EndOfStreamException();
+                        got += n;
+                    }
+                    return b;
+                }
+            }
+            byte[] data = File.ReadAllBytes(Path);
+            if (!string.Equals(UsbFetch.Sha256Hex(data), sha, StringComparison.Ordinal)) throw new UsbWriteException("program", L.T("usb.write.err.program"));
+            return data;
+        }
+
+        public void Dispose()
+        {
+            FileStream f = held;
+            held = null;
+            if (f != null) f.Dispose();
+        }
+    }
+
+    /// <summary>T-U19: what the bootable USB feature does when the window starts (not in --screenshot or command-line modes).</summary>
+    internal static class UsbStartup
+    {
+        const string Key = @"Software\DiskDuplicator", TempBaseValue = "UsbTempBase";
+
+        /// <summary>Holds the running exe (F6) and, in the background, removes leftover temporary folders in %TEMP% and in the folder the user chose last (F5).</summary>
+        public static void Run()
+        {
+            try { UsbProgramFile.Running = UsbProgramFile.Open(Protect.ProgramPath, true); }
+            catch (Exception ex) { DiagLog.Early("usb: the program file could not be opened: " + ex.Message); }
+            string chosen = SavedTempBase();
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    UsbTemp.CleanupStale(null, DiagLog.Early);
+                    if (!string.IsNullOrEmpty(chosen)) UsbTemp.CleanupStale(chosen, DiagLog.Early);
+                }
+                catch (Exception) { }
+            });
+        }
+
+        /// <summary>The temporary folder base the user chose last (HKCU\Software\DiskDuplicator, UsbTempBase), or null.</summary>
+        public static string SavedTempBase()
+        {
             try
             {
-                using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
+                using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Key))
                 {
-                    int off = 0;
-                    while (off < data.Length)
-                    {
-                        cancel.ThrowIfCancellationRequested();
-                        int n = Math.Min(1 << 20, data.Length - off);
-                        fs.Write(data, off, n);
-                        off += n;
-                    }
-                    fs.Flush(true);
+                    string v = k != null ? k.GetValue(TempBaseValue) as string : null;
+                    return !string.IsNullOrEmpty(v) && System.IO.Path.IsPathRooted(v) ? v : null;
                 }
-                byte[] back = File.ReadAllBytes(tmp);
-                if (!SameBytes(back, data)) throw new UsbWriteException("copy", L.F("usb.write.err.copyverify", name));
-                if (File.Exists(path)) File.Delete(path);
-                File.Move(tmp, path);
             }
-            catch (OperationCanceledException) { TryDelete(tmp); throw; }
-            catch (UsbWriteException) { TryDelete(tmp); throw; }
-            catch (Exception ex) { TryDelete(tmp); throw new UsbWriteException("copy", L.F("usb.write.err.copy", name, ex.Message), ex); }
+            catch (Exception) { return null; }
         }
 
-        static bool SameBytes(byte[] a, byte[] b)
+        /// <summary>Remembers a temporary folder base the user chose, so that the next start cleans it as well.</summary>
+        public static void SaveTempBase(string dir)
         {
-            if (a.Length != b.Length) return false;
-            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
-            return true;
+            try
+            {
+                using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(Key))
+                    if (k != null) k.SetValue(TempBaseValue, dir ?? "");
+            }
+            catch (Exception) { }
         }
-
-        static void TryDelete(string p) { try { if (File.Exists(p)) File.Delete(p); } catch (Exception) { } }
     }
 }

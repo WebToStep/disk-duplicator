@@ -4,7 +4,9 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 
@@ -285,6 +287,16 @@ namespace DiskDuplicator
                    File.Exists(Path.Combine(Path.GetDirectoryName(s.P1Path), "lock")));
             bool mono = true; for (int i = 1; i < prog.Count; i++) if (prog[i][0] < prog[i - 1][0]) mono = false;
             Expect("download: progress is monotonic and ends at the total", prog.Count > 0 && mono && prog[prog.Count - 1][0] == HeadSize + d.Gz.Length && prog[prog.Count - 1][1] == HeadSize + d.Gz.Length);
+            // T-U19 (F4): the downloaded files are checked again through handles that stay open; nobody can change them meanwhile.
+            o.Progress = null;
+            Expect("hold: the downloaded files are checked again through the held handles", NoThrow(delegate { Hold(o, s, false); }) && s.Held);
+            Expect("hold: a held file cannot be written, renamed or deleted", WriteFails(s.HeadPath) && WriteFails(s.P1Path) &&
+                   MoveFails(s.P1Path) && FileSha(s.P1Path) == d.GzSha);
+            byte[] rh = ReadHead(s);
+            Expect("hold: head.bin is read from its handle", rh != null && Sha256Hex(rh) == d.HeadSha);
+            s.Release();
+            using (FileStream fs = new FileStream(s.P1Path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read)) { fs.Position = 10; fs.WriteByte(0x5A); }
+            Expect("hold: a file changed after the download is refused (verify), nothing stays open", Throws(delegate { Hold(o, s, false); }, "verify", null) && !s.Held && !WriteFails(s.P1Path));
             s.Dispose(); s.Dispose();
             Expect("cleanup after success: nothing left, Dispose is idempotent", UsbDirs(baseDir).Length == 0);
 
@@ -407,7 +419,17 @@ namespace DiskDuplicator
             o.Progress = delegate(long dn, long tot, double sp) { done = dn; };
             UsbImageSet s = OpenOffline(o, folder);
             Expect("offline folder: used in place, verified, progress reaches the total", !s.IsTemporary && s.HeadPath == hp && s.P1Path == pp && done == HeadSize + d.Gz.Length);
+            Expect("offline: the checked files stay held (deny write) until the set is disposed", s.Held && WriteFails(hp) && MoveFails(hp));
+            MemoryStream rawOut = new MemoryStream();
+            using (RawStream rs = OpenRaw(s))
+            {
+                byte[] buf = new byte[65536]; int n;
+                while ((n = rs.Read(buf, 0, buf.Length)) > 0) rawOut.Write(buf, 0, n);
+                Expect("offline: p1 is unpacked from the held handle and verified", rs.Verified && Sha256Hex(rawOut.ToArray()) == d.RawSha);
+            }
+            Expect("offline: reading p1 leaves the handle open", s.Held && MoveFails(pp));
             s.Dispose(); s.Dispose();
+            Expect("offline: released after dispose", !s.Held);
             Expect("offline: the user's files are untouched after use", File.Exists(mp) && FileSha(hp) == d.HeadSha && FileSha(pp) == d.GzSha && FileSha(mp) == Sha256Hex(d.ManifestBytes) &&
                    File.GetLastWriteTimeUtc(hp) == stamp && File.GetLastWriteTimeUtc(pp) == stamp && File.GetLastWriteTimeUtc(mp) == stamp &&
                    (File.GetAttributes(pp) & FileAttributes.ReadOnly) != 0 && Directory.GetFiles(folder).Length == 3);
@@ -449,17 +471,39 @@ namespace DiskDuplicator
             Expect("temp: folder usb-<id> with an open lock file", Path.GetFileName(live.Dir).StartsWith("usb-") && Path.GetDirectoryName(live.Dir) == root && File.Exists(Path.Combine(live.Dir, "lock")));
             Expect("temp: lock cannot be opened by another handle", LockHeld(live));
 
+            // T-U19: the folder has an explicit, protected DACL: Administrators, SYSTEM, the current user; nothing inherited.
+            DirectorySecurity ds = Directory.GetAccessControl(live.Dir);
+            SecurityIdentifier me = WindowsIdentity.GetCurrent().User;
+            List<string> sids = new List<string>();
+            bool inherited = false, full = true;
+            foreach (FileSystemAccessRule r in ds.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+            {
+                if (r.IsInherited) inherited = true;
+                if (r.AccessControlType != AccessControlType.Allow || (r.FileSystemRights & FileSystemRights.FullControl) != FileSystemRights.FullControl) full = false;
+                if (!sids.Contains(r.IdentityReference.Value)) sids.Add(r.IdentityReference.Value);
+            }
+            sids.Sort();
+            List<string> want = new List<string> { "S-1-5-32-544", "S-1-5-18", me.Value };
+            want.Sort();
+            Expect("temp: the folder has a protected DACL: Administrators, SYSTEM and the current user, full control, nothing inherited",
+                   ds.AreAccessRulesProtected && !inherited && full && string.Join(",", sids.ToArray()) == string.Join(",", want.ToArray()));
+            Expect("temp: the owner check allows the current user, Administrators and SYSTEM only",
+                   UsbTemp.OwnerAllowed(me) && UsbTemp.OwnerAllowed(new SecurityIdentifier("S-1-5-32-544")) && UsbTemp.OwnerAllowed(new SecurityIdentifier("S-1-5-18")) &&
+                   !UsbTemp.OwnerAllowed(new SecurityIdentifier("S-1-5-32-545")) && !UsbTemp.OwnerAllowed(new SecurityIdentifier("S-1-1-0")) &&
+                   !UsbTemp.OwnerAllowed(new SecurityIdentifier("S-1-5-21-1-2-3-1001")) && !UsbTemp.OwnerAllowed(null));
+
             // stale folders
             string outside = Path.Combine(work, "outside"); Directory.CreateDirectory(outside);
             string precious = Path.Combine(outside, "precious.txt"); File.WriteAllText(precious, "do not delete");
-            string stale1 = Path.Combine(root, "usb-0stale1");              // with content, a read-only file, a junction to the outside folder
-            Directory.CreateDirectory(Path.Combine(stale1, "a", "b"));
+            string stale1 = Path.Combine(root, "usb-0stale1");              // files, a read-only file, a junction to the outside folder (present before the walk)
+            Directory.CreateDirectory(stale1);
             File.WriteAllText(Path.Combine(stale1, "lock"), "");
-            File.WriteAllText(Path.Combine(stale1, "a", "b", "x.bin"), "x");
+            File.WriteAllText(Path.Combine(stale1, "x.bin"), "x");
             File.WriteAllText(Path.Combine(stale1, "ro.bin"), "x"); File.SetAttributes(Path.Combine(stale1, "ro.bin"), FileAttributes.ReadOnly);
-            MakeJunction(Path.Combine(stale1, "a", "link"), outside);
-            bool junction = Directory.Exists(Path.Combine(stale1, "a", "link")) && (File.GetAttributes(Path.Combine(stale1, "a", "link")) & FileAttributes.ReparsePoint) != 0;
+            MakeJunction(Path.Combine(stale1, "link"), outside);
+            bool junction = Directory.Exists(Path.Combine(stale1, "link")) && (File.GetAttributes(Path.Combine(stale1, "link")) & FileAttributes.ReparsePoint) != 0;
             Expect("temp: a junction for the test could be made", junction);
+            Directory.CreateDirectory(Path.Combine(stale1, "empty"));                                    // an empty subfolder: removed
             string stale2 = Path.Combine(root, "usb-0stale2"); Directory.CreateDirectory(stale2);        // no lock file, old
             Directory.SetLastWriteTimeUtc(stale2, DateTime.UtcNow.AddHours(-2));
             string young = Path.Combine(root, "usb-0young"); Directory.CreateDirectory(young);          // no lock file, just made: maybe being created now
@@ -467,13 +511,47 @@ namespace DiskDuplicator
             string notUsb = Path.Combine(root, "usbx"); Directory.CreateDirectory(notUsb);
             string linkDir = Path.Combine(root, "usb-0link");                                            // a junction in the place of a usb folder
             MakeJunction(linkDir, outside);
+            string planted = Path.Combine(root, "usb-0planted");                                         // a subfolder with files planted in it
+            Directory.CreateDirectory(Path.Combine(planted, "sub"));
+            File.WriteAllText(Path.Combine(planted, "lock"), "");
+            File.WriteAllText(Path.Combine(planted, "a.bin"), "a");
+            File.WriteAllText(Path.Combine(planted, "sub", "inner.txt"), "planted");
+            string swapped = Path.Combine(root, "usb-0swapped");                                         // a subfolder swapped for a junction during the walk
+            Directory.CreateDirectory(Path.Combine(swapped, "s"));
+            File.WriteAllText(Path.Combine(swapped, "lock"), "");
+            File.WriteAllText(Path.Combine(swapped, "b.bin"), "b");
+            string other = Path.Combine(root, "usb-0other");                                             // owned by another account (simulated)
+            Directory.CreateDirectory(other); File.WriteAllText(Path.Combine(other, "lock"), ""); File.WriteAllText(Path.Combine(other, "o.bin"), "o");
             UsbTemp second = UsbTemp.Create(baseDir);                                                    // another live folder
+            bool swappedOnce = false;
+            UsbTemp.TestBeforeOpen = delegate(string path)
+            {
+                if (swappedOnce || !string.Equals(path, Path.Combine(swapped, "s"), StringComparison.OrdinalIgnoreCase)) return;
+                swappedOnce = true;
+                Directory.Delete(path, false);          // enumerated as a folder, now a junction to the outside folder
+                MakeJunction(path, outside);
+            };
+            UsbTemp.TestOwnerOf = delegate(string d)
+            {
+                if (string.Equals(Path.GetFileName(d), "usb-0other", StringComparison.OrdinalIgnoreCase)) return new SecurityIdentifier("S-1-5-21-1-2-3-1001");
+                return (SecurityIdentifier)Directory.GetAccessControl(d, AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier));
+            };
             List<string> removedLog = new List<string>();
-            int removed = UsbTemp.CleanupStale(baseDir, removedLog.Add);
-            Expect("stale cleanup: removes the abandoned folders (with junction inside, read-only file, junction in place)", removed == 3 && !Directory.Exists(stale1) && !Directory.Exists(stale2) && !Directory.Exists(linkDir));
-            Expect("stale cleanup: the target of the junctions is not touched", File.Exists(precious) && File.ReadAllText(precious) == "do not delete");
+            int removed;
+            try { removed = UsbTemp.CleanupStale(baseDir, removedLog.Add); }
+            finally { UsbTemp.TestBeforeOpen = null; UsbTemp.TestOwnerOf = null; }
+            Expect("stale cleanup: removes the abandoned folders (junction inside, read-only file, empty subfolder, junction in place, a junction swapped in)",
+                   removed == 4 && !Directory.Exists(stale1) && !Directory.Exists(stale2) && !Directory.Exists(linkDir) && !Directory.Exists(swapped) && swappedOnce);
+            Expect("stale cleanup: the target of the junctions is not touched (present before the walk, and swapped in between enumeration and delete)",
+                   File.Exists(precious) && File.ReadAllText(precious) == "do not delete" && Directory.GetFileSystemEntries(outside).Length == 1);
+            Expect("stale cleanup: a planted subfolder with files is not entered: its files stay, the folder is left and logged",
+                   Directory.Exists(planted) && File.Exists(Path.Combine(planted, "sub", "inner.txt")) && !File.Exists(Path.Combine(planted, "a.bin")) &&
+                   removedLog.Exists(delegate(string x) { return x.Contains("usb-0planted") && x.Contains("sub"); }));
+            Expect("stale cleanup: a folder owned by another account is left alone and logged", Directory.Exists(other) && File.Exists(Path.Combine(other, "o.bin")) &&
+                   removedLog.Exists(delegate(string x) { return x.Contains("usb-0other"); }));
             Expect("stale cleanup: spares folders that are locked, young, or not usb-*", Directory.Exists(live.Dir) && File.Exists(Path.Combine(live.Dir, "keep.txt")) && Directory.Exists(second.Dir) &&
-                   Directory.Exists(young) && Directory.Exists(foreign) && Directory.Exists(notUsb) && removedLog.Count == 3);
+                   Directory.Exists(young) && Directory.Exists(foreign) && Directory.Exists(notUsb));
+            Directory.Delete(planted, true); Directory.Delete(other, true);
 
             // refusal to delete outside the root
             string victim = Path.Combine(work, "victim"); Directory.CreateDirectory(Path.Combine(victim, "usb-1")); File.WriteAllText(Path.Combine(victim, "usb-1", "f"), "x");
@@ -493,8 +571,9 @@ namespace DiskDuplicator
                    UsbTemp.CleanupStale(linkedBase, null) == 0 && File.Exists(Path.Combine(realTarget, "usb-0zz", "f")) && Throws(delegate { UsbTemp.Create(linkedBase); }, "unsafe", null));
             Directory.Delete(Path.Combine(linkedBase, "DiskDuplicator"), false);
 
-            // error path: removal on dispose, even with files in subfolders
-            Directory.CreateDirectory(Path.Combine(second.Dir, "x", "y")); File.WriteAllText(Path.Combine(second.Dir, "x", "y", "z"), "z");
+            // error path: removal on dispose with the files of a run (read-only, .part)
+            File.WriteAllText(Path.Combine(second.Dir, "p1.img.gz.part"), "z"); File.WriteAllText(Path.Combine(second.Dir, "head.bin"), "h");
+            File.SetAttributes(Path.Combine(second.Dir, "head.bin"), FileAttributes.ReadOnly);
             string sd = second.Dir;
             second.Dispose(); second.Dispose();
             Expect("dispose: removes the folder with its content, twice is fine", !Directory.Exists(sd));
@@ -502,10 +581,25 @@ namespace DiskDuplicator
             Expect("dispose: the last folder is gone, other things in the root stay", !Directory.Exists(live.Dir) && Directory.Exists(foreign) && Directory.Exists(young));
             UsbTemp crashed = UsbTemp.Create(baseDir);
             string cd = crashed.Dir;
-            Directory.CreateDirectory(Path.Combine(cd, "sub")); File.WriteAllText(Path.Combine(cd, "sub", "p1.img.gz.part"), "half");
+            File.WriteAllText(Path.Combine(cd, "p1.img.gz.part"), "half");
             Expect("a folder held by this run is not cleaned", UsbTemp.CleanupStale(baseDir, null) == 0 && Directory.Exists(cd));
             crashed.Dispose();
             Expect("after dispose it is gone", !Directory.Exists(cd));
+        }
+
+        static bool WriteFails(string path)
+        {
+            try { using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete)) { } return false; }
+            catch (IOException) { return true; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        static bool MoveFails(string path)
+        {
+            try { File.Move(path, path + ".moved"); }
+            catch (IOException) { return true; }
+            File.Move(path + ".moved", path);
+            return false;
         }
 
         static bool LockHeld(UsbTemp t)

@@ -5,11 +5,15 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
+using Microsoft.Win32.SafeHandles;
 
 namespace DiskDuplicator
 {
@@ -113,9 +117,24 @@ namespace DiskDuplicator
         /// <summary>True when the files are in a temporary folder of the program; false for the user's own files, which are never touched.</summary>
         public bool IsTemporary { get { return owned != null; } }
         internal UsbTemp owned;
+        /// <summary>
+        /// T-U19: head.bin and p1.img.gz held open from their check until the write ends (FileShare.Read: nobody can change, rename or
+        /// delete them meanwhile). The checks hash the bytes through these handles, and the writer reads them from here.
+        /// </summary>
+        internal FileStream HeadFs, P1Fs;
+        public bool Held { get { return HeadFs != null && P1Fs != null; } }
+
+        internal void Release()
+        {
+            FileStream h = HeadFs, p = P1Fs;
+            HeadFs = null; P1Fs = null;
+            if (h != null) h.Dispose();
+            if (p != null) p.Dispose();
+        }
 
         public void Dispose()
         {
+            Release();
             UsbTemp t = owned;
             if (t != null) t.Dispose();
         }
@@ -517,33 +536,100 @@ namespace DiskDuplicator
             string[] fp = new string[2];
             for (int i = 0; i < 2; i++)
                 if (!found.TryGetValue(fl[i].Name, out fp[i])) throw UsbFetchException.Missing(fl[i].Name);
-            Tracker t = new Tracker(m.Head.Size + m.P1.Size, o.Progress);
-            for (int i = 0; i < 2; i++)
-            {
-                if (new FileInfo(fp[i]).Length != fl[i].Size) throw UsbFetchException.OfflineVerify(fl[i].Name);
-                Say(o, L.F("usb.fetch.log.check", fl[i].Name));
-                long baseDone = t.Done;
-                using (FileStream fs = new FileStream(fp[i], FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20))
-                using (SHA256 sha = SHA256.Create())
-                {
-                    byte[] buf = new byte[1 << 20];
-                    int n;
-                    while ((n = fs.Read(buf, 0, buf.Length)) > 0)
-                    {
-                        o.Cancel.ThrowIfCancellationRequested();
-                        sha.TransformBlock(buf, 0, n, null, 0);
-                        t.Done += n;
-                        t.Tick(false);
-                    }
-                    sha.TransformFinalBlock(buf, 0, 0);
-                    if (!string.Equals(Hex(sha.Hash), fl[i].Sha256, StringComparison.Ordinal) || t.Done - baseDone != fl[i].Size)
-                        throw UsbFetchException.OfflineVerify(fl[i].Name);
-                }
-                t.Tick(true);
-            }
             UsbImageSet s = new UsbImageSet();
             s.Manifest = m; s.HeadPath = fp[0]; s.P1Path = fp[1];
+            Hold(o, s, true);
             return s;
+        }
+
+        /// <summary>
+        /// T-U19: opens head.bin and p1.img.gz of the set with FileShare.Read (nobody can write, rename or delete them while they are
+        /// open) and checks their sizes and SHA-256 through these very handles, which the set keeps until it is disposed. The writer
+        /// reads the files from these handles only, so what was checked is what is written. Throws "offline.verify" (offline) or
+        /// "verify"; on any error nothing is kept open.
+        /// </summary>
+        public static void Hold(UsbFetchOptions o, UsbImageSet s, bool offline)
+        {
+            if (o == null) o = new UsbFetchOptions();
+            s.Release();
+            UsbFile[] fl = new UsbFile[] { s.Manifest.Head, s.Manifest.P1 };
+            string[] fp = new string[] { s.HeadPath, s.P1Path };
+            FileStream[] held = new FileStream[2];
+            Tracker t = new Tracker(fl[0].Size + fl[1].Size, o.Progress);
+            try
+            {
+                for (int i = 0; i < 2; i++)
+                {
+                    held[i] = new FileStream(fp[i], FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20);
+                    if (held[i].Length != fl[i].Size) throw offline ? UsbFetchException.OfflineVerify(fl[i].Name) : UsbFetchException.Verify(fl[i].Name);
+                    Say(o, L.F("usb.fetch.log.check", fl[i].Name));
+                    long baseDone = t.Done;
+                    using (HashAlgorithm sha = UsbWriter.NewSha256())
+                    {
+                        byte[] buf = new byte[1 << 20];
+                        int n;
+                        while ((n = held[i].Read(buf, 0, buf.Length)) > 0)
+                        {
+                            o.Cancel.ThrowIfCancellationRequested();
+                            sha.TransformBlock(buf, 0, n, null, 0);
+                            t.Done += n;
+                            t.Tick(false);
+                        }
+                        sha.TransformFinalBlock(buf, 0, 0);
+                        if (!string.Equals(Hex(sha.Hash), fl[i].Sha256, StringComparison.Ordinal) || t.Done - baseDone != fl[i].Size)
+                            throw offline ? UsbFetchException.OfflineVerify(fl[i].Name) : UsbFetchException.Verify(fl[i].Name);
+                    }
+                    t.Tick(true);
+                }
+            }
+            catch
+            {
+                foreach (FileStream f in held) if (f != null) f.Dispose();
+                throw;
+            }
+            s.HeadFs = held[0]; s.P1Fs = held[1];
+        }
+
+        /// <summary>A view of a held stream that reads from its start and leaves it open when disposed.</summary>
+        sealed class Borrowed : Stream
+        {
+            readonly Stream inner;
+            public Borrowed(Stream s) { inner = s; s.Position = 0; }
+            public override int Read(byte[] b, int o, int c) { return inner.Read(b, o, c); }
+            public override bool CanRead { get { return true; } }
+            public override bool CanSeek { get { return false; } }
+            public override bool CanWrite { get { return false; } }
+            public override long Length { get { throw new NotSupportedException(); } }
+            public override long Position { get { throw new NotSupportedException(); } set { throw new NotSupportedException(); } }
+            public override void Flush() { }
+            public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+            public override void SetLength(long value) { throw new NotSupportedException(); }
+            public override void Write(byte[] b, int o, int c) { throw new NotSupportedException(); }
+        }
+
+        /// <summary>The unpacked p1 of a held set, read from its held handle (the set stays open).</summary>
+        public static RawStream OpenRaw(UsbImageSet s)
+        {
+            if (!s.Held) throw new InvalidOperationException("the image files are not held");
+            return new RawStream(new Borrowed(s.P1Fs), s.Manifest.P1.RawSize, s.Manifest.P1.RawSha256);
+        }
+
+        /// <summary>head.bin of a held set, read from its held handle: exactly Head.Size bytes, or null when the file is not that long.</summary>
+        public static byte[] ReadHead(UsbImageSet s)
+        {
+            if (!s.Held) throw new InvalidOperationException("the image files are not held");
+            FileStream f = s.HeadFs;
+            if (f.Length != s.Manifest.Head.Size) return null;
+            byte[] b = new byte[s.Manifest.Head.Size];
+            f.Position = 0;
+            int got = 0;
+            while (got < b.Length)
+            {
+                int n = f.Read(b, got, b.Length - got);
+                if (n <= 0) return null;
+                got += n;
+            }
+            return b;
         }
 
         // ------------------------------------------------------------------------------------------ unpacking p1.img.gz
@@ -618,10 +704,268 @@ namespace DiskDuplicator
         }
     }
 
+    /// <summary>A Win32 error of UsbFs; Error is the system error code.</summary>
+    internal sealed class UsbFsException : IOException
+    {
+        public readonly int Error;
+        public UsbFsException(int error) : base(new System.ComponentModel.Win32Exception(error).Message) { Error = error; }
+    }
+
+    /// <summary>
+    /// T-U19: file operations that never follow a link. Every path is opened with FILE_FLAG_OPEN_REPARSE_POINT, so a junction or a
+    /// symbolic link is opened (and checked, or deleted) as itself. Paths may be ordinary (C:\x) or \\?\ paths, volume GUID paths
+    /// included (\\?\Volume{guid}\x): .NET 4 path APIs reject those, so files are opened with CreateFileW and used through their handle.
+    /// </summary>
+    internal static unsafe class UsbFs
+    {
+        public const uint FILE_ATTRIBUTE_READONLY = 1, FILE_ATTRIBUTE_DIRECTORY = 0x10, FILE_ATTRIBUTE_NORMAL = 0x80, FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
+        const uint FILE_SHARE_READ = 1;
+        /// <summary>Bytes per read of the unbuffered read-back (a multiple of every sector size up to 4096).</summary>
+        const int Block = 1 << 20;
+
+        /// <summary>The \\?\ form of a path (left as it is when it already has one).</summary>
+        public static string Long(string path)
+        {
+            if (path.StartsWith(@"\\?\", StringComparison.Ordinal)) return path;
+            string full = Path.GetFullPath(path);
+            if (full.StartsWith(@"\\", StringComparison.Ordinal)) return @"\\?\UNC\" + full.Substring(2);
+            return @"\\?\" + full;
+        }
+
+        public static string Join(string dir, string name) { return dir.TrimEnd('\\') + "\\" + name; }
+
+        public static string NameOf(string path) { string t = path.TrimEnd('\\'); return t.Substring(t.LastIndexOf('\\') + 1); }
+
+        static bool Missing(int e) { return e == Native.ERROR_FILE_NOT_FOUND || e == Native.ERROR_PATH_NOT_FOUND; }
+
+        /// <summary>CreateFileW with FILE_FLAG_OPEN_REPARSE_POINT; null when the file is missing and allowMissing; throws UsbFsException otherwise.</summary>
+        public static SafeFileHandle OpenRaw(string path, uint access, uint share, uint disposition, uint flags, bool allowMissing)
+        {
+            SafeFileHandle h = Native.CreateFileW(Long(path), access, share, IntPtr.Zero, disposition, flags | Native.FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+            if (!h.IsInvalid) return h;
+            int e = Marshal.GetLastWin32Error();
+            h.Dispose();
+            if (allowMissing && Missing(e)) return null;
+            throw new UsbFsException(e);
+        }
+
+        /// <summary>As OpenRaw, and refuses a reparse point (UsbWriteException "reparse").</summary>
+        public static SafeFileHandle Open(string path, uint access, uint share, uint disposition, uint flags, bool allowMissing)
+        {
+            SafeFileHandle h = OpenRaw(path, access, share, disposition, flags, allowMissing);
+            if (h == null) return null;
+            try
+            {
+                if ((Attributes(h) & FILE_ATTRIBUTE_REPARSE_POINT) != 0) throw new UsbWriteException("reparse", L.F("usb.write.err.reparse", NameOf(path)));
+                return h;
+            }
+            catch { h.Dispose(); throw; }
+        }
+
+        /// <summary>The attributes of an open file (FileAttributeTagInfo).</summary>
+        public static uint Attributes(SafeFileHandle h)
+        {
+            byte[] b = new byte[8];
+            fixed (byte* p = b)
+                if (!Native.GetFileInformationByHandleEx(h, Native.FileAttributeTagInfo, p, b.Length)) throw new UsbFsException(Marshal.GetLastWin32Error());
+            return BitConverter.ToUInt32(b, 0);
+        }
+
+        /// <summary>The path of an open file as \\?\Volume{guid}\..., the same form for every handle (links in the path resolved).</summary>
+        public static string FinalPath(SafeFileHandle h)
+        {
+            StringBuilder sb = new StringBuilder(512);
+            int n = Native.GetFinalPathNameByHandleW(h, sb, sb.Capacity, Native.VOLUME_NAME_GUID);
+            if (n > sb.Capacity)
+            {
+                sb = new StringBuilder(n + 1);
+                n = Native.GetFinalPathNameByHandleW(h, sb, sb.Capacity, Native.VOLUME_NAME_GUID);
+            }
+            if (n <= 0 || n > sb.Capacity) throw new UsbFsException(Marshal.GetLastWin32Error());
+            return sb.ToString(0, n).TrimEnd('\\');
+        }
+
+        /// <summary>
+        /// Marks an open file or folder for deletion (FileDispositionInfo); it goes when the last handle closes. The handle needs DELETE,
+        /// FILE_READ_ATTRIBUTES and FILE_WRITE_ATTRIBUTES. A read-only file is made writable first. A folder that is not empty fails
+        /// with ERROR_DIR_NOT_EMPTY. A link opened as itself (FILE_FLAG_OPEN_REPARSE_POINT) is deleted as a link.
+        /// </summary>
+        public static void SetDelete(SafeFileHandle h)
+        {
+            ClearReadOnly(h);
+            byte del = 1;
+            if (!Native.SetFileInformationByHandle(h, Native.FileDispositionInfo, &del, 1)) throw new UsbFsException(Marshal.GetLastWin32Error());
+        }
+
+        /// <summary>Clears the read-only attribute of an open file (the handle needs FILE_READ_ATTRIBUTES and FILE_WRITE_ATTRIBUTES). Best effort.</summary>
+        static void ClearReadOnly(SafeFileHandle h)
+        {
+            byte[] basic = new byte[40];
+            fixed (byte* p = basic)
+            {
+                if (Native.GetFileInformationByHandleEx(h, Native.FileBasicInfo, p, basic.Length))
+                {
+                    uint a = BitConverter.ToUInt32(basic, 32);
+                    if ((a & FILE_ATTRIBUTE_READONLY) != 0)
+                    {
+                        byte[] set = new byte[40];          // zero times: not changed
+                        uint na = a & ~FILE_ATTRIBUTE_READONLY;
+                        BitConverter.GetBytes(na == 0 ? FILE_ATTRIBUTE_NORMAL : na).CopyTo(set, 32);
+                        fixed (byte* q = set) Native.SetFileInformationByHandle(h, Native.FileBasicInfo, q, set.Length);
+                    }
+                }
+            }
+        }
+
+        /// <summary>Deletes a file (or an empty folder, or a link as a link) without following links. Nothing happens when it is missing.</summary>
+        public static void Delete(string path)
+        {
+            using (SafeFileHandle h = OpenRaw(path, Native.DELETE | Native.FILE_READ_ATTRIBUTES | Native.FILE_WRITE_ATTRIBUTES, Native.SHARE_ALL,
+                                              Native.OPEN_EXISTING, Native.FILE_FLAG_BACKUP_SEMANTICS, true))
+                if (h != null) SetDelete(h);
+        }
+
+        /// <summary>True when the path exists (as a file or a folder); throws "reparse" when it is a link.</summary>
+        public static bool Exists(string path)
+        {
+            using (SafeFileHandle h = Open(path, Native.FILE_READ_ATTRIBUTES, Native.SHARE_ALL, Native.OPEN_EXISTING, Native.FILE_FLAG_BACKUP_SEMANTICS, true))
+                return h != null;
+        }
+
+        /// <summary>Creates the folder when it is missing; refuses a link or a file in its place.</summary>
+        public static void EnsureDir(string path)
+        {
+            if (!Native.CreateDirectoryW(Long(path), IntPtr.Zero))
+            {
+                int e = Marshal.GetLastWin32Error();
+                if (e != Native.ERROR_ALREADY_EXISTS) throw new UsbFsException(e);
+            }
+            using (SafeFileHandle h = Open(path, Native.FILE_READ_ATTRIBUTES, Native.SHARE_ALL, Native.OPEN_EXISTING, Native.FILE_FLAG_BACKUP_SEMANTICS, false))
+                if ((Attributes(h) & FILE_ATTRIBUTE_DIRECTORY) == 0) throw new UsbFsException(Native.ERROR_ALREADY_EXISTS);
+        }
+
+        /// <summary>
+        /// The bytes of a small file, read-only; null when it is missing. tooBig: the file is longer than cap (then null too).
+        /// Refuses a link ("reparse").
+        /// </summary>
+        public static byte[] ReadSmall(string path, int cap, out bool tooBig)
+        {
+            tooBig = false;
+            using (SafeFileHandle h = Open(path, Native.GENERIC_READ, FILE_SHARE_READ, Native.OPEN_EXISTING, 0, true))
+            {
+                if (h == null) return null;
+                if ((Attributes(h) & FILE_ATTRIBUTE_DIRECTORY) != 0) throw new UsbFsException(Native.ERROR_FILE_NOT_FOUND);
+                long size;
+                if (!Native.GetFileSizeEx(h, out size)) throw new UsbFsException(Marshal.GetLastWin32Error());
+                if (size > cap) { tooBig = true; return null; }
+                byte[] b = new byte[(int)size];
+                using (FileStream fs = new FileStream(h, FileAccess.Read, 4096))
+                {
+                    int got = 0;
+                    while (got < b.Length)
+                    {
+                        int n = fs.Read(b, got, b.Length - got);
+                        if (n <= 0) break;
+                        got += n;
+                    }
+                    if (got != b.Length) throw new EndOfStreamException();
+                }
+                return b;
+            }
+        }
+
+        /// <summary>
+        /// Writes data to path.tmp (any old path.tmp deleted first, as itself), flushes it to the device, reads it back from the device
+        /// (FILE_FLAG_NO_BUFFERING: not from the Windows file cache) and compares, then puts it in place of path with
+        /// MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH): path is either the old file or the new one, never missing.
+        /// Throws UsbWriteException "copy" (text usb.write.err.copyverify) when the read-back differs, "reparse" when path is a link.
+        /// </summary>
+        public static void WriteReplace(string path, byte[] data, CancellationToken cancel)
+        {
+            string name = NameOf(path), tmp = path + ".tmp";
+            Delete(tmp);
+            try
+            {
+                using (SafeFileHandle h = OpenRaw(tmp, Native.GENERIC_WRITE, 0, Native.CREATE_NEW, 0, false))
+                using (FileStream fs = new FileStream(h, FileAccess.Write, 1 << 16))
+                {
+                    int off = 0;
+                    while (off < data.Length)
+                    {
+                        cancel.ThrowIfCancellationRequested();
+                        int n = Math.Min(1 << 20, data.Length - off);
+                        fs.Write(data, off, n);
+                        off += n;
+                    }
+                    fs.Flush(true);
+                }
+                if (!ReadBackEquals(tmp, data, cancel)) throw new UsbWriteException("copy", L.F("usb.write.err.copyverify", name));
+                // The old file: refused when it is a link; made writable when it is read-only (MoveFileExW does not replace those).
+                using (SafeFileHandle old = Open(path, Native.FILE_READ_ATTRIBUTES | Native.FILE_WRITE_ATTRIBUTES, Native.SHARE_ALL, Native.OPEN_EXISTING, Native.FILE_FLAG_BACKUP_SEMANTICS, true))
+                    if (old != null) ClearReadOnly(old);
+                if (!Native.MoveFileExW(Long(tmp), Long(path), Native.MOVEFILE_REPLACE_EXISTING | Native.MOVEFILE_WRITE_THROUGH))
+                    throw new UsbFsException(Marshal.GetLastWin32Error());
+            }
+            catch
+            {
+                try { Delete(tmp); } catch (Exception) { }
+                throw;
+            }
+        }
+
+        /// <summary>Reads the file with FILE_FLAG_NO_BUFFERING (sector-aligned buffer and lengths) and compares it with data.</summary>
+        public static bool ReadBackEquals(string path, byte[] data, CancellationToken cancel)
+        {
+            using (SafeFileHandle h = Open(path, Native.GENERIC_READ, FILE_SHARE_READ, Native.OPEN_EXISTING, Native.FILE_FLAG_NO_BUFFERING, false))
+            {
+                IntPtr mem = Marshal.AllocHGlobal(Block + 4096);
+                try
+                {
+                    byte* p = (byte*)(((long)mem + 4095) & ~4095L);
+                    long off = 0;
+                    while (true)
+                    {
+                        cancel.ThrowIfCancellationRequested();
+                        int got;
+                        if (!Native.ReadFile(h, p, Block, out got, null)) throw new UsbFsException(Marshal.GetLastWin32Error());
+                        if (got <= 0) break;
+                        if (off + got > data.Length) return false;
+                        for (int i = 0; i < got; i++) if (p[i] != data[off + i]) return false;
+                        off += got;
+                        if (got < Block) break;         // the end of the file (the next offset would not be aligned)
+                    }
+                    return off == data.Length;
+                }
+                finally { Marshal.FreeHGlobal(mem); }
+            }
+        }
+
+        /// <summary>The file system of a volume root such as \\?\Volume{guid}\ ("exFAT"); null when it has none or cannot be read (error: the code).</summary>
+        public static string FileSystem(string root, out int error)
+        {
+            StringBuilder lb = new StringBuilder(261), fs = new StringBuilder(261);
+            uint serial, maxComp, flags;
+            error = 0;
+            string r = root.EndsWith("\\", StringComparison.Ordinal) ? root : root + "\\";
+            if (Native.GetVolumeInformationW(r, lb, lb.Capacity, out serial, out maxComp, out flags, fs, fs.Capacity)) return fs.ToString();
+            error = Marshal.GetLastWin32Error();
+            return null;
+        }
+    }
+
     /// <summary>
     /// %TEMP%\DiskDuplicator\usb-&lt;id&gt;\ : the working folder of one run. The program keeps a lock file open in it (FileShare.None)
     /// for as long as it lives, so a cleanup in another run can tell a leftover from a folder in use. Nothing outside
     /// &lt;base&gt;\DiskDuplicator\usb-* is ever deleted, and reparse points (junctions, links) are removed as links, never followed.
+    ///
+    /// T-U19: the folders hold only files, so the removal never goes into a subfolder: a subfolder is removed only when it is empty,
+    /// otherwise it is left (and logged). Every entry is opened by handle as itself (FILE_FLAG_OPEN_REPARSE_POINT), its final path is
+    /// checked to lie directly in the folder, and it is deleted through that handle. The folder is held open (no delete sharing, so it
+    /// cannot be renamed meanwhile), must not be a link and must have the final path &lt;root&gt;\usb-&lt;id&gt;.
+    ///
+    /// New folders get an explicit, protected DACL: BUILTIN\Administrators, SYSTEM and the current user have full control, and nothing
+    /// is inherited from the parent (%TEMP% or a folder the user chose may be writable by others). The current user keeps access so
+    /// that the user can see and remove the files; other accounts get none.
     /// </summary>
     internal sealed class UsbTemp : IDisposable
     {
@@ -633,6 +977,13 @@ namespace DiskDuplicator
         readonly object gate = new object();
         FileStream lockFs;
         bool disposed;
+
+#if VERIFYTEST
+        /// <summary>Test builds only: called with the path of each entry right before it is opened for deletion (the tests swap things here).</summary>
+        internal static Action<string> TestBeforeOpen;
+        /// <summary>Test builds only: replaces the owner lookup of a stale folder.</summary>
+        internal static Func<string, SecurityIdentifier> TestOwnerOf;
+#endif
 
         UsbTemp(string root, string dir, FileStream lk) { Root = root; Dir = dir; lockFs = lk; }
 
@@ -651,6 +1002,40 @@ namespace DiskDuplicator
             return UsbFetch.Hex(b);
         }
 
+        /// <summary>The protected DACL of a new usb-* folder (see the class comment), inherited by the files in it.</summary>
+        internal static DirectorySecurity FolderSecurity()
+        {
+            DirectorySecurity ds = new DirectorySecurity();
+            ds.SetAccessRuleProtection(true, false);
+            InheritanceFlags inh = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+            List<SecurityIdentifier> sids = new List<SecurityIdentifier>();
+            sids.Add(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
+            sids.Add(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null));
+            using (WindowsIdentity me = WindowsIdentity.GetCurrent())
+                if (me.User != null && !sids.Contains(me.User)) sids.Add(me.User);
+            foreach (SecurityIdentifier s in sids)
+                ds.AddAccessRule(new FileSystemAccessRule(s, FileSystemRights.FullControl, inh, PropagationFlags.None, AccessControlType.Allow));
+            return ds;
+        }
+
+        /// <summary>CreateDirectoryW with the protected DACL. False when the folder already exists (it is never reused); throws on other errors.</summary>
+        static bool CreateSecured(string dir)
+        {
+            byte[] sd = FolderSecurity().GetSecurityDescriptorBinaryForm();
+            GCHandle pin = GCHandle.Alloc(sd, GCHandleType.Pinned);
+            try
+            {
+                Native.SECURITY_ATTRIBUTES sa = new Native.SECURITY_ATTRIBUTES();
+                sa.nLength = Marshal.SizeOf(typeof(Native.SECURITY_ATTRIBUTES));
+                sa.lpSecurityDescriptor = pin.AddrOfPinnedObject();
+                if (Native.CreateDirectorySecured(UsbFs.Long(dir), ref sa)) return true;
+                int e = Marshal.GetLastWin32Error();
+                if (e == Native.ERROR_ALREADY_EXISTS) return false;
+                throw new UsbFsException(e);
+            }
+            finally { pin.Free(); }
+        }
+
         public static UsbTemp Create(string baseDir)
         {
             string root = RootOf(baseDir);
@@ -659,13 +1044,12 @@ namespace DiskDuplicator
             for (int i = 0; i < 8; i++)
             {
                 string dir = Path.Combine(root, Prefix + NewId());
-                if (Directory.Exists(dir)) continue;
-                Directory.CreateDirectory(dir);
+                if (!CreateSecured(dir)) continue;          // exists already (made by someone else): another name
                 FileStream lk;
                 try { lk = new FileStream(Path.Combine(dir, LockName), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None); }
                 catch (Exception)
                 {
-                    try { Directory.Delete(dir, true); } catch (Exception) { }
+                    try { RemoveFolder(root, dir, null, null); } catch (Exception) { }
                     throw;
                 }
                 return new UsbTemp(root, dir, lk);
@@ -683,9 +1067,10 @@ namespace DiskDuplicator
                 disposed = true;
                 lk = lockFs; lockFs = null;
             }
-            try { RemoveFolder(Root, Dir, lk); }
-            catch (Exception)
+            try { RemoveFolder(Root, Dir, lk, null); }
+            catch (Exception ex)
             {
+                DiagLog.Warn("usb temp folder not removed: " + ex.Message);
                 try { if (lk != null) lk.Dispose(); } catch (Exception) { }
             }
         }
@@ -714,33 +1099,29 @@ namespace DiskDuplicator
                 throw UsbFetchException.Unsafe(folder);
         }
 
+        /// <summary>The folder is not empty: something in it was left (a subfolder with content, or an entry that is not where it should be).</summary>
+        sealed class LeftException : IOException { public LeftException(string m) : base(m) { } }
+
         /// <summary>
-        /// Removes one usb-* folder of the root. A junction or link in its place, or inside it, is removed as a link and not followed.
-        /// ownedLock is the lock file stream this process holds in it (closed here, last).
+        /// Removes one usb-* folder of the root. A junction or link in its place, or inside it, is removed as a link and not followed;
+        /// subfolders are not entered (an empty one is removed, one with content is left and logged). ownedLock is the lock file stream
+        /// this process holds in it (closed here, after the other entries).
         /// </summary>
-        internal static void RemoveFolder(string root, string folder, FileStream ownedLock)
+        internal static void RemoveFolder(string root, string folder, FileStream ownedLock, Action<string> log)
         {
             try { Guard(root, folder); }
             catch (Exception) { if (ownedLock != null) ownedLock.Dispose(); throw; }
             string dir = Trim(Path.GetFullPath(folder));
-            string lockPath = Path.Combine(dir, LockName);
             Exception last = null;
             for (int attempt = 0; attempt < 5; attempt++)
             {
                 try
                 {
-                    if (IsReparse(dir)) { Unlink(dir); break; }
-                    if (Directory.Exists(dir)) DeleteContents(dir, lockPath);
-                    if (ownedLock != null) { ownedLock.Dispose(); ownedLock = null; }
-                    if (Directory.Exists(dir))
-                    {
-                        TryClearAttrs(lockPath);
-                        if (File.Exists(lockPath)) File.Delete(lockPath);
-                        Directory.Delete(dir, false);
-                    }
+                    RemoveOnce(Trim(Path.GetFullPath(root)), dir, ref ownedLock, attempt == 4 ? log : null);
                     last = null;
                     break;
                 }
+                catch (UsbFetchException) { if (ownedLock != null) ownedLock.Dispose(); throw; }
                 catch (Exception ex) { last = ex; Thread.Sleep(100); }
             }
             if (ownedLock != null) ownedLock.Dispose();
@@ -750,44 +1131,98 @@ namespace DiskDuplicator
         /// <summary>Removes a usb-* folder of the root that this process holds no lock in (fails if a running program owns it: its lock file cannot be deleted).</summary>
         public static void RemoveFolder(string root, string folder)
         {
-            RemoveFolder(root, folder, null);
+            RemoveFolder(root, folder, null, null);
         }
 
-        static void TryClearAttrs(string path)
-        {
-            try { File.SetAttributes(path, FileAttributes.Normal); } catch (Exception) { }
-        }
+        const uint DeleteAccess = Native.DELETE | Native.FILE_READ_ATTRIBUTES | Native.FILE_WRITE_ATTRIBUTES;
 
-        static void Unlink(string path)
+        static void RemoveOnce(string root, string dir, ref FileStream ownedLock, Action<string> log)
         {
-            FileAttributes a = File.GetAttributes(path);
-            if ((a & FileAttributes.Directory) != 0) Directory.Delete(path, false);        // a junction or directory link: the link only
-            else { TryClearAttrs(path); File.Delete(path); }
-        }
-
-        static void DeleteContents(string dir, string keep)
-        {
-            DirectoryInfo di = new DirectoryInfo(dir);
-            foreach (FileSystemInfo e in di.GetFileSystemInfos())
+            string leaf = Path.GetFileName(dir);
+            // The root and the folder are held without delete sharing: neither can be renamed or replaced while this runs.
+            using (SafeFileHandle rh = UsbFs.OpenRaw(root, Native.FILE_READ_ATTRIBUTES, Native.SHARE_RW, Native.OPEN_EXISTING, Native.FILE_FLAG_BACKUP_SEMANTICS, false))
             {
-                if (string.Equals(e.FullName, keep, StringComparison.OrdinalIgnoreCase)) continue;
-                if ((e.Attributes & FileAttributes.ReparsePoint) != 0) { Unlink(e.FullName); continue; }
-                if ((e.Attributes & FileAttributes.Directory) != 0)
+                if ((UsbFs.Attributes(rh) & UsbFs.FILE_ATTRIBUTE_REPARSE_POINT) != 0) throw UsbFetchException.Unsafe(root);
+                string rootFinal = UsbFs.FinalPath(rh);
+                SafeFileHandle dh = UsbFs.OpenRaw(dir, DeleteAccess, Native.SHARE_RW, Native.OPEN_EXISTING, Native.FILE_FLAG_BACKUP_SEMANTICS, true);
+                if (dh == null) return;                                         // already gone
+                using (dh)
                 {
-                    DeleteContents(e.FullName, null);
-                    Directory.Delete(e.FullName, false);
-                }
-                else
-                {
-                    if ((e.Attributes & FileAttributes.ReadOnly) != 0) TryClearAttrs(e.FullName);
-                    File.Delete(e.FullName);
+                    string dirFinal = UsbFs.FinalPath(dh);
+                    if (!string.Equals(dirFinal, rootFinal + "\\" + leaf, StringComparison.OrdinalIgnoreCase)) throw UsbFetchException.Unsafe(dir);
+                    uint a = UsbFs.Attributes(dh);
+                    if ((a & UsbFs.FILE_ATTRIBUTE_REPARSE_POINT) != 0 || (a & UsbFs.FILE_ATTRIBUTE_DIRECTORY) == 0)
+                    {
+                        UsbFs.SetDelete(dh);                                    // a link (or a file) in the place of the folder: only it goes
+                        return;
+                    }
+                    string left = null;
+                    foreach (string e in Directory.GetFileSystemEntries(dir))
+                    {
+                        string name = Path.GetFileName(e);
+                        if (string.Equals(name, LockName, StringComparison.OrdinalIgnoreCase)) continue;
+                        string why = DeleteEntry(dirFinal, dir, name);
+                        if (why != null && left == null) left = why;
+                    }
+                    if (ownedLock != null) { ownedLock.Dispose(); ownedLock = null; }
+                    string lw = DeleteEntry(dirFinal, dir, LockName);
+                    if (lw != null && left == null) left = lw;
+                    if (left != null)
+                    {
+                        if (log != null) log(L.F("usb.fetch.log.left", leaf, left));
+                        DiagLog.Warn("usb temp folder " + leaf + " left: " + left);
+                        throw new LeftException(left);
+                    }
+                    UsbFs.SetDelete(dh);
                 }
             }
         }
 
+        /// <summary>Deletes one entry of the folder as itself. Null when it is gone; otherwise why it was left.</summary>
+        static string DeleteEntry(string dirFinal, string dir, string name)
+        {
+            string path = dir + "\\" + name;
+#if VERIFYTEST
+            if (TestBeforeOpen != null) TestBeforeOpen(path);
+#endif
+            using (SafeFileHandle h = UsbFs.OpenRaw(path, DeleteAccess, Native.SHARE_ALL, Native.OPEN_EXISTING, Native.FILE_FLAG_BACKUP_SEMANTICS, true))
+            {
+                if (h == null) return null;
+                if (!string.Equals(UsbFs.FinalPath(h), dirFinal + "\\" + name, StringComparison.OrdinalIgnoreCase)) return L.F("usb.fetch.left.moved", name);
+                try { UsbFs.SetDelete(h); }
+                catch (UsbFsException ex)
+                {
+                    if (ex.Error == Native.ERROR_DIR_NOT_EMPTY) return L.F("usb.fetch.left.notempty", name);
+                    throw;
+                }
+            }
+            return null;
+        }
+
+        static readonly SecurityIdentifier Admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        static readonly SecurityIdentifier SystemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+
+        /// <summary>A stale folder is removed only when its owner is the current user, BUILTIN\Administrators or SYSTEM.</summary>
+        internal static bool OwnerAllowed(SecurityIdentifier owner)
+        {
+            if (owner == null) return false;
+            if (owner == Admins || owner == SystemSid) return true;
+            using (WindowsIdentity me = WindowsIdentity.GetCurrent()) return me.User != null && owner == me.User;
+        }
+
+        static SecurityIdentifier OwnerOf(string dir)
+        {
+#if VERIFYTEST
+            if (TestOwnerOf != null) return TestOwnerOf(dir);
+#endif
+            try { return (SecurityIdentifier)Directory.GetAccessControl(dir, AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)); }
+            catch (Exception) { return null; }
+        }
+
         /// <summary>
         /// Startup cleanup: removes the usb-* folders of the root that no running program owns (their lock file can be opened).
-        /// A folder without a lock file is removed only when it is older than ten minutes. Returns how many were removed.
+        /// A folder without a lock file is removed only when it is older than ten minutes. A folder (not a link in its place) is removed
+        /// only when its owner is the current user, Administrators or SYSTEM. Returns how many were removed.
         /// </summary>
         public static int CleanupStale(string baseDir, Action<string> log)
         {
@@ -804,9 +1239,14 @@ namespace DiskDuplicator
                     Guard(root, d);
                     if (IsReparse(d))                                        // a link in the place of a folder: removed as a link
                     {
-                        RemoveFolder(root, d, null);
+                        RemoveFolder(root, d, null, log);
                         removed++;
                         if (log != null) log(L.F("usb.fetch.log.stale", Path.GetFileName(d)));
+                        continue;
+                    }
+                    if (!OwnerAllowed(OwnerOf(d)))
+                    {
+                        if (log != null) log(L.F("usb.fetch.log.foreign", Path.GetFileName(d)));
                         continue;
                     }
                     string lockPath = Path.Combine(d, LockName);
@@ -818,7 +1258,7 @@ namespace DiskDuplicator
                         catch (UnauthorizedAccessException) { continue; }
                     }
                     else if (DateTime.UtcNow - Directory.GetLastWriteTimeUtc(d) < TimeSpan.FromMinutes(10)) continue;
-                    RemoveFolder(root, d, lk);
+                    RemoveFolder(root, d, lk, log);
                     removed++;
                     if (log != null) log(L.F("usb.fetch.log.stale", Path.GetFileName(d)));
                 }

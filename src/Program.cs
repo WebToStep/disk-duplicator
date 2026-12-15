@@ -144,6 +144,7 @@ namespace DiskDuplicator
             if (Demo && args.Length > 4 && (args[4].StartsWith("verify") || args[4].StartsWith("report") || args[4].StartsWith("rescue") || args[4].StartsWith("resume"))) DemoRun = args[4];
             Updater.CleanupOld();
             if (!Demo) ErrorReport.SendOutboxInBackground();        // reports that could not be sent last time
+            if (!Demo) UsbStartup.Run();        // T-U19: the running exe held for the boot stick; leftover temporary folders removed in the background
             MainUi ui = new MainUi();
             Ui = ui;
             if (!Demo) ui.StartStats();         // T27: the start ping

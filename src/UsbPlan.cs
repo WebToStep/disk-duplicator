@@ -393,8 +393,10 @@ namespace DiskDuplicator
 
         /// <summary>
         /// Update of the system on a stick made by this program; p2 is never touched. Throws ArgumentException when the parsed sector 0
-        /// is not ours. Steps: check sector 0 again on the disk; lock and dismount p1; head[0..439] to bytes 0..439 (440..511 kept);
-        /// head[512..] to LBA 1..2047; p1.img; read back p1. head.bin and p1 always go together (FINDINGS Q4).
+        /// is not ours. Steps: check sector 0 again on the disk; lock and dismount p1; p1.img; head[512..] to LBA 1..2047;
+        /// head[0..439] to bytes 0..439 (440..511 kept); read back p1. head.bin and p1 always go together (FINDINGS Q4).
+        /// p1 comes first (T-U19): its stream is checked against rawSha256 at its end, so a bad p1 is found before the boot code
+        /// changes, and the stick keeps its old boot code (the marker on p2 still says "update").
         /// </summary>
         public static WritePlan UpdatePlan(StickInfo ours)
         {
@@ -405,9 +407,9 @@ namespace DiskDuplicator
             p.P2Sectors = ours.P2Sectors;
             p.Steps.Add(new Step(StepKind.CheckOurs, 0, Sector, false, Source.None, 0));
             p.Steps.Add(new Step(StepKind.LockDismount, P1Offset, P1Bytes, false, Source.None, 0));
-            p.Steps.Add(new Step(StepKind.WriteBootCode, 0, BootCodeBytes, true, Source.Head, 0));
-            p.Steps.Add(new Step(StepKind.WriteHeadGap, Sector, HeadBytes - Sector, true, Source.Head, Sector));
             p.Steps.Add(new Step(StepKind.WriteP1, P1Offset, P1Bytes, true, Source.P1Image, 0));
+            p.Steps.Add(new Step(StepKind.WriteHeadGap, Sector, HeadBytes - Sector, true, Source.Head, Sector));
+            p.Steps.Add(new Step(StepKind.WriteBootCode, 0, BootCodeBytes, true, Source.Head, 0));
             p.Steps.Add(new Step(StepKind.VerifyP1, P1Offset, P1Bytes, false, Source.None, 0));
             return p;
         }
@@ -416,8 +418,8 @@ namespace DiskDuplicator
         /// Null when the plan keeps the rules, otherwise the first broken rule (English, for logs and tests). The main rule: no step
         /// writes at or beyond the start of p2 (4196352 * 512), except the FormatP2 step of a create plan. Also: every write lies
         /// inside the disk and has a positive length; the lock comes before the first write; create zeroes LBA 0 first and writes
-        /// sector 0 after p1 and the gap; update checks sector 0 first, never writes bytes 440..511 and never formats; head and p1
-        /// are written together; the read-back of p1 comes after the last write.
+        /// sector 0 after p1 and the gap; update checks sector 0 first, never writes bytes 440..511 and never formats, and writes p1,
+        /// then the gap, then the boot code; head and p1 are written together; the read-back of p1 comes after the last write.
         /// </summary>
         public static string CheckInvariants(WritePlan p)
         {
@@ -472,6 +474,8 @@ namespace DiskDuplicator
                 if (formatAt >= 0) return "update: formats p2";
                 if (zeroAt >= 0 || sector0At >= 0) return "update: rewrites sector 0";
                 if (bootAt < 0) return "update: boot code not rewritten with p1";
+                if (gapAt < p1At) return "update: the gap is not written after p1";
+                if (bootAt < gapAt) return "update: the boot code is not written after p1 and the gap";
             }
             return null;
         }

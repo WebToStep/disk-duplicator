@@ -370,11 +370,11 @@ namespace DiskDuplicator
             UsbPlan.WritePlan u = UsbPlan.UpdatePlan(ours);
             inv = UsbPlan.CheckInvariants(u);
             Expect("update plan keeps the invariants", inv == null, inv);
-            UsbPlan.StepKind[] uorder = { UsbPlan.StepKind.CheckOurs, UsbPlan.StepKind.LockDismount, UsbPlan.StepKind.WriteBootCode,
-                UsbPlan.StepKind.WriteHeadGap, UsbPlan.StepKind.WriteP1, UsbPlan.StepKind.VerifyP1 };
+            UsbPlan.StepKind[] uorder = { UsbPlan.StepKind.CheckOurs, UsbPlan.StepKind.LockDismount, UsbPlan.StepKind.WriteP1,
+                UsbPlan.StepKind.WriteHeadGap, UsbPlan.StepKind.WriteBootCode, UsbPlan.StepKind.VerifyP1 };
             ordered = u.Steps.Count == uorder.Length;
             for (int i = 0; ordered && i < uorder.Length; i++) ordered = u.Steps[i].Kind == uorder[i];
-            Expect("update plan: check, lock p1, boot code, gap, p1, read back", ordered, u.ToString());
+            Expect("update plan: check, lock p1, p1, gap, boot code, read back (T-U19)", ordered, u.ToString());
             bool untouched = true, tableKept = true;
             foreach (UsbPlan.Step s in u.Steps)
             {
@@ -382,7 +382,7 @@ namespace DiskDuplicator
                 if (s.Writes && s.Offset < 512 && s.End > 440) tableKept = false;
             }
             Expect("update plan: p2 never touched", untouched && IndexOf(u, UsbPlan.StepKind.FormatP2) < 0);
-            Expect("update plan: bytes 440..511 kept", tableKept && u.Steps[2].Length == 440);
+            Expect("update plan: bytes 440..511 kept", tableKept && u.Steps[IndexOf(u, UsbPlan.StepKind.WriteBootCode)].Length == 440);
             UsbPlan.Step ul = u.Steps[1];
             Expect("update plan: only p1 is locked", ul.Offset == 1048576 && ul.Length == 2147483648L);
             Expect("update plan refuses a stick that is not ours", Throws(delegate { UsbPlan.UpdatePlan(UsbPlan.ParseSector0(new byte[512], 0)); }) &&
@@ -390,7 +390,7 @@ namespace DiskDuplicator
 
             b = Clone(u); b.Steps.Add(new UsbPlan.Step(UsbPlan.StepKind.FormatP2, P2, 512, true, UsbPlan.Source.ExFat, 0));
             Expect("invariant: format in an update is caught", Broken(b));
-            b = Clone(u); b.Steps[2].Length = 512;
+            b = Clone(u); b.Steps[IndexOf(b, UsbPlan.StepKind.WriteBootCode)].Length = 512;
             Expect("invariant: update writing the whole sector 0 is caught", Broken(b));
             b = Clone(u); b.Steps.Insert(2, new UsbPlan.Step(UsbPlan.StepKind.WriteSector0, 0, 512, true, UsbPlan.Source.Sector0, 0));
             Expect("invariant: update rewriting the table is caught", Broken(b));
@@ -398,6 +398,10 @@ namespace DiskDuplicator
             Expect("invariant: update without the check first is caught", Broken(b));
             b = Clone(u); b.Steps.RemoveAt(IndexOf(b, UsbPlan.StepKind.WriteBootCode));
             Expect("invariant: update of p1 without the boot code is caught", Broken(b));
+            b = Clone(u); { int bc = IndexOf(b, UsbPlan.StepKind.WriteBootCode); UsbPlan.Step x = b.Steps[bc]; b.Steps.RemoveAt(bc); b.Steps.Insert(2, x); }
+            Expect("invariant: update writing the boot code before p1 is caught (T-U19)", Broken(b), UsbPlan.CheckInvariants(b));
+            b = Clone(u); { int g = IndexOf(b, UsbPlan.StepKind.WriteHeadGap); UsbPlan.Step x = b.Steps[g]; b.Steps.RemoveAt(g); b.Steps.Insert(2, x); }
+            Expect("invariant: update writing the gap before p1 is caught (T-U19)", Broken(b), UsbPlan.CheckInvariants(b));
             b = Clone(u); b.Steps[IndexOf(b, UsbPlan.StepKind.WriteP1)].Offset += 512;
             Expect("invariant: p1 shifted by a sector is caught", Broken(b));
             Expect("invariant: empty plan is caught", Broken(new UsbPlan.WritePlan()) && Broken(null));

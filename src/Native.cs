@@ -196,6 +196,41 @@ namespace DiskDuplicator
             }
             catch (Exception) { return 0; }
         }
+
+        // T-U19: files of the boot stick and of its temporary folders, opened and deleted by handle without following links.
+        public const uint DELETE = 0x00010000;
+        public const uint FILE_WRITE_ATTRIBUTES = 0x100;
+        public const uint CREATE_NEW = 1;
+        public const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+        public const uint FILE_FLAG_NO_BUFFERING = 0x20000000;
+        public const uint FILE_FLAG_WRITE_THROUGH = 0x80000000;
+        public const uint MOVEFILE_REPLACE_EXISTING = 1;
+        public const uint MOVEFILE_WRITE_THROUGH = 8;
+        public const int FileBasicInfo = 0, FileDispositionInfo = 4, FileAttributeTagInfo = 9;
+        public const int ERROR_FILE_NOT_FOUND = 2, ERROR_PATH_NOT_FOUND = 3, ERROR_ALREADY_EXISTS = 183, ERROR_DIR_NOT_EMPTY = 145, ERROR_UNRECOGNIZED_VOLUME = 1005;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct SECURITY_ATTRIBUTES
+        {
+            public int nLength;
+            public IntPtr lpSecurityDescriptor;
+            public int bInheritHandle;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern bool CreateDirectoryW(string path, IntPtr sa);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "CreateDirectoryW")]
+        public static extern bool CreateDirectorySecured(string path, ref SECURITY_ATTRIBUTES sa);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern bool MoveFileExW(string from, string to, uint flags);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool GetFileInformationByHandleEx(SafeFileHandle h, int infoClass, byte* info, int size);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool SetFileInformationByHandle(SafeFileHandle h, int infoClass, byte* info, int size);
     }
 
     /// <summary>What a Win32 error of a disk read or write says about the device (DeviceErrors.Classify).</summary>

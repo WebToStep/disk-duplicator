@@ -14,7 +14,7 @@ namespace DiskDuplicator
 {
     // Bootable USB module, stage 1 (T-U14): executes a write plan of UsbPlan on a stick.
     //   IUsbDevice        what the executor needs from a disk: positional I/O, locks, the properties update, the p2 format, the p2 root
-    //   UsbDiskDevice     the real disk: RawDevice on \\.\PhysicalDriveN, volume locks, WMI MSFT_Volume.Format, a temporary drive letter
+    //   UsbDiskDevice     the real disk: RawDevice on \\.\PhysicalDriveN, volume locks, WMI MSFT_Volume.Format, the p2 volume path
     //   UsbWriter         runs the steps of a plan in order, checks before each one, reports progress, honours cancellation
     //   UsbStick          what a stick holds now (ours, blank, foreign, an interrupted create or update), for the UI and the job result
     //
@@ -28,36 +28,37 @@ namespace DiskDuplicator
     // Update plan:
     //   CheckOurs, LockDismount               nothing changed
     //   (the marker "update" is written to p2 before the first raw write)
-    //   WriteBootCode .. VerifyP1             table, signature and p2 untouched; boot code, core.img and p1 are a mix of old and new:
-    //                                         BIOS boot fails, UEFI boot probably too. Still recognised as ours, the marker says
-    //                                         "update": OursUpdateInterrupted; Update again finishes it
+    //   WriteP1 .. VerifyP1                   table, signature and p2 untouched. p1 is written first (T-U19): its stream is checked
+    //                                         against the manifest at its end, so a bad p1 stops the update before the gap and the boot
+    //                                         code change. Until VerifyP1 ends p1 (and then core.img and the boot code) are a mix of old
+    //                                         and new: BIOS boot fails, UEFI boot probably too. Still recognised as ours, the marker
+    //                                         says "update": OursUpdateInterrupted; Finish (an update of the system) completes it
     //   after VerifyP1                        the marker is removed: Ours
 
     /// <summary>An error of the writer with a stable code. The message is localized.</summary>
     internal sealed class UsbWriteException : IOException
     {
         /// <summary>identity, sector, size, ours, changed, head, rawsize, p1, verify, readback, invariant, beyond, nop2, volume, format,
-        /// noletter, copy, eligibility, disk.</summary>
+        /// copy, eligibility, disk, reparse, p2fs, unfinished, program.</summary>
         public readonly string Code;
 
         public UsbWriteException(string code, string message) : base(message) { Code = code; }
         public UsbWriteException(string code, string message, Exception inner) : base(message, inner) { Code = code; }
     }
 
-    /// <summary>The root folder of the data partition, for copying files; disposing removes a temporary drive letter, if one was assigned.</summary>
-    internal sealed class UsbP2Root : IDisposable
+    /// <summary>
+    /// The root folder of the data partition, for copying files. On a real stick it is the volume path \\?\Volume{guid}\ (T-U19: no
+    /// drive letter is needed or assigned); files there are used through UsbFs only.
+    /// </summary>
+    internal sealed class UsbP2Root
     {
         public readonly string Path;
-        Action release;
+        /// <summary>The file system Windows reports for the volume ("exFAT" on a stick made by this program), "" when unknown.</summary>
+        public readonly string FileSystem;
 
-        public UsbP2Root(string path, Action release) { Path = path; this.release = release; }
+        public UsbP2Root(string path, string fileSystem) { Path = path; FileSystem = fileSystem ?? ""; }
 
-        public void Dispose()
-        {
-            Action r = release;
-            release = null;
-            if (r != null) r();
-        }
+        public bool IsExFat { get { return string.Equals(FileSystem, "exFAT", StringComparison.OrdinalIgnoreCase); } }
     }
 
     /// <summary>What the executor needs from the stick. Offsets and lengths are bytes; all I/O is sector-aligned.</summary>
@@ -108,26 +109,29 @@ namespace DiskDuplicator
     {
         public byte[] Head;
         public UsbManifest Manifest;
-        public string P1Path;
+        /// <summary>The image set, with head.bin and p1.img.gz held open (UsbImageSet.Held); p1 is read from its handle.</summary>
+        public UsbImageSet Set;
 
         /// <summary>
-        /// Reads head.bin again and compares its length and SHA-256 with the manifest (the file was checked when it was downloaded or
-        /// opened, and could have changed since): from here on only these bytes in memory are written. Also checks the boot code
-        /// (UsbPlan.HeadProblem) and that the unpacked p1 has the size of partition 1. Throws "head" or "rawsize".
+        /// Reads head.bin again through its held handle and compares its length and SHA-256 with the manifest: from here on only these
+        /// bytes in memory are written. Also checks the boot code (UsbPlan.HeadProblem) and that the unpacked p1 has the size of
+        /// partition 1. A set that is not held yet is held (and checked) first. Throws "head" or "rawsize".
         /// </summary>
         public static UsbSource Load(UsbImageSet set)
         {
             if (set == null || set.Manifest == null) throw new ArgumentNullException("set");
             UsbSource s = new UsbSource();
-            s.Manifest = set.Manifest; s.P1Path = set.P1Path;
+            s.Manifest = set.Manifest; s.Set = set;
             byte[] head;
             try
             {
-                FileInfo fi = new FileInfo(set.HeadPath);
-                if (!fi.Exists || fi.Length != set.Manifest.Head.Size || fi.Length != UsbPlan.HeadBytes) throw new UsbWriteException("head", L.T("usb.write.err.head"));
-                head = File.ReadAllBytes(set.HeadPath);
+                if (!set.Held) UsbFetch.Hold(null, set, !set.IsTemporary);
+                if (set.Manifest.Head.Size != UsbPlan.HeadBytes) throw new UsbWriteException("head", L.T("usb.write.err.head"));
+                head = UsbFetch.ReadHead(set);
+                if (head == null) throw new UsbWriteException("head", L.T("usb.write.err.head"));
             }
             catch (UsbWriteException) { throw; }
+            catch (OperationCanceledException) { throw; }
             catch (Exception ex) { throw new UsbWriteException("head", L.T("usb.write.err.head"), ex); }
             if (head.Length != set.Manifest.Head.Size || !string.Equals(UsbFetch.Sha256Hex(head), set.Manifest.Head.Sha256, StringComparison.Ordinal))
                 throw new UsbWriteException("head", L.T("usb.write.err.head"));
@@ -348,7 +352,7 @@ namespace DiskDuplicator
             UsbWriteOptions o = r.O;
             Say(o, L.F("usb.write.log.p1", Fmt.Size(len)));
             byte[] buf = new byte[Chunk];
-            using (UsbFetch.RawStream rs = UsbFetch.OpenRaw(r.Src.P1Path, r.Src.Manifest.P1))
+            using (UsbFetch.RawStream rs = UsbFetch.OpenRaw(r.Src.Set))
             {
                 long done = 0;
                 Stopwatch tick = Stopwatch.StartNew();
@@ -436,14 +440,18 @@ namespace DiskDuplicator
         Blank,
         /// <summary>Another layout or data: creating a stick erases it.</summary>
         Foreign,
-        /// <summary>A stick made by this program; update offered.</summary>
+        /// <summary>A stick made by this program, its data partition checked; update offered.</summary>
         Ours,
-        /// <summary>Our table, but p2 has no file system (a create stopped before or during the format).</summary>
+        /// <summary>Our table, but p2 has no file system, or not exFAT (a create stopped before or during the format, or p2 was formatted again).</summary>
         OursNoData,
-        /// <summary>Our table and p2, but the create did not finish (marker "create", or no stick.json): Update or Create finishes it.</summary>
+        /// <summary>Our table and p2, but the create did not finish (marker "create", or no stick.json): Finish completes it.</summary>
         OursIncomplete,
-        /// <summary>An update of the system stopped between the boot code and the end of the check: Update again.</summary>
+        /// <summary>An update of the system stopped between the first write and the end of the check: Finish completes it.</summary>
         OursUpdateInterrupted,
+        /// <summary>T-U19: our table, but p2 could not be looked at (not visible, not readable): it may be unfinished; Finish is recommended.</summary>
+        OursUnchecked,
+        /// <summary>T-U19: an update of the program files stopped half way (marker "program"); the system is intact. Update the program again.</summary>
+        OursProgramIncomplete,
     }
 
     internal sealed class UsbStickInfo
@@ -453,11 +461,21 @@ namespace DiskDuplicator
         public UsbPlan.StickInfo Sector0;
         /// <summary>From DiskDuplicator\stick.json on p2, when it could be read; otherwise null.</summary>
         public string Base, App, Lang, Created;
-        /// <summary>The root folder of p2 that was looked at, or null.</summary>
+        /// <summary>The root folder of p2 that was looked at (a volume path on a real stick), or null.</summary>
         public string P2Root;
 
-        /// <summary>Update of the system (and of the program) is possible: the table is ours and p2 holds a file system or is not visible.</summary>
-        public bool CanUpdate { get { return State == UsbStickState.Ours || State == UsbStickState.OursIncomplete || State == UsbStickState.OursUpdateInterrupted; } }
+        /// <summary>An update of the system (Update or Finish) is possible: the table is ours and p2 holds our file system or could not be looked at.</summary>
+        public bool CanUpdate
+        {
+            get
+            {
+                return State == UsbStickState.Ours || State == UsbStickState.OursIncomplete || State == UsbStickState.OursUpdateInterrupted ||
+                       State == UsbStickState.OursUnchecked || State == UsbStickState.OursProgramIncomplete;
+            }
+        }
+
+        /// <summary>Only the program files may be updated: the system on the stick is complete (no unfinished create or update).</summary>
+        public bool CanUpdateProgram { get { return State == UsbStickState.Ours || State == UsbStickState.OursProgramIncomplete; } }
 
         /// <summary>A localized explanation of the state, for the UI.</summary>
         public string Text { get { return UsbStick.StateText(State); } }
@@ -467,8 +485,10 @@ namespace DiskDuplicator
     {
         public const string Folder = "DiskDuplicator";
         public const string StickJson = "stick.json";
-        /// <summary>DiskDuplicator\unfinished.txt on p2: "create" or "update" while that job runs; removed when it succeeds.</summary>
+        /// <summary>DiskDuplicator\unfinished.txt on p2: "create", "update" or "program" while that job runs; removed when it succeeds.</summary>
         public const string Marker = "unfinished.txt";
+        /// <summary>T-U19: the marker and stick.json are read only up to this size; a longer file counts as not valid.</summary>
+        public const int MaxSmallFile = 4096;
 
         public static string StateText(UsbStickState s)
         {
@@ -481,13 +501,16 @@ namespace DiskDuplicator
                 case UsbStickState.OursNoData: return L.T("usb.write.state.nodata");
                 case UsbStickState.OursIncomplete: return L.T("usb.write.state.incomplete");
                 case UsbStickState.OursUpdateInterrupted: return L.T("usb.write.state.updateinterrupted");
+                case UsbStickState.OursUnchecked: return L.T("usb.write.state.unchecked");
+                case UsbStickState.OursProgramIncomplete: return L.T("usb.write.state.programincomplete");
                 default: return L.T("usb.write.state.unknown");
             }
         }
 
         /// <summary>
-        /// The state from sector 0 and, when the caller can see it, the root folder of p2. p2Root null: p2Formatted tells whether p2
-        /// holds a file system (false: OursNoData), null when that is not known (p2 not visible in this Windows: Ours).
+        /// The state from sector 0 and, when the caller can see it, the root folder of p2. p2Root null: p2Formatted false means p2 holds
+        /// no file system (OursNoData); otherwise p2 could not be looked at (OursUnchecked, never Ours). With a root, the marker and
+        /// stick.json are read without following links and at most 4 KB each; when they cannot be read, the state is OursUnchecked.
         /// </summary>
         public static UsbStickInfo Inspect(byte[] sector0, long totalSectors, string p2Root, bool? p2Formatted)
         {
@@ -500,17 +523,29 @@ namespace DiskDuplicator
             if (!r.Sector0.Ours) { r.State = UsbStickState.Foreign; return r; }
             if (string.IsNullOrEmpty(p2Root))
             {
-                r.State = p2Formatted.HasValue && !p2Formatted.Value ? UsbStickState.OursNoData : UsbStickState.Ours;
+                r.State = p2Formatted.HasValue && !p2Formatted.Value ? UsbStickState.OursNoData : UsbStickState.OursUnchecked;
                 return r;
             }
             r.P2Root = p2Root;
-            string dir = Path.Combine(p2Root, Folder);
-            string marker = ReadMarker(dir);
-            ReadStickJson(Path.Combine(dir, StickJson), r);
+            InspectP2(p2Root, r);
+            return r;
+        }
+
+        /// <summary>Sets the state of a stick whose table is ours from the marker and stick.json under p2Root.</summary>
+        static void InspectP2(string p2Root, UsbStickInfo r)
+        {
+            string marker;
+            string dir = UsbFs.Join(p2Root, Folder);
+            if (!TryReadMarker(dir, out marker) || !TryReadStickJson(UsbFs.Join(dir, StickJson), r))
+            {
+                r.Base = null; r.App = null; r.Lang = null; r.Created = null;
+                r.State = UsbStickState.OursUnchecked;
+                return;
+            }
             if (marker == "update") r.State = UsbStickState.OursUpdateInterrupted;
+            else if (marker == "program" && r.Base != null) r.State = UsbStickState.OursProgramIncomplete;
             else if (marker != null || r.Base == null) r.State = UsbStickState.OursIncomplete;
             else r.State = UsbStickState.Ours;
-            return r;
         }
 
         /// <summary>The state of an opened device (sector 0 read from it) with the root folder of p2, if known.</summary>
@@ -523,8 +558,10 @@ namespace DiskDuplicator
         }
 
         /// <summary>
-        /// For the UI: reads sector 0 of a disk (read-only; needs the rights the program runs with) and looks at p2 through the drive
-        /// letter Windows already gave it (d.Volumes). No letter is assigned here.
+        /// For the UI: reads sector 0 of a disk (read-only; needs the rights the program runs with) and looks at p2 through its volume
+        /// path \\?\Volume{guid}\ (T-U19: no drive letter is needed, and none is assigned). The volume is the one that is exactly p2 of
+        /// this disk. p2 not visible or not readable: OursUnchecked; no file system: OursNoData; a file system other than exFAT:
+        /// OursNoData (it is not the data partition this program made).
         /// </summary>
         public static UsbStickInfo Inspect(DiskInfo d)
         {
@@ -540,41 +577,75 @@ namespace DiskDuplicator
             }
             catch (Exception) { return Inspect(null, 0, null, null); }
             UsbPlan.StickInfo si = UsbPlan.ParseSector0(s0, total);
-            string root = null;
-            bool? formatted = null;
-            if (si.Ours)
-                foreach (VolumeInfo v in d.Volumes)
-                {
-                    if (v.DiskNumber != d.Number || v.Offset != si.P2Lba * UsbPlan.Sector) continue;
-                    formatted = (v.FileSystem ?? "").Length > 0;
-                    foreach (string t in (v.Letters ?? "").Split(' '))
-                        if (t.Length == 2 && t[1] == ':') { root = t + "\\"; break; }
-                }
-            return Inspect(s0, total, root, formatted);
+            if (!si.Ours) return Inspect(s0, total, null, null);
+            long off = si.P2Lba * UsbPlan.Sector, len = si.P2Sectors * UsbPlan.Sector;
+            UsbVolume v = null;
+            try { v = UsbVolumes.Exact(d.Number, off, len); }
+            catch (Exception) { }
+            if (v == null)
+            {
+                bool? formatted = null;
+                foreach (VolumeInfo vi in d.Volumes)
+                    if (vi.DiskNumber == d.Number && vi.Offset == off) formatted = (vi.FileSystem ?? "").Length > 0;
+                return Inspect(s0, total, null, formatted == false ? (bool?)false : null);
+            }
+            int err;
+            string fs = UsbFs.FileSystem(v.Name, out err);
+            if (fs == null) return Inspect(s0, total, null, err == Native.ERROR_UNRECOGNIZED_VOLUME ? (bool?)false : null);
+            if (!string.Equals(fs, "exFAT", StringComparison.OrdinalIgnoreCase)) return Inspect(s0, total, null, false);
+            return Inspect(s0, total, v.Name, true);
         }
 
-        static string ReadMarker(string dir)
+        /// <summary>
+        /// The first line of DiskDuplicator\unfinished.txt: null when there is no marker ("create" when it is empty or too long).
+        /// False when it could not be read (an I/O error, or a link in its place).
+        /// </summary>
+        public static bool TryReadMarker(string dir, out string marker)
         {
+            marker = null;
             try
             {
-                string p = Path.Combine(dir, Marker);
-                if (!File.Exists(p)) return null;
-                string t = File.ReadAllText(p).Trim();
+                if (!UsbFs.Exists(dir)) return true;
+                bool tooBig;
+                byte[] b = UsbFs.ReadSmall(UsbFs.Join(dir, Marker), MaxSmallFile, out tooBig);
+                if (tooBig) { marker = "create"; return true; }
+                if (b == null) return true;
+                string t = Encoding.ASCII.GetString(b).Trim();
                 int nl = t.IndexOfAny(new char[] { '\r', '\n' });
-                if (nl >= 0) t = t.Substring(0, nl);
-                return t.Length > 0 ? t : "create";
+                if (nl >= 0) t = t.Substring(0, nl).Trim();
+                marker = t.Length > 0 ? t : "create";
+                return true;
             }
-            catch (Exception) { return null; }
+            catch (Exception) { return false; }
         }
 
-        /// <summary>Fills Base, App, Lang and Created from stick.json; leaves them null when the file is missing or unreadable.</summary>
+        /// <summary>Fills Base, App, Lang and Created from stick.json; leaves them null when the file is missing, longer than 4 KB, unreadable or not valid.</summary>
         public static void ReadStickJson(string path, UsbStickInfo r)
         {
+            if (!TryReadStickJson(path, r)) { r.Base = null; r.App = null; r.Lang = null; r.Created = null; }
+        }
+
+        /// <summary>As ReadStickJson; false when the file could not be read at all (an I/O error, or a link in its place).</summary>
+        static bool TryReadStickJson(string path, UsbStickInfo r)
+        {
+            r.Base = null; r.App = null; r.Lang = null; r.Created = null;
+            byte[] b;
             try
             {
-                if (!File.Exists(path) || new FileInfo(path).Length > 64 * 1024) return;
-                Dictionary<string, object> d = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(path, Encoding.UTF8));
-                if (d == null) return;
+                bool tooBig;
+                string dir = path.Substring(0, path.TrimEnd('\\').LastIndexOf('\\'));
+                if (!UsbFs.Exists(dir)) return true;
+                b = UsbFs.ReadSmall(path, MaxSmallFile, out tooBig);
+            }
+            catch (Exception) { return false; }
+            if (b == null) return true;
+            try
+            {
+                string json = new UTF8Encoding(false).GetString(b).TrimStart('\uFEFF');
+                System.Web.Script.Serialization.JavaScriptSerializer js = new System.Web.Script.Serialization.JavaScriptSerializer();
+                js.RecursionLimit = 8;
+                Dictionary<string, object> d = js.Deserialize<Dictionary<string, object>>(json);
+                if (d == null) return true;
                 object v;
                 r.Base = d.TryGetValue("base", out v) ? (v as string ?? "") : "";
                 r.App = d.TryGetValue("app", out v) ? v as string : null;
@@ -582,6 +653,7 @@ namespace DiskDuplicator
                 r.Created = d.TryGetValue("created", out v) ? v as string : null;
             }
             catch (Exception) { r.Base = null; r.App = null; r.Lang = null; r.Created = null; }
+            return true;
         }
     }
 
@@ -598,18 +670,6 @@ namespace DiskDuplicator
 
     internal static class UsbVolumes
     {
-        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-        static extern bool SetVolumeMountPointW(string mountPoint, string volumeName);
-
-        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-        static extern bool DeleteVolumeMountPointW(string mountPoint);
-
-        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-        static extern bool GetVolumeNameForVolumeMountPointW(string mountPoint, StringBuilder volumeName, int length);
-
-        [DllImport("kernel32.dll", SetLastError = true)]
-        static extern uint GetLogicalDrives();
-
         /// <summary>Every volume extent on the disk (FindFirstVolumeW, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS). Read-only queries.</summary>
         public static List<UsbVolume> OnDisk(int disk)
         {
@@ -683,36 +743,6 @@ namespace DiskDuplicator
         {
             return a != null && b != null && string.Equals(a.TrimEnd('\\'), b.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
         }
-
-        /// <summary>The first drive letter root of the volume ("E:\"), or null.</summary>
-        public static string LetterRoot(string vol)
-        {
-            foreach (string t in Letters(vol).Split(' '))
-                if (t.Length == 2 && t[1] == ':') return t + "\\";
-            return null;
-        }
-
-        /// <summary>The volume mounted at a root such as "E:\", or null.</summary>
-        public static string VolumeAt(string root)
-        {
-            StringBuilder sb = new StringBuilder(64);
-            return GetVolumeNameForVolumeMountPointW(root, sb, sb.Capacity) ? sb.ToString() : null;
-        }
-
-        /// <summary>Assigns a free letter (Z: downwards) to the volume (SetVolumeMountPointW); its root, or null when none is free or it fails.</summary>
-        public static string AssignLetter(string vol)
-        {
-            uint used = GetLogicalDrives();
-            for (char c = 'Z'; c >= 'D'; c--)
-            {
-                if ((used & (1u << (c - 'A'))) != 0) continue;
-                string root = c + ":\\";
-                if (SetVolumeMountPointW(root, vol.EndsWith("\\", StringComparison.Ordinal) ? vol : vol + "\\")) return root;
-            }
-            return null;
-        }
-
-        public static bool RemoveLetter(string root) { return DeleteVolumeMountPointW(root); }
     }
 
     /// <summary>
@@ -726,7 +756,6 @@ namespace DiskDuplicator
         readonly int number;
         readonly DiskIdentity expected;
         readonly List<SafeFileHandle> locks = new List<SafeFileHandle>();
-        readonly List<string> tempLetters = new List<string>();
         string title;
 
         public Action<string> Log { get; set; }
@@ -897,45 +926,34 @@ namespace DiskDuplicator
             }
         }
 
+        /// <summary>
+        /// T-U19: the volume path \\?\Volume{guid}\ of the volume that is exactly [offset, offset + length) of this disk (one extent),
+        /// with its file system. Files are written through this path (UsbFs), so no drive letter is needed or assigned.
+        /// </summary>
         public UsbP2Root OpenP2Root(long offset, long length, CancellationToken cancel)
         {
             UsbVolume v = UsbVolumes.Wait(number, offset, length, 30000, cancel);
             if (v == null) throw new UsbWriteException("nop2", L.T("usb.write.err.nop2"));
             CheckIdentity();
-            // Windows usually gives a new volume a letter by itself, a moment after it appears.
-            string root = null;
+            // The file system shows a moment after the volume appears (right after a format, for example).
+            string fs = null;
+            int err = 0;
             Stopwatch sw = Stopwatch.StartNew();
-            while (root == null && sw.ElapsedMilliseconds < 10000)
+            while (true)
             {
-                root = UsbVolumes.LetterRoot(v.Name);
-                if (root == null && cancel.WaitHandle.WaitOne(300)) cancel.ThrowIfCancellationRequested();
+                fs = UsbFs.FileSystem(v.Name, out err);
+                if (fs != null || sw.ElapsedMilliseconds >= 10000) break;
+                if (cancel.WaitHandle.WaitOne(300)) cancel.ThrowIfCancellationRequested();
             }
-            bool temporary = false;
-            if (root == null)
-            {
-                root = UsbVolumes.AssignLetter(v.Name);
-                if (root == null) throw new UsbWriteException("noletter", L.T("usb.write.err.noletter"));
-                temporary = true;
-                tempLetters.Add(root);
-                Say(L.F("usb.write.log.letter", root.TrimEnd('\\')));
-            }
-            // The letter must lead to this very volume (it could have been reassigned meanwhile).
-            if (!UsbVolumes.SameName(UsbVolumes.VolumeAt(root), v.Name)) throw new UsbWriteException("volume", L.T("usb.write.err.volmismatch"));
-            string r = root;
-            return new UsbP2Root(root, temporary ? (Action)delegate { RemoveLetter(r); } : null);
-        }
-
-        void RemoveLetter(string root)
-        {
-            if (!tempLetters.Contains(root)) return;
-            tempLetters.Remove(root);
-            if (UsbVolumes.RemoveLetter(root)) Say(L.F("usb.write.log.unletter", root.TrimEnd('\\')));
+            // Checked once more: the same single extent on this disk.
+            UsbVolume again = UsbVolumes.Exact(number, offset, length);
+            if (again == null || !UsbVolumes.SameName(again.Name, v.Name)) throw new UsbWriteException("volume", L.T("usb.write.err.volmismatch"));
+            return new UsbP2Root(v.Name.EndsWith("\\", StringComparison.Ordinal) ? v.Name : v.Name + "\\", fs);
         }
 
         public void Dispose()
         {
             ReleaseLocks();
-            foreach (string root in tempLetters.ToArray()) { try { RemoveLetter(root); } catch (Exception) { } }
             if (dev != null) { dev.Dispose(); dev = null; }
         }
     }
