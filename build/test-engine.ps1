@@ -1776,6 +1776,14 @@ $rc = Run @('plan-selftest','--log',"`"$Dir\pp.log`"")
 Check "T16 partition planner self-test ($($sw.ElapsedMilliseconds) ms)" (($rc -eq 0) -and (LogHas "$Dir\pp.log" 'selftest OK'))
 if ($rc -ne 0) { Get-Content "$Dir\pp.log" | Where-Object { $_ -notmatch '^ok ' } }
 
+# T-U13
+# Boot stick system image: manifest rules, pinned hash, resume across drops, corruption, cancel, temp folder cleanup, offline variant, gzip raw check. No network.
+$sw = [Diagnostics.Stopwatch]::StartNew()
+New-Item -ItemType Directory -Force "$Dir\usbf" | Out-Null
+$rc = Run @('usb-fetch-selftest',"`"$Dir\usbf`"",'--log',"`"$Dir\uf.log`"")
+Check "T-U13 usb fetch self-test ($($sw.ElapsedMilliseconds) ms)" (($rc -eq 0) -and (LogHas "$Dir\uf.log" 'selftest OK'))
+if ($rc -ne 0) { Get-Content "$Dir\uf.log" | Where-Object { $_ -notmatch '^ok ' } }
+
 # The release exe has no test hooks. Every hook of the test build is an environment variable named DDUP_TEST_<something> (the prefix
 # covers all of them), and the strings of a .NET assembly are stored as UTF-16 (ASCII is checked as well, for names in resources).
 $relPath = Join-Path (Split-Path $PSScriptRoot) 'dist\DiskDuplicator.exe'

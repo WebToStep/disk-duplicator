@@ -566,6 +566,7 @@ namespace DiskDuplicator
             A("log.vss.kept.target", "Rescue mode: volume {0} holds the image of this backup, so it is not locked: its snapshot is kept and the volume is still read from it.",
                                      "Режим спасения: том {0} содержит образ этой резервной копии, поэтому он не блокируется: его снимок сохраняется и том по-прежнему читается из него.");
             AddPartStrings();
+            AddUsbFetchStrings();
         }
 
         // ---------------------------------------------------------------- Partitions page (T17)
@@ -969,6 +970,46 @@ namespace DiskDuplicator
                 A("partcode.gpt." + who + "-entries-location", "The partition entries of the " + en + " GPT overlap the usable area or the header.", "Записи разделов " + ru + " копии GPT пересекаются с рабочей областью или заголовком.");
                 A("partcode.gpt." + who + "-entries-crc", "The checksum (CRC) of the partition entries of the " + en + " GPT is wrong.", "Контрольная сумма (CRC) записей разделов " + ru + " копии GPT неверна.");
             }
+        }
+
+        // ---------------------------------------------------------------- Boot stick system image: download and check (T-U13)
+
+        static void AddUsbFetchStrings()
+        {
+            A("usb.fetch.err.pin", "The description of the boot system does not match this version of the program, so it was not used.",
+                                   "Описание системы загрузки не соответствует этой версии программы, поэтому оно не использовано.");
+            A("usb.fetch.err.manifest", "The description of the boot system cannot be used: {0}", "Описание системы загрузки нельзя использовать: {0}");
+            A("usb.fetch.bad.json", "it is not a valid description file", "это не корректный файл описания");
+            A("usb.fetch.bad.format", "its format is not supported", "его формат не поддерживается");
+            A("usb.fetch.bad.base", "it belongs to a different system release", "оно относится к другому выпуску системы");
+            A("usb.fetch.bad.roles", "the list of files is incomplete or wrong", "список файлов неполный или неверный");
+            A("usb.fetch.bad.name", "a file name is not allowed", "недопустимое имя файла");
+            A("usb.fetch.bad.size", "a file size is out of the allowed range", "размер файла вне допустимых пределов");
+            A("usb.fetch.bad.hash", "a checksum is missing or malformed", "контрольная сумма отсутствует или записана неверно");
+            A("usb.fetch.bad.minapp", "the required program version is missing or malformed", "не указана или неверно записана требуемая версия программы");
+            A("usb.fetch.err.minapp", "This boot system needs Disk Duplicator {0} or newer. Update the program first.",
+                                      "Для этой системы загрузки нужна программа Disk Duplicator версии {0} или новее. Сначала обновите программу.");
+            A("usb.fetch.err.space", "Not enough free space for the download: {0} needed, {1} free. Choose another folder or free some space.",
+                                     "Недостаточно свободного места для загрузки: нужно {0}, свободно {1}. Выберите другую папку или освободите место.");
+            A("usb.fetch.err.verify", "The downloaded file {0} is damaged: its size or checksum does not match. It was deleted.",
+                                      "Загруженный файл {0} повреждён: размер или контрольная сумма не совпадают. Файл удалён.");
+            A("usb.fetch.err.net", "Could not download {0}: {1}", "Не удалось загрузить {0}: {1}");
+            A("usb.fetch.err.early", "The connection ended before the whole file was received.", "Соединение закрылось, не передав файл целиком.");
+            A("usb.fetch.err.url", "The download address is not allowed.", "Адрес загрузки недопустим.");
+            A("usb.fetch.err.offline.missing", "The file {0} was not found in the chosen folder or files.", "Файл {0} не найден в выбранной папке или среди выбранных файлов.");
+            A("usb.fetch.err.offline.verify", "The file {0} does not match the expected size or checksum. Download it again.",
+                                              "Файл {0} не совпадает с ожидаемым размером или контрольной суммой. Загрузите его заново.");
+            A("usb.fetch.err.raw", "The system image is damaged: the unpacked data does not match its size or checksum.",
+                                   "Образ системы повреждён: распакованные данные не совпадают с ожидаемым размером или контрольной суммой.");
+            A("usb.fetch.err.unsafe", "A folder outside the program's temporary folder will not be deleted: {0}",
+                                      "Папка вне временной папки программы не будет удалена: {0}");
+            A("usb.fetch.log.get", "Downloading {0} ({1})", "Загрузка {0} ({1})");
+            A("usb.fetch.log.resume", "Continuing {0} from {1}", "Продолжение загрузки {0} с {1}");
+            A("usb.fetch.log.retry", "Connection problem with {0}. Trying again in {1} s (attempt {2} of {3}).",
+                                     "Проблема с соединением при загрузке {0}. Повтор через {1} с (попытка {2} из {3}).");
+            A("usb.fetch.log.ok", "{0} downloaded and verified", "{0} загружен и проверен");
+            A("usb.fetch.log.check", "Checking {0}", "Проверка {0}");
+            A("usb.fetch.log.stale", "Removed a leftover temporary folder {0}", "Удалена оставшаяся временная папка {0}");
         }
 
         public static string T(string key)
