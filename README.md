@@ -84,6 +84,38 @@ The **Partitions** page is a preview. It works in read-only mode and changes not
 - Operations (create, delete, format, shrink, extend, label, letter, hide, active) are added to a queue that works on a virtual copy of the disk; the map below shows the result. You can undo and redo, **Check** the plan against the disk as it is now, and **Simulate** it step by step.
 - **Apply** is switched off in this version: writing to disks is planned for a later version, after tests on virtual disks.
 
+## Boot USB
+
+![Boot USB: choosing a drive](docs/usb-choose-en.png)
+
+The **Boot USB** page makes a USB drive that starts any x64 computer into a light Debian desktop with Disk Duplicator on it. It boots on UEFI (also with Secure Boot on) and on older BIOS computers. The desktop has a file manager, document, photo, PDF and video viewers, a browser, office files and Disk Duplicator, so you can copy, restore and rescue disks even when Windows will not start.
+
+- **One button.** Choose the drive and press **Create**. The program downloads the system image (about 1.15 GB), checks it, writes it to the drive, adds itself, reads back what was written, removes its temporary files and says **Done**. There is nothing else to set. If you already have the image files, press **I already have the downloaded image…** and choose their folder instead of downloading.
+- **The drive is erased.** Before anything is written, the program lists the volumes that will be erased and asks you to confirm. The content cannot be recovered.
+- **Two partitions.** The first holds the system. The second, **DDDATA**, is an exFAT partition: Windows shows it as a normal drive, and so does the started system. Copy rescued files and disk images there. Updates leave it untouched.
+
+![Boot USB: creating the drive](docs/usb-run-en.png)
+
+- **Updating.** A drive made earlier by the program offers **Update** instead of **Create**. **Update the program** copies the current version of Disk Duplicator to the drive in a few seconds; nothing is downloaded. **Update the system** downloads the newest system and writes it again; this takes several minutes. Your files stay.
+- **An interrupted drive.** If creating or updating was stopped, the drive will not start a computer until the work is finished. Plug it in and press **Finish**.
+- If a computer refuses to start from the drive, open its UEFI settings and either enable **Microsoft 3rd-party UEFI CA** (a Secure Boot key) or turn Secure Boot off.
+
+![Boot USB: ready](docs/usb-done-en.png)
+
+### Drivers
+
+If the system lacks a driver for your hardware, add it to the drive:
+
+- put firmware files in `DiskDuplicator\drivers\firmware\` (sub-folders are kept) and Debian `.deb` packages in `DiskDuplicator\drivers\`, both on the **DDDATA** partition;
+- on the started system, the **Drivers** desktop icon opens a window listing devices that have no driver, with a short guide on where each file goes;
+- Windows drivers (`.inf`) do not work in this system;
+- unsigned kernel modules (`.ko`) load only with Secure Boot turned off. Firmware files and signed packages work with Secure Boot on.
+
+### Requirements
+
+- A USB drive of at least 8 GB (the program checks for 7 GB of actual capacity).
+- A computer with 2 GB of RAM to start the system on.
+
 ## Download
 
 **Direct link to the program: [DiskDuplicator.exe](https://github.com/WebToStep/disk-duplicator/releases/latest/download/DiskDuplicator.exe)** — always the latest version.
