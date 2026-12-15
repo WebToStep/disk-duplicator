@@ -1201,8 +1201,8 @@ namespace DiskDuplicator
         {
             A("usb.ui.nav", "Bootable USB", "Загрузочная флешка");
             A("usb.ui.title", "Bootable USB drive", "Загрузочная флешка");
-            A("usb.ui.sub", "Make a USB drive that starts any computer into a ready system with Disk Duplicator on it: to copy, restore and rescue disks even when Windows will not start. One button does it all: the program downloads the system, writes it and adds itself.",
-                            "Создайте флешку, с которой запускается любой компьютер: на ней готовая система и Disk Duplicator, чтобы копировать, восстанавливать и спасать диски, даже если Windows не загружается. Всё делает одна кнопка: программа скачивает систему, записывает её и добавляет себя.");
+            A("usb.ui.sub", "Make a USB drive that starts any computer into a ready system with a copy of Disk Duplicator on it, where you can open your files and copy them to another disk even when Windows will not start. One button does it all: the program downloads the system, writes it and adds itself.",
+                            "Создайте флешку, с которой запускается любой компьютер: на ней готовая система и копия Disk Duplicator, а свои файлы можно открыть и скопировать на другой диск, даже если Windows не запускается. Всё делает одна кнопка: программа скачивает систему, записывает её и добавляет себя.");
             A("usb.ui.loading", "Reading the disks…", "Чтение дисков…");
             A("usb.ui.nousb", "No suitable USB drive found. Plug in a USB drive of 8 GB or more; everything on it will be erased.",
                               "Подходящей USB-флешки не найдено. Вставьте флешку от 8 ГБ: всё на ней будет стёрто.");
