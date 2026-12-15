@@ -306,9 +306,9 @@
 | T-U23 | Sonnet | APPROVED; `stage2/platform-layer` → `08f6006` (вместе с T-U24) |
 | T-U24 | Opus | APPROVED; слито в `08f6006` |
 | T-U25 | Opus | APPROVED; `stage2/platform-layer` → `5b2870e` |
-| T-U26 | Sonnet | отчёт получен; слито в `stage2` (`f6e0b39`), проверка — вместе с M-U2 |
-| T-U27 | Opus | отчёт получен; слияние поверх T-U26 — M-U2 |
-| M-U2 | Opus | в работе: слияние T-U27 поверх T-U26 (8 конфликтов), полные прогоны Windows/Linux/cross |
+| T-U26 | Sonnet | APPROVED; в `stage2` |
+| T-U27 | Opus | APPROVED; в `stage2` через M-U2 |
+| M-U2 | Opus | APPROVED; `stage2/platform-layer` → `c4d1895` |
 
 ### T-U20 — слой платформы `IPlatform` и `Platform.Windows`
 
@@ -384,3 +384,11 @@
 - **T-U27** (Opus, ~216 тыс. токенов, 269 вызовов, 89 мин): sfdisk для таблицы, ntfsresize/resize2fs, mkfs.*; безопасный порядок шагов; та же Safety, запись на устройства по-прежнему закрыта (PartFeatures выключены, как в Windows). Свой разбор `$Bitmap` NTFS с отказом на любых сомнениях (dirty, $LogFile, attribute list…) → полная копия; перекрёстная проверка умного копирования Linux ↔ Windows прошла. `DismountVolume` намеренно не реализован. Полный `test-engine` — FAILED: 0, Linux — 0 сбоев.
 - **Слияние:** T-U26 слит в `stage2/platform-layer` без конфликтов (`f6e0b39`); T-U27 поверх дал 8 конфликтов (`Features.cs`, `Platform.Linux*.cs`, `UiHttp*.cs`, `ui/app.js`, `ui/index.html`). Поручено отдельной задаче M-U2 (Opus) с полными прогонами Windows, Linux и перекрёстной проверкой.
 - **Риски для T-U29/A-U2 (из отчётов):** ntfsresize открывает диск с `O_EXCL`, а движок держит цель так же — возможен EBUSY при расширении; автомонтирование udisks; sfdisk вызывается не через один удерживаемый дескриптор; после ntfsresize том dirty до chkdsk; USB-переходники до 30 с на диск в smartctl.
+
+### M-U2 — слияние T-U27 поверх T-U26
+
+- **Исполнитель:** субагент, модель Opus. Коммиты `19edaaa` (слияние, разрешение каждого конфликта описано в сообщении), `c4d1895` (16 скриншотов `docs/linux-*.png`). Расход: ~157 тыс. токенов, 58 вызовов, 19 мин.
+- **Итог по реестру:** в Linux 25 функций из 28 работают, 1 «скоро» (`update.self`, T-U28), 2 неприменимы (`backup.vss`, `bootusb.stick`); заглушек не осталось (`LinuxStubbed` пуст). Страница состояния дисков переведена на общий механизм страниц `window.ddPages`.
+- **У исполнителя:** Linux-набор 0 сбоев; `test-cross.ps1 -Phase all` 44/0, включая умное копирование Linux → Windows → Linux; `uihttp-selftest` 149/0; Windows-прогон — FAILED: 2 (P2 overlap при работающем Linux-контейнере).
+- **Проверка оркестратора:** скриншоты «Разделы» и «Состояние дисков» (ru) просмотрены — обе страницы на месте, «Применить» выключена с причиной. Своя сборка обеих версий без предупреждений; **полный `test-engine.ps1` — FAILED: 0.**
+- **Решение:** APPROVED. `stage2/platform-layer` → `c4d1895`. Остались T-U28, T-U29, A-U2, T-U30.
