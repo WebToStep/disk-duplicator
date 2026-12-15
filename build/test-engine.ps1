@@ -1803,7 +1803,8 @@ Check 'release exe (dist\DiskDuplicator.exe) contains no DDUP_TEST string, neith
 $relText = [Text.Encoding]::ASCII.GetString($relBytes) + [Text.Encoding]::Unicode.GetString($relBytes) + [Text.Encoding]::Unicode.GetString($relBytes, 1, $relBytes.Length - 1 - (($relBytes.Length - 1) % 2))
 Check 'T-U17 release exe has no usb-run command, no DDUP_TEST_USB hook name' (-not $relText.Contains('usb-run') -and -not $relText.Contains('DDUP_TEST_USB') -and -not $relText.Contains('ALLOW_VHD'))
 $testBytes = [IO.File]::ReadAllBytes($exe)
-Check 'T-U17 test exe has the usb hooks (so the check above means something)' ([Text.Encoding]::Unicode.GetString($testBytes).Contains('DDUP_TEST_USB_ALLOW_VHD') -and [Text.Encoding]::Unicode.GetString($testBytes, 1, $testBytes.Length - 1 - (($testBytes.Length - 1) % 2)).Contains('usb-run'))
+$testText = [Text.Encoding]::Unicode.GetString($testBytes) + [Text.Encoding]::Unicode.GetString($testBytes, 1, $testBytes.Length - 1 - (($testBytes.Length - 1) % 2))
+Check 'T-U17 test exe has the usb hooks (so the check above means something)' ($testText.Contains('DDUP_TEST_USB_ALLOW_VHD') -and $testText.Contains('usb-run'))
 
 "--- log of first backup ---"; Get-Content "$Dir\a.log"
 "FAILED: $fail"
