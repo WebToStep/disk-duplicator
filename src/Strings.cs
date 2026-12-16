@@ -417,6 +417,8 @@ namespace DiskDuplicator
                                  "Целевой диск ({0}) меньше, чем нужно для копии без перемещения данных ({1}): данные тома {2} лежат близко к его концу. Сожмите том {2} средствами Windows («Управление дисками» → «Сжать том») не меньше чем на {3} МБ (≈ {4}) и запустите снова.");
             A("err.shrink.block", "The target disk ({0}) is smaller than required ({1}). Partition {2} cannot be made smaller: {3}.",
                                   "Целевой диск ({0}) меньше, чем требуется ({1}). Раздел {2} нельзя уменьшить: {3}.");
+            A("err.shrink.small", "The target disk ({0}) is too small: the copy needs at least {1} (the data is {2}; every volume also keeps free room after its last used cluster). Use a target disk of at least {1}.",
+                                  "Целевой диск ({0}) слишком мал: для копии нужно не меньше {1} (данных {2}; кроме них в каждом томе остаётся свободное место после последнего занятого кластера). Возьмите целевой диск не меньше {1}.");
             A("err.shrink.table", "The target disk ({0}) is smaller than the source disk ({1}), and the partition table of the source cannot be rebuilt for it: {2}.",
                                   "Целевой диск ({0}) меньше исходного ({1}), а таблицу разделов исходного диска нельзя перестроить под него: {2}.");
             A("err.shrink.oldimage", "The target disk ({0}) is smaller than the disk in the image ({1}). The image has no record of the free space (it was made by an older version), so it can only be restored to a disk of at least {1}.",

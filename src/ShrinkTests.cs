@@ -155,6 +155,37 @@ namespace DiskDuplicator
                 ShrinkPlan less = ShrinkPlanner.Plan(after, target);
                 Expect("data near the end: 1 MiB less than N would not do", less.Outcome == ShrinkOutcome.Refused, less.Describe());
             }
+            // The Windows-like disk of the VHD test: EFI, MSR, C: (3377 MB, 305 MB used, data up to 900 MB), recovery NTFS that is
+            // read without a snapshot (a guard refusal: it moves, it never shrinks).
+            ShrinkSource w = Src(TableStyle.Gpt, 4096 * MiB);
+            Part(w, 1, MiB, 100 * MiB, "FAT32", -1, -1);
+            Part(w, 2, 101 * MiB, 16 * MiB, "MSR", -1, -1);
+            Part(w, 3, 117 * MiB, 3377 * MiB, "NTFS", 305 * MiB, 900 * MiB).Name = "C:";
+            Part(w, 4, 3494 * MiB, 601 * MiB, "NTFS", 500 * MiB, 580 * MiB).Refusal = "unguarded";
+            ShrinkPlan wp = ShrinkPlanner.Plan(w, 5000 * MiB);
+            Expect("windows layout: min is above the data", wp.Outcome == ShrinkOutcome.Full && wp.MinDisk > wp.UsedData && wp.MinDisk > 2 * GiB, wp.Describe());
+            // Between the data and the minimum, and the data cannot move far enough: the size is named, the recovery partition is not.
+            ShrinkPlan ws = ShrinkPlanner.Plan(w, 1536 * MiB);
+            Expect("windows layout, target between data and minimum: refused, case small", ws.Outcome == ShrinkOutcome.Refused && ws.Case == "small", ws.Describe() + "\n" + ws.Message);
+            Expect("small: the message names the needed size", ws.Message.Contains(Fmt.Size(ws.MinDisk)) && ws.MinDisk > 1536 * MiB, ws.Message);
+            Expect("small: the unguarded recovery partition is not blamed", !ws.Message.Contains("#4") && !ws.Message.Contains(L.T("shrink.why.unguarded")), ws.Message);
+            Expect("small: no move advice", ws.MoveBytes == 0);
+            // Close to the minimum: Windows moving the data of C: down makes it fit: an exact positive size.
+            ShrinkPlan wm = ShrinkPlanner.Plan(w, 2560 * MiB);
+            Expect("windows layout, data near the end of C:: refused, case move", wm.Outcome == ShrinkOutcome.Refused && wm.Case == "move", wm.Describe() + "\n" + wm.Message);
+            Expect("move: positive MB, less than C:, named in the message", wm.MoveBytes > 0 && wm.MoveBytes < w.Parts[2].Length && wm.Message.Contains((wm.MoveBytes / MiB).ToString()) && !wm.Message.Contains("#4"), wm.Message);
+            // The minimum itself, and a little more: the copy shrinks C: and packs the recovery partition behind it.
+            ShrinkPlan wf = ShrinkPlanner.Plan(w, ws.MinDisk + 8 * MiB);
+            Expect("windows layout, target = minimum + a little: shrink", wf.Outcome == ShrinkOutcome.Shrink && Sane(wf) == null, wf.Describe());
+            Expect("windows layout: C: shrinks, recovery follows it unchanged in size", wf.Outcome == ShrinkOutcome.Shrink && wf.ShrunkParts.Count == 1 && wf.Parts[3].Moved && !wf.Parts[3].Shrunk &&
+                wf.Parts[3].NewStart == wf.Parts[2].NewStart + wf.Parts[2].NewLength && wf.Parts[3].NewLength == 601 * MiB, wf.Describe());
+            // A guarded volume that would have to shrink for the fit is the one named: here the recovery volume has room to give.
+            ShrinkSource wg = Src(TableStyle.Gpt, 4096 * MiB);
+            Part(wg, 1, MiB, 100 * MiB, "FAT32", -1, -1);
+            Part(wg, 2, 101 * MiB, 1000 * MiB, "NTFS", 100 * MiB, 200 * MiB).Name = "C:";
+            Part(wg, 3, 1101 * MiB, 2900 * MiB, "NTFS", 100 * MiB, 200 * MiB).Refusal = "unguarded";
+            ShrinkPlan wb = ShrinkPlanner.Plan(wg, 3000 * MiB);
+            Expect("a guarded volume that must shrink for the fit is blamed", wb.Outcome == ShrinkOutcome.Refused && wb.Case == "block" && wb.Message.Contains("#3") && wb.Message.Contains(L.T("shrink.why.unguarded")), wb.Describe() + "\n" + wb.Message);
             // Case 5: less room than data.
             ShrinkPlan d = ShrinkPlanner.Plan(o, 300 * GiB);
             Expect("target below the data: refused, case data", d.Outcome == ShrinkOutcome.Refused && d.Case == "data" && d.Message.Contains(Fmt.Size(d.UsedData)), d.Describe());

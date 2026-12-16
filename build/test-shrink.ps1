@@ -1,10 +1,24 @@
 # T-S01: smaller-target test. Needs administrator rights. Works only on VHD files it creates itself in -Dir.
-# Source: 4 GB GPT disk laid out like a Windows disk: EFI (FAT32), MSR, C: (NTFS, about 300 MB of files), recovery (NTFS).
-# Targets: smaller VHDs. Clone and restore must shrink C:, move the recovery partition behind it and keep every file.
+# Source: 8 GB GPT disk laid out like a Windows disk: EFI (FAT32), MSR, C: (NTFS, about 7.3 GB, about 300 MB of files), recovery (NTFS).
+# Flow: (1) a target below the data is refused; (2) a probe target of 1 GB is refused with "too small" and the program's own
+# "at least N needed" line; (3) clone and restore to N + a little really shrink C: and move the recovery partition behind it;
+# (4) a copy of the source with data near the end of C: is refused with an exact "shrink by at least n MB" advice; C: is shrunk
+# in Windows by n MB and the clone then works; (5) an equal-size clone copies as before.
+# VHD space: 8 GB source + one target of 1 GB, N, or about 5 GB at a time + one image, far below 20 GB.
+# Exit code 2: not run as administrator (nothing was touched).
 #   powershell -NoProfile -ExecutionPolicy Bypass -File build\test-shrink.ps1 -Dir <empty folder> -Exe <path to DiskDuplicator.exe>
 # Results: <Dir>\shrink-test.log, one PASS/FAIL line per check and "FAILED: <n>" at the end.
 param([string]$Dir, [string]$Exe)
 $ErrorActionPreference = 'Stop'
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin) {
+    Write-Host 'test-shrink.ps1 needs administrator rights (it creates and attaches VHD files): start PowerShell as administrator. Nothing was done.'
+    exit 2
+}
+if (-not $Dir -or -not $Exe -or -not (Test-Path $Dir) -or -not (Test-Path $Exe)) {
+    Write-Host 'usage: test-shrink.ps1 -Dir <existing empty folder> -Exe <path to DiskDuplicator.exe>'
+    exit 2
+}
 $log = Join-Path $Dir 'shrink-test.log'
 Set-Content $log "started $(Get-Date -Format s)" -Encoding utf8
 function Log($s) { Add-Content $log $s -Encoding utf8 }
@@ -14,7 +28,7 @@ function Run([string[]]$a) { $p = Start-Process $Exe -ArgumentList $a -Wait -Pas
 $a = Join-Path $Dir 'ssrc.vhd'; $b = Join-Path $Dir 'sdst.vhd'; $img = Join-Path $Dir 'shrink.ddup'
 $Recovery = '{de94bbe4-06d1-4d40-a16a-bfd50179d6ac}'
 $Basic = '{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'
-$SrcMB = 4096
+$SrcMB = 8192
 
 function New-Vhd($p, $mb) {
     if (Test-Path $p) { Dismount-DiskImage -ImagePath $p -ErrorAction SilentlyContinue | Out-Null; Remove-Item $p -Force }
@@ -63,7 +77,7 @@ function Keep($name, $f) { Get-Content $f -Encoding utf8 -ErrorAction SilentlyCo
 
 # Mounts the target alone and checks it: four partitions in the old order and types, C: smaller than on the source and its file
 # system filling it, every file identical, chkdsk /scan clean, the recovery partition directly after C:, same size and content.
-function Inspect($name, $want, $src, $mb) {
+function Inspect($name, $want, $src, $mb, $strict = $true) {
     $n = Attach $b $mb
     Update-Disk -Number $n -ErrorAction SilentlyContinue
     $d = Get-Disk -Number $n
@@ -75,7 +89,7 @@ function Inspect($name, $want, $src, $mb) {
     if ($null -eq $data -or $null -eq $tail) { Check "$name data and recovery partitions found" $false; Detach $b; return }
     Log "      C: $([math]::Round($data.Size / 1MB)) MB at $($data.Offset), recovery $([math]::Round($tail.Size / 1MB)) MB at $($tail.Offset)"
     Check "$name EFI and MSR unchanged" ($parts[0].Offset -eq $src.EfiOffset -and $parts[0].Size -eq $src.EfiSize -and $parts[1].Offset -eq $src.MsrOffset -and $parts[1].Size -eq $src.MsrSize)
-    Check "$name C: starts where it did and is smaller" ($data.Offset -eq $src.DataOffset -and $data.Size -lt $src.DataSize)
+    Check "$name C: starts where it did and is smaller" ($data.Offset -eq $src.DataOffset -and (($data.Size -lt $src.DataSize) -or (-not $strict -and $data.Size -le $src.DataSize)))
     Check "$name recovery partition directly after C:, same size, inside the disk" ($tail.Offset -eq $data.Offset + $data.Size -and $tail.Size -eq $src.TailSize -and $tail.Offset + $tail.Size -le $mb * 1MB - 33 * 512)
     if (-not $data.DriveLetter) { $data | Add-PartitionAccessPath -AssignDriveLetter; Start-Sleep 2; $data = Get-Partition -DiskNumber $n -PartitionNumber $data.PartitionNumber }
     $vol = Get-Volume -DriveLetter $data.DriveLetter
@@ -141,35 +155,28 @@ try {
     Check 'clone to a disk smaller than the data: refused with data and target size' (($r -ne 0) -and (LogText "$Dir\s0.log").Contains('The data does not fit'))
     Detach $b
 
-    # ---------- the smallest target the program names, plus a little ----------
-    # A first try at 1536 MB shows the size line. Windows places $MFT and $LogFile far into a new volume, so the program may first
-    # ask to shrink C: in Windows by an exact size (the case of data close to the end of the volume): the test does it with
-    # Resize-Partition, as the user would in Disk Management, and asks again.
-    $tMB = 1536
-    New-Vhd $b $tMB; $nd = Attach $b $tMB
-    $r = Run @('clone', "disk:$ns", "disk:$nd", '--yes', '--verify-write', '--lang', 'en', '--log', "`"$Dir\s1.log`"")
+    # ---------- probe: 1 GB is above the data but below the minimum: refused, the program names the size it needs ----------
+    $probeMB = 1024
+    New-Vhd $b $probeMB; $nd = Attach $b $probeMB
+    $r = Run @('clone', "disk:$ns", "disk:$nd", '--yes', '--lang', 'en', '--log', "`"$Dir\s1.log`"")
     Keep 's1' "$Dir\s1.log"
     $t1 = LogText "$Dir\s1.log"
-    Check 'size line shown: data and the smallest target' ($t1 -match 'Data [\d,. ]+ (MB|GB) . at least [\d,. ]+ (MB|GB) needed on the target disk')
-    if ($r -ne 0) {
-        $n = MBOf $t1 'by at least (\d+) MB'
-        Check "data close to the end of C:: asked to shrink C: by an exact size ($n MB), nothing else" ($n -gt 0 -and $t1.Contains('Shrink volume'))
-        Detach $b
-        if ($n -gt 0) {
-            $p = Get-Partition -DiskNumber $ns -PartitionNumber $part.PartitionNumber
-            Resize-Partition -DiskNumber $ns -PartitionNumber $part.PartitionNumber -Size ($p.Size - [long]$n * 1MB)
-            Start-Sleep 2
-            $src.DataSize = (Get-Partition -DiskNumber $ns -PartitionNumber $part.PartitionNumber).Size
-            Log "      C: shrunk in Windows by $n MB to $([math]::Round($src.DataSize / 1MB)) MB"
-            $nd = Attach $b $tMB
-            $r = Run @('clone', "disk:$ns", "disk:$nd", '--yes', '--verify-write', '--lang', 'en', '--log', "`"$Dir\s2.log`"")
-            Keep 's2' "$Dir\s2.log"
-            $t1 = LogText "$Dir\s2.log"
-            # Windows' shrink left C: where the data ends: the space after it is unallocated on the source now; the recovery partition
-            # did not move there, so the copy still has to move it.
-        }
-    }
+    Detach $b
+    $needMB = MBOf $t1 'at least ([\d,.]+) (MB|GB) needed on the target disk'
+    Check "probe $probeMB MB: refused, size line names a size above the target ($needMB MB)" (($r -ne 0) -and $needMB -gt $probeMB)
+    Check 'probe: the message says the target is too small and names the size, not a partition' (($t1.Contains('is too small')) -and -not $t1.Contains('cannot be made smaller'))
+    # the size line is rounded to 0.1 GB: take a little more; whole 16 MB
+    $tMB = [int]([math]::Ceiling(($needMB + 160) / 16) * 16)
+    if ($needMB -lt 0 -or $tMB -gt $SrcMB - 512) { throw "unusable minimum from the size line: $needMB MB" }
+    Log "      target for the shrink tests: $tMB MB (program minimum $needMB MB)"
+
+    # ---------- clone to the smallest target the program names, plus a little ----------
+    New-Vhd $b $tMB; $nd = Attach $b $tMB
+    $r = Run @('clone', "disk:$ns", "disk:$nd", '--yes', '--verify-write', '--lang', 'en', '--log', "`"$Dir\s2.log`"")
+    Keep 's2' "$Dir\s2.log"
+    $t1 = LogText "$Dir\s2.log"
     Check "clone to a smaller disk ($tMB MB of $SrcMB MB)" ($r -eq 0)
+    Check 'clone: size line shown' ($t1 -match 'Data [\d,. ]+ (MB|GB) . at least [\d,. ]+ (MB|GB) needed on the target disk')
     Check 'clone: the volume will be smaller (said in the log)' ($t1.Contains('will be smaller on the target disk'))
     Check 'clone: write verified' ($t1.Contains('Write verified:'))
     Detach $b; Detach $a
@@ -196,6 +203,47 @@ try {
     Keep 's5' "$Dir\s5.log"
     Check 'equal disk: copied, nothing shrunk' (($r -eq 0) -and -not (LogText "$Dir\s5.log").Contains('will be smaller'))
     Detach $b; Detach $a
+
+    # ---------- data close to the end of C: ----------
+    # A big placeholder file is created (fsutil allocates it without writing), a small file lands behind it, the placeholder is
+    # deleted: C: is nearly empty, but its last used cluster lies about 5 GB into the volume.
+    $ns = Attach $a $SrcMB
+    $dl = (Get-Partition -DiskNumber $ns -PartitionNumber $part.PartitionNumber).DriveLetter
+    if (-not $dl) { throw 'C: of the source has no drive letter' }
+    cmd /c "fsutil file createnew $($dl):\pad.bin 5000000000" | Out-Null
+    $tb2 = New-Object byte[] (20MB); (New-Object Random 9).NextBytes($tb2)
+    [IO.File]::WriteAllBytes("$($dl):\late.bin", $tb2)
+    Remove-Item "$($dl):\pad.bin" -Force
+    $want = Hashes "$($dl):\"
+    $probeMB = 1024
+    New-Vhd $b $probeMB; $nd = Attach $b $probeMB
+    $r = Run @('clone', "disk:$ns", "disk:$nd", '--yes', '--lang', 'en', '--log', "`"$Dir\s6.log`"")
+    Keep 's6' "$Dir\s6.log"
+    $needMB = MBOf (LogText "$Dir\s6.log") 'at least ([\d,.]+) (MB|GB) needed on the target disk'
+    Detach $b
+    Check "late data: probe refused, minimum named ($needMB MB)" (($r -ne 0) -and $needMB -gt 3072)
+    $t2MB = [int]([math]::Floor(($needMB - 1024) / 16) * 16)
+    New-Vhd $b $t2MB; $nd = Attach $b $t2MB
+    $r = Run @('clone', "disk:$ns", "disk:$nd", '--yes', '--verify-write', '--lang', 'en', '--log', "`"$Dir\s7.log`"")
+    Keep 's7' "$Dir\s7.log"
+    $t7 = LogText "$Dir\s7.log"
+    $n = MBOf $t7 'by at least (\d+) MB'
+    Detach $b
+    Check "data close to the end of C: ($t2MB MB target): refused with an exact positive size ($n MB) to shrink by" (($r -ne 0) -and $n -gt 0 -and $t7.Contains('Shrink volume') -and -not $t7.Contains('cannot be made smaller'))
+    if ($n -gt 0) {
+        $p = Get-Partition -DiskNumber $ns -PartitionNumber $part.PartitionNumber
+        Resize-Partition -DiskNumber $ns -PartitionNumber $part.PartitionNumber -Size ($p.Size - [long]$n * 1MB)
+        Start-Sleep 2
+        $src.DataSize = (Get-Partition -DiskNumber $ns -PartitionNumber $part.PartitionNumber).Size
+        Log "      C: shrunk in Windows by $n MB to $([math]::Round($src.DataSize / 1MB)) MB"
+        New-Vhd $b $t2MB; $nd = Attach $b $t2MB
+        $r = Run @('clone', "disk:$ns", "disk:$nd", '--yes', '--verify-write', '--lang', 'en', '--log', "`"$Dir\s8.log`"")
+        Keep 's8' "$Dir\s8.log"
+        Check "after shrinking C: by $n MB the clone to $t2MB MB works" (($r -eq 0) -and (LogText "$Dir\s8.log").Contains('Write verified:'))
+        Detach $b; Detach $a
+        Inspect 'late data:' $want $src $t2MB $false
+    }
+    else { Detach $a }
 }
 catch { Log "EXCEPTION: $($_.Exception.Message)  @ $($_.InvocationInfo.ScriptLineNumber)"; $fail++ }
 finally {

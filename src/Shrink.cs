@@ -422,24 +422,42 @@ namespace DiskDuplicator
             string T = Fmt.Size(plan.TargetSize), need = Fmt.Size(plan.MinDisk);
             if (plan.TargetSize < plan.UsedData)
                 return Refuse(plan, "data", L.F("err.shrink.data", Fmt.Size(plan.UsedData), T));
+            // minEnd is the end of the layout with every volume at its own minimum. Beyond the usable end even then: the data of the
+            // volumes (their highest used cluster plus the margin) does not fit, and no partition that keeps its size is to blame.
+            bool tooSmall = minEnd > usable;
             // The biggest NTFS volume that could shrink: if Windows moves its data down, a smaller copy of it fits.
             SrcPart big = null;
             foreach (SrcPart p in s.Parts)
                 if (p.Known && p.Refusal.Length == 0 && (big == null || p.Length > big.Length)) big = p;
-            if (big != null)
+            if (big != null && tooSmall)
             {
                 long over = minEnd - usable;
                 long x = big.MinLength - over;          // the size the volume may keep and still fit (when it is not shrunk here)
                 long used = big.UsedBytes;
-                if (x >= used + Margin(used))
+                long bytes = AlignUp(big.Length - x, MiB);
+                if (x >= used + Margin(used) && bytes > 0 && bytes < big.Length)
                 {
-                    long bytes = AlignUp(big.Length - x, MiB);
                     plan.MoveBytes = bytes; plan.MoveVolume = big;
                     return Refuse(plan, "move", L.F("err.shrink.move", T, need, big.Short, (bytes / MiB).ToString(CultureInfo.InvariantCulture), Fmt.Size(bytes)));
                 }
             }
-            // A partition that keeps its size blocks it: the biggest one, with the reason.
+            // A partition that keeps its size blocks the copy only if the copy would fit were that partition smaller: a volume whose
+            // minimum is known shrinks to it, one that is not understood (not NTFS, BitLocker) to nothing. The biggest such one is named.
             SrcPart block = null;
+            for (int i = 0; i < s.Parts.Count; i++)
+            {
+                SrcPart c = s.Parts[i];
+                if (c.CanShrink || (block != null && c.Length <= block.Length)) continue;
+                long[] len = new long[s.Parts.Count], start = new long[s.Parts.Count];
+                for (int j = 0; j < len.Length; j++)
+                    len[j] = j == i ? (s.Parts[j].Known ? s.Parts[j].MinLength : 0) : (s.Parts[j].CanShrink ? s.Parts[j].MinLength : s.Parts[j].Length);
+                if (Pack(s, len, start, 0) <= usable) block = c;
+            }
+            if (block != null)
+                return Refuse(plan, "block", L.F("err.shrink.block", T, need, block.Title, L.T("shrink.why." + (block.Refusal.Length > 0 ? block.Refusal : "full"))));
+            if (tooSmall)
+                return Refuse(plan, "small", L.F("err.shrink.small", T, need, Fmt.Size(plan.UsedData)));
+            // Several partitions together keep the copy from fitting: name the biggest one that cannot shrink.
             foreach (SrcPart p in s.Parts)
                 if (!p.CanShrink && (block == null || p.Length > block.Length)) block = p;
             if (block != null)
