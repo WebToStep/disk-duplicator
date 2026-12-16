@@ -1,10 +1,10 @@
 # T-S02: the "Shrink volume" button through Windows' own resize (MSFT_Partition). Needs administrator rights.
 # Works only on VHD files it creates itself in -Dir, and the test hook "volume-shrink" refuses anything that is not a VHD.
 # Source: 8 GB GPT disk: EFI, MSR, one NTFS data volume with files whose last used cluster lies about 5 GB in, recovery (NTFS).
-# Flow: (1) clone to a 3 GB VHD is refused with "shrink by at least n MB"; (2) volume-shrink without --yes changes nothing;
+# Flow: (1) clone to a 4 GB VHD is refused with "shrink by at least n MB"; (2) volume-shrink without --yes changes nothing;
 # (3) with --yes Windows shrinks the volume to the size the program chose; files identical, chkdsk /scan clean; (4) the clone
-# to the same 3 GB VHD then works with a verified write, without any other step.
-# VHD space: 8 GB source + 3 GB target, expandable.
+# to the same 4 GB VHD then works with a verified write, without any other step.
+# VHD space: 8 GB source + 4 GB target, expandable.
 # Exit code 2: not run as administrator (nothing was touched).
 #   powershell -NoProfile -ExecutionPolicy Bypass -File build\test-shrink-button.ps1 -Dir <empty folder> -Exe <path to build\DiskDuplicator.test.exe>
 # -Exe must be the TEST build (build.ps1 -Test): the release program has no volume-shrink command.
@@ -28,7 +28,7 @@ $fail = 0
 function Check($name, $cond) { if ($cond) { Log "PASS  $name" } else { Log "FAIL  $name"; $script:fail++ } }
 function Run([string[]]$a) { $p = Start-Process $Exe -ArgumentList $a -Wait -PassThru -WindowStyle Hidden; $p.ExitCode }
 $a = Join-Path $Dir 'bsrc.vhd'; $b = Join-Path $Dir 'bdst.vhd'
-$SrcMB = 8192; $DstMB = 3072
+$SrcMB = 8192; $DstMB = 4096
 
 function New-Vhd($p, $mb) {
     if (Test-Path $p) { Dismount-DiskImage -ImagePath $p -ErrorAction SilentlyContinue | Out-Null; Remove-Item $p -Force }
