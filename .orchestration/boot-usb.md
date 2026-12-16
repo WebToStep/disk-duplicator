@@ -462,3 +462,11 @@
 - T-U31 (Sonnet, 547913e, fast-forwarded): FileBasicInfo, errors name the call and file. My check: diff read, build -Test 0 warnings. Executor's test-engine: FAILED 1 (flaky P2 overlap).
 - T-S02 button test run 1: Windows could free 4.2 GB, the test needed 5.0 (small volume); the program refused correctly. Target raised to 4096 MB (8dc9820, Haiku).
 - Decision: both wait for the owner's run 2.
+
+### 2026-12-17: test-usb.ps1 run 2 (owner): exFAT fix confirmed; "Finish" hung; T-U32
+
+- Passed: create, program update, system update, the interrupted update and its refusal.
+- Failed: the Finish run stopped in WriteP1 (no CPU, no writes, 40 min until the process was killed). p1 raw SHA differed after the job released the volume.
+- T-U32 (Opus, 9d0a217, fast-forwarded): cause of the hang NOT found (suspected WriteFile or FlushFileBuffers on the VHD disk). Test build got a no-progress watchdog (STALL report, exit 4). p1 is now judged against the image (known Windows writes accepted).
+- My check: stat and test-usb.ps1 diff read, build -Test and release 0 warnings, no hook names in the release exe. Executor's test-engine: FAILED 3 (flaky P2 overlap).
+- Open: the hang blocks the 2.6.0 release until run 3 explains it.
