@@ -442,6 +442,7 @@ namespace DiskDuplicator
                 if (cmd == "plan-selftest") return PartPlanTests.Run(log);         // T16: capabilities, planner, Dry Run, Safety on synthetic layouts
                 if (cmd == "pipeline-selftest" && pos.Count == 2) return P2SelfTest.Run(pos[1], log);     // P2
                 if (cmd == "shrink-selftest") return ShrinkTests.Run(log);         // T-S01: planner, tables, runlists, metadata
+                if (cmd == "volume-shrink" && pos.Count == 3) return VolumeShrink.TestCommand(pos[1], long.Parse(pos[2]), yes, log);     // T-S02: test VHD only
                 if (cmd == "shrink-info" && pos.Count >= 2) return ShrinkTests.Info(pos[1], pos.Count >= 3 ? long.Parse(pos[2]) : 0, log);     // T-S01
                 if (cmd == "where" && pos.Count == 2)
                 {

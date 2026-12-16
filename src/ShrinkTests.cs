@@ -191,6 +191,33 @@ namespace DiskDuplicator
             Expect("target below the data: refused, case data", d.Outcome == ShrinkOutcome.Refused && d.Case == "data" && d.Message.Contains(Fmt.Size(d.UsedData)), d.Describe());
         }
 
+        // T-S02: what the "Shrink C:" button does with the answer of MSFT_Partition.GetSupportedSize.
+        static void Button()
+        {
+            long size = 400 * GiB, need = 11444 * MiB, head = VolumeShrink.Headroom;
+            ShrinkDecision d = VolumeShrink.Decide(size, 100 * GiB, size, need);
+            Expect("button: the need and the headroom", d.Can && d.By == need + head && d.NewSize == size - need - head && d.CanFree == 300 * GiB, d.NewSize.ToString());
+            d = VolumeShrink.Decide(size, size - need - MiB, size, need);
+            Expect("button: no room for the headroom: exactly the need", d.Can && d.By == need, d.By.ToString());
+            d = VolumeShrink.Decide(size, size - need, size, need);
+            Expect("button: the minimum is exactly the need", d.Can && d.NewSize == size - need, d.NewSize.ToString());
+            d = VolumeShrink.Decide(size + 512, size + 512 - need, size + 512, need);
+            Expect("button: a minimum off the MiB grid", d.Can && d.NewSize == size + 512 - need && d.By >= need, d.NewSize.ToString());
+            d = VolumeShrink.Decide(size, size - need + 512, size, need);
+            Expect("button: one sector short: cannot, says what can be freed", !d.Can && d.CanFree == need - 512 && d.Needed == need, d.CanFree.ToString());
+            Expect("button: unknown minimum, nothing needed, more than the volume: cannot",
+                !VolumeShrink.Decide(size, 0, size, need).Can && !VolumeShrink.Decide(size, GiB, size, 0).Can && !VolumeShrink.Decide(size, GiB, size, size).Can);
+            // After a resize by what the button offers the plan must fit, even when Windows leaves the data right up to the new end.
+            ShrinkSource late = Owner(470 * GiB);
+            long target = 500107862016L;
+            ShrinkPlan m = ShrinkPlanner.Plan(late, target);
+            SrcPart c = late.Parts[2];
+            d = VolumeShrink.Decide(c.Length, 100 * GiB, c.Length, m.MoveBytes);
+            c.Length = d.NewSize; c.Clusters = (c.Length / 512 - 1) * 512 / 4096; c.LastUsed = c.Clusters - 1;
+            ShrinkPlan again = ShrinkPlanner.Plan(late, target);
+            Expect("button: after the resize the copy fits", d.Can && again.Outcome != ShrinkOutcome.Refused, again.Describe());
+        }
+
         static void Layouts()
         {
             // MBR: C: is the last partition; no backup table at the end.
@@ -404,6 +431,7 @@ namespace DiskDuplicator
             try
             {
                 Planner();
+                Button();
                 Layouts();
                 Tables();
                 Records();

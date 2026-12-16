@@ -575,6 +575,8 @@
             <TextBlock x:Name="LblDstDisk" Style="{StaticResource Label}"/>
             <ListBox x:Name="ListDst" Style="{StaticResource DiskList}"/>
             <TextBlock x:Name="TxtFit" Foreground="{StaticResource Muted}" FontFamily="{StaticResource Mono}" FontSize="12" Margin="2,8,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
+            <TextBlock x:Name="TxtShrink" Foreground="{StaticResource Muted}" FontSize="12" Margin="2,6,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
+            <Button x:Name="BtnShrink" Style="{StaticResource Ghost}" HorizontalAlignment="Left" Margin="0,8,0,0" Visibility="Collapsed"/>
             <TextBlock x:Name="TxtNoDisksDst" Foreground="{StaticResource Muted}" Visibility="Collapsed"/>
           </StackPanel>
 
