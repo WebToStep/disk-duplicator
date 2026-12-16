@@ -704,11 +704,12 @@ namespace DiskDuplicator
         }
     }
 
-    /// <summary>A Win32 error of UsbFs; Error is the system error code.</summary>
+    /// <summary>A Win32 error of UsbFs; Error is the system error code. The message names the call and the file (its name only, no folders).</summary>
     internal sealed class UsbFsException : IOException
     {
         public readonly int Error;
-        public UsbFsException(int error) : base(new System.ComponentModel.Win32Exception(error).Message) { Error = error; }
+        public UsbFsException(int error, string operation, string name)
+            : base(L.F("usb.fs.err", operation, name, new System.ComponentModel.Win32Exception(error).Message, error)) { Error = error; }
     }
 
     /// <summary>
@@ -746,7 +747,7 @@ namespace DiskDuplicator
             int e = Marshal.GetLastWin32Error();
             h.Dispose();
             if (allowMissing && Missing(e)) return null;
-            throw new UsbFsException(e);
+            throw new UsbFsException(e, "CreateFile", NameOf(path));
         }
 
         /// <summary>As OpenRaw, and refuses a reparse point (UsbWriteException "reparse").</summary>
@@ -756,23 +757,27 @@ namespace DiskDuplicator
             if (h == null) return null;
             try
             {
-                if ((Attributes(h) & FILE_ATTRIBUTE_REPARSE_POINT) != 0) throw new UsbWriteException("reparse", L.F("usb.write.err.reparse", NameOf(path)));
+                if ((Attributes(h, NameOf(path)) & FILE_ATTRIBUTE_REPARSE_POINT) != 0) throw new UsbWriteException("reparse", L.F("usb.write.err.reparse", NameOf(path)));
                 return h;
             }
             catch { h.Dispose(); throw; }
         }
 
-        /// <summary>The attributes of an open file (FileAttributeTagInfo).</summary>
-        public static uint Attributes(SafeFileHandle h)
+        /// <summary>
+        /// The attributes of an open file, the reparse point bit included (FileBasicInfo). Not FileAttributeTagInfo: the FAT and exFAT
+        /// drivers do not implement it (ERROR_INVALID_PARAMETER), and p2 of the stick is exFAT. name is for the error message.
+        /// </summary>
+        public static uint Attributes(SafeFileHandle h, string name)
         {
-            byte[] b = new byte[8];
+            byte[] b = new byte[40];            // FILE_BASIC_INFO: four times, then the attributes
             fixed (byte* p = b)
-                if (!Native.GetFileInformationByHandleEx(h, Native.FileAttributeTagInfo, p, b.Length)) throw new UsbFsException(Marshal.GetLastWin32Error());
-            return BitConverter.ToUInt32(b, 0);
+                if (!Native.GetFileInformationByHandleEx(h, Native.FileBasicInfo, p, b.Length))
+                    throw new UsbFsException(Marshal.GetLastWin32Error(), "GetFileInformationByHandleEx(FileBasicInfo)", name);
+            return BitConverter.ToUInt32(b, 32);
         }
 
         /// <summary>The path of an open file as \\?\Volume{guid}\..., the same form for every handle (links in the path resolved).</summary>
-        public static string FinalPath(SafeFileHandle h)
+        public static string FinalPath(SafeFileHandle h, string name)
         {
             StringBuilder sb = new StringBuilder(512);
             int n = Native.GetFinalPathNameByHandleW(h, sb, sb.Capacity, Native.VOLUME_NAME_GUID);
@@ -781,7 +786,7 @@ namespace DiskDuplicator
                 sb = new StringBuilder(n + 1);
                 n = Native.GetFinalPathNameByHandleW(h, sb, sb.Capacity, Native.VOLUME_NAME_GUID);
             }
-            if (n <= 0 || n > sb.Capacity) throw new UsbFsException(Marshal.GetLastWin32Error());
+            if (n <= 0 || n > sb.Capacity) throw new UsbFsException(Marshal.GetLastWin32Error(), "GetFinalPathNameByHandle", name);
             return sb.ToString(0, n).TrimEnd('\\');
         }
 
@@ -790,11 +795,12 @@ namespace DiskDuplicator
         /// FILE_READ_ATTRIBUTES and FILE_WRITE_ATTRIBUTES. A read-only file is made writable first. A folder that is not empty fails
         /// with ERROR_DIR_NOT_EMPTY. A link opened as itself (FILE_FLAG_OPEN_REPARSE_POINT) is deleted as a link.
         /// </summary>
-        public static void SetDelete(SafeFileHandle h)
+        public static void SetDelete(SafeFileHandle h, string name)
         {
             ClearReadOnly(h);
             byte del = 1;
-            if (!Native.SetFileInformationByHandle(h, Native.FileDispositionInfo, &del, 1)) throw new UsbFsException(Marshal.GetLastWin32Error());
+            if (!Native.SetFileInformationByHandle(h, Native.FileDispositionInfo, &del, 1))
+                throw new UsbFsException(Marshal.GetLastWin32Error(), "SetFileInformationByHandle(FileDispositionInfo)", name);
         }
 
         /// <summary>Clears the read-only attribute of an open file (the handle needs FILE_READ_ATTRIBUTES and FILE_WRITE_ATTRIBUTES). Best effort.</summary>
@@ -822,7 +828,7 @@ namespace DiskDuplicator
         {
             using (SafeFileHandle h = OpenRaw(path, Native.DELETE | Native.FILE_READ_ATTRIBUTES | Native.FILE_WRITE_ATTRIBUTES, Native.SHARE_ALL,
                                               Native.OPEN_EXISTING, Native.FILE_FLAG_BACKUP_SEMANTICS, true))
-                if (h != null) SetDelete(h);
+                if (h != null) SetDelete(h, NameOf(path));
         }
 
         /// <summary>True when the path exists (as a file or a folder); throws "reparse" when it is a link.</summary>
@@ -838,10 +844,11 @@ namespace DiskDuplicator
             if (!Native.CreateDirectoryW(Long(path), IntPtr.Zero))
             {
                 int e = Marshal.GetLastWin32Error();
-                if (e != Native.ERROR_ALREADY_EXISTS) throw new UsbFsException(e);
+                if (e != Native.ERROR_ALREADY_EXISTS) throw new UsbFsException(e, "CreateDirectory", NameOf(path));
             }
             using (SafeFileHandle h = Open(path, Native.FILE_READ_ATTRIBUTES, Native.SHARE_ALL, Native.OPEN_EXISTING, Native.FILE_FLAG_BACKUP_SEMANTICS, false))
-                if ((Attributes(h) & FILE_ATTRIBUTE_DIRECTORY) == 0) throw new UsbFsException(Native.ERROR_ALREADY_EXISTS);
+                if ((Attributes(h, NameOf(path)) & FILE_ATTRIBUTE_DIRECTORY) == 0)
+                    throw new UsbFsException(Native.ERROR_ALREADY_EXISTS, "CreateDirectory", NameOf(path));
         }
 
         /// <summary>
@@ -854,9 +861,9 @@ namespace DiskDuplicator
             using (SafeFileHandle h = Open(path, Native.GENERIC_READ, FILE_SHARE_READ, Native.OPEN_EXISTING, 0, true))
             {
                 if (h == null) return null;
-                if ((Attributes(h) & FILE_ATTRIBUTE_DIRECTORY) != 0) throw new UsbFsException(Native.ERROR_FILE_NOT_FOUND);
+                if ((Attributes(h, NameOf(path)) & FILE_ATTRIBUTE_DIRECTORY) != 0) throw new UsbFsException(Native.ERROR_FILE_NOT_FOUND, "CreateFile", NameOf(path));
                 long size;
-                if (!Native.GetFileSizeEx(h, out size)) throw new UsbFsException(Marshal.GetLastWin32Error());
+                if (!Native.GetFileSizeEx(h, out size)) throw new UsbFsException(Marshal.GetLastWin32Error(), "GetFileSizeEx", NameOf(path));
                 if (size > cap) { tooBig = true; return null; }
                 byte[] b = new byte[(int)size];
                 using (FileStream fs = new FileStream(h, FileAccess.Read, 4096))
@@ -877,7 +884,8 @@ namespace DiskDuplicator
         /// <summary>
         /// Writes data to path.tmp (any old path.tmp deleted first, as itself), flushes it to the device, reads it back from the device
         /// (FILE_FLAG_NO_BUFFERING: not from the Windows file cache) and compares, then puts it in place of path with
-        /// MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH): path is either the old file or the new one, never missing.
+        /// MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH): path is either the old file or the new one, never missing
+        /// (on NTFS; exFAT has no journal, so a stick pulled out right here is covered by the unfinished.txt marker only).
         /// Throws UsbWriteException "copy" (text usb.write.err.copyverify) when the read-back differs, "reparse" when path is a link.
         /// </summary>
         public static void WriteReplace(string path, byte[] data, CancellationToken cancel)
@@ -904,7 +912,7 @@ namespace DiskDuplicator
                 using (SafeFileHandle old = Open(path, Native.FILE_READ_ATTRIBUTES | Native.FILE_WRITE_ATTRIBUTES, Native.SHARE_ALL, Native.OPEN_EXISTING, Native.FILE_FLAG_BACKUP_SEMANTICS, true))
                     if (old != null) ClearReadOnly(old);
                 if (!Native.MoveFileExW(Long(tmp), Long(path), Native.MOVEFILE_REPLACE_EXISTING | Native.MOVEFILE_WRITE_THROUGH))
-                    throw new UsbFsException(Marshal.GetLastWin32Error());
+                    throw new UsbFsException(Marshal.GetLastWin32Error(), "MoveFileEx", name);
             }
             catch
             {
@@ -927,7 +935,7 @@ namespace DiskDuplicator
                     {
                         cancel.ThrowIfCancellationRequested();
                         int got;
-                        if (!Native.ReadFile(h, p, Block, out got, null)) throw new UsbFsException(Marshal.GetLastWin32Error());
+                        if (!Native.ReadFile(h, p, Block, out got, null)) throw new UsbFsException(Marshal.GetLastWin32Error(), "ReadFile", NameOf(path));
                         if (got <= 0) break;
                         if (off + got > data.Length) return false;
                         for (int i = 0; i < got; i++) if (p[i] != data[off + i]) return false;
@@ -1031,7 +1039,7 @@ namespace DiskDuplicator
                 if (Native.CreateDirectorySecured(UsbFs.Long(dir), ref sa)) return true;
                 int e = Marshal.GetLastWin32Error();
                 if (e == Native.ERROR_ALREADY_EXISTS) return false;
-                throw new UsbFsException(e);
+                throw new UsbFsException(e, "CreateDirectory", UsbFs.NameOf(dir));
             }
             finally { pin.Free(); }
         }
@@ -1142,18 +1150,18 @@ namespace DiskDuplicator
             // The root and the folder are held without delete sharing: neither can be renamed or replaced while this runs.
             using (SafeFileHandle rh = UsbFs.OpenRaw(root, Native.FILE_READ_ATTRIBUTES, Native.SHARE_RW, Native.OPEN_EXISTING, Native.FILE_FLAG_BACKUP_SEMANTICS, false))
             {
-                if ((UsbFs.Attributes(rh) & UsbFs.FILE_ATTRIBUTE_REPARSE_POINT) != 0) throw UsbFetchException.Unsafe(root);
-                string rootFinal = UsbFs.FinalPath(rh);
+                if ((UsbFs.Attributes(rh, RootName) & UsbFs.FILE_ATTRIBUTE_REPARSE_POINT) != 0) throw UsbFetchException.Unsafe(root);
+                string rootFinal = UsbFs.FinalPath(rh, RootName);
                 SafeFileHandle dh = UsbFs.OpenRaw(dir, DeleteAccess, Native.SHARE_RW, Native.OPEN_EXISTING, Native.FILE_FLAG_BACKUP_SEMANTICS, true);
                 if (dh == null) return;                                         // already gone
                 using (dh)
                 {
-                    string dirFinal = UsbFs.FinalPath(dh);
+                    string dirFinal = UsbFs.FinalPath(dh, leaf);
                     if (!string.Equals(dirFinal, rootFinal + "\\" + leaf, StringComparison.OrdinalIgnoreCase)) throw UsbFetchException.Unsafe(dir);
-                    uint a = UsbFs.Attributes(dh);
+                    uint a = UsbFs.Attributes(dh, leaf);
                     if ((a & UsbFs.FILE_ATTRIBUTE_REPARSE_POINT) != 0 || (a & UsbFs.FILE_ATTRIBUTE_DIRECTORY) == 0)
                     {
-                        UsbFs.SetDelete(dh);                                    // a link (or a file) in the place of the folder: only it goes
+                        UsbFs.SetDelete(dh, leaf);                              // a link (or a file) in the place of the folder: only it goes
                         return;
                     }
                     string left = null;
@@ -1173,7 +1181,7 @@ namespace DiskDuplicator
                         DiagLog.Warn("usb temp folder " + leaf + " left: " + left);
                         throw new LeftException(left);
                     }
-                    UsbFs.SetDelete(dh);
+                    UsbFs.SetDelete(dh, leaf);
                 }
             }
         }
@@ -1188,8 +1196,8 @@ namespace DiskDuplicator
             using (SafeFileHandle h = UsbFs.OpenRaw(path, DeleteAccess, Native.SHARE_ALL, Native.OPEN_EXISTING, Native.FILE_FLAG_BACKUP_SEMANTICS, true))
             {
                 if (h == null) return null;
-                if (!string.Equals(UsbFs.FinalPath(h), dirFinal + "\\" + name, StringComparison.OrdinalIgnoreCase)) return L.F("usb.fetch.left.moved", name);
-                try { UsbFs.SetDelete(h); }
+                if (!string.Equals(UsbFs.FinalPath(h, name), dirFinal + "\\" + name, StringComparison.OrdinalIgnoreCase)) return L.F("usb.fetch.left.moved", name);
+                try { UsbFs.SetDelete(h, name); }
                 catch (UsbFsException ex)
                 {
                     if (ex.Error == Native.ERROR_DIR_NOT_EMPTY) return L.F("usb.fetch.left.notempty", name);

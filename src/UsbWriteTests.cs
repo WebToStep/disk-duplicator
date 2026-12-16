@@ -334,7 +334,7 @@ namespace DiskDuplicator
         internal static string VolumePath(string dir)
         {
             using (Microsoft.Win32.SafeHandles.SafeFileHandle h = UsbFs.OpenRaw(dir, Native.FILE_READ_ATTRIBUTES, Native.SHARE_ALL, Native.OPEN_EXISTING, Native.FILE_FLAG_BACKUP_SEMANTICS, false))
-                return UsbFs.FinalPath(h) + "\\";
+                return UsbFs.FinalPath(h, "test") + "\\";
         }
 
         sealed class Recorder
@@ -1076,6 +1076,13 @@ namespace DiskDuplicator
             File.WriteAllBytes(Path.Combine(d, "big.json"), new byte[UsbStick.MaxSmallFile + 1]);
             Expect("fs: small reads are capped", UsbFs.ReadSmall(UsbFs.Join(vd, "big.json"), UsbStick.MaxSmallFile, out tooBig) == null && tooBig &&
                    UsbFs.ReadSmall(UsbFs.Join(vd, "none.json"), UsbStick.MaxSmallFile, out tooBig) == null && !tooBig);
+            // A failure says which call and which file; the folders of the path stay out of the message.
+            string msg = "";
+            int err = 0;
+            try { UsbFs.WriteReplace(UsbFs.Join(UsbFs.Join(vd, "no-such-folder"), "y.bin"), new byte[] { 1 }, CancellationToken.None); }
+            catch (UsbFsException ex) { msg = ex.Message; err = ex.Error; }
+            Expect("fs: an error names the call, the file and the Windows code, without folders",
+                   err == 3 && msg.Contains("CreateFile") && msg.Contains("y.bin.tmp") && msg.Contains("3") && !msg.Contains("\\") && !msg.Contains("no-such-folder"), msg);
         }
 
         // ------------------------------------------------------------------ the benchmark

@@ -1202,6 +1202,7 @@ namespace DiskDuplicator
             A("usb.write.err.program", "The program file changed after the program started, so it was not copied to the drive. Start the program again.",
                                        "Файл программы изменился после её запуска, поэтому он не скопирован на флешку. Запустите программу заново.");
             A("usb.write.err.copy", "Could not write {0} to the drive: {1}", "Не удалось записать {0} на флешку: {1}");
+            A("usb.fs.err", "{0} failed for {1}: {2} (Windows error {3})", "Операция {0} для {1} не выполнена: {2} (ошибка Windows {3})");
             A("usb.write.err.copyverify", "{0} read back from the drive differs from what was written. The drive may be faulty.",
                                           "{0}, прочитанный с флешки, отличается от записанного. Возможно, флешка неисправна.");
             // writer log

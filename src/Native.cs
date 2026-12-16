@@ -206,7 +206,7 @@ namespace DiskDuplicator
         public const uint FILE_FLAG_WRITE_THROUGH = 0x80000000;
         public const uint MOVEFILE_REPLACE_EXISTING = 1;
         public const uint MOVEFILE_WRITE_THROUGH = 8;
-        public const int FileBasicInfo = 0, FileDispositionInfo = 4, FileAttributeTagInfo = 9;
+        public const int FileBasicInfo = 0, FileDispositionInfo = 4;
         public const int ERROR_FILE_NOT_FOUND = 2, ERROR_PATH_NOT_FOUND = 3, ERROR_ALREADY_EXISTS = 183, ERROR_DIR_NOT_EMPTY = 145, ERROR_UNRECOGNIZED_VOLUME = 1005;
 
         [StructLayout(LayoutKind.Sequential)]
