@@ -401,7 +401,7 @@ Before anything is written to a target disk, the program checks that:
 
 - the target is not the disk Windows is running from (such disks are not even listed as targets);
 - the source and the target are different disks;
-- the target is at least as large as the source disk;
+- the target is large enough: at least as large as the source disk, or, for a smaller target, large enough for the data (see the limitations);
 - the image file is not stored on the target disk;
 - the password is correct and the image header is valid.
 
@@ -410,7 +410,7 @@ Writing to a disk then requires an explicit confirmation: a dialog naming the di
 ## Limitations
 
 - **Whole disks only.** Individual partitions cannot be selected.
-- **The target must not be smaller than the source disk**, even if the source is mostly empty. A larger target works, see [A target larger than the source](#a-target-larger-than-the-source). On an MBR disk no more than 2 TB can be used.
+- **A smaller target works if the data fits.** Before writing, the program reads how much of each NTFS volume is in use and shows the smallest target it needs. The largest NTFS volume (normally C:) is then made smaller, and the partitions after it (such as the recovery partition) move up behind it. Every volume keeps 1 GB plus 1% of free room after its last used cluster. If data lies close to the end of a volume, the program names the exact amount to shrink it by in Disk Management first. Volumes that are not NTFS, BitLocker volumes and volumes that cannot be read from a snapshot are never made smaller. An image made by a version before 2.5.2 can only be restored to a disk at least as large as the one in the image. A larger target works, see [A target larger than the source](#a-target-larger-than-the-source). On an MBR disk no more than 2 TB can be used.
 - **A clone keeps the source's disk identifier.** While both disks are attached to one computer, Windows keeps one of them offline.
 - **Snapshots and free-space skipping are NTFS only.** Other partitions (EFI, FAT32, exFAT, Linux) are copied as they are, in full.
 - **Dynamic disks, Storage Spaces and BitLocker**: copied as raw sectors. A BitLocker volume is read through the snapshot in unlocked form, so the image holds decrypted data — protect it with a password. This case has not been tested.

@@ -407,6 +407,47 @@ namespace DiskDuplicator
                                 "Не удалось заблокировать том {0} на диске {1}: какая-то программа держит на нём открытые файлы. Том всё равно отключается, так как диск перезаписывается; эти программы теряют открытые файлы и несохранённые изменения в них.");
             A("err.same", "The source and the target are the same disk.", "Источник и цель — один и тот же диск.");
             A("err.small", "The target disk ({0}) is smaller than required ({1}).", "Целевой диск ({0}) меньше, чем требуется ({1}).");
+            // T-S01: a target smaller than the source.
+            A("fit.line", "Data {0} · at least {1} needed on the target disk", "Данных {0} · нужно не меньше {1} на целевом диске");
+            A("fit.estimating", "Calculating the used space…", "Подсчёт занятого места…");
+            A("fit.shrink", " · volume {0} becomes {1}", " · том {0} станет {1}");
+            A("err.shrink.data", "The data does not fit: the source disk holds {0} of data, the target disk is {1}.",
+                                 "Данные не поместятся: на исходном диске {0} данных, а целевой диск — {1}.");
+            A("err.shrink.move", "The target disk ({0}) is smaller than a copy without moving data needs ({1}): the data of volume {2} lies close to its end. Shrink volume {2} in Windows (Disk Management → Shrink Volume) by at least {3} MB (≈ {4}), then start again.",
+                                 "Целевой диск ({0}) меньше, чем нужно для копии без перемещения данных ({1}): данные тома {2} лежат близко к его концу. Сожмите том {2} средствами Windows («Управление дисками» → «Сжать том») не меньше чем на {3} МБ (≈ {4}) и запустите снова.");
+            A("err.shrink.block", "The target disk ({0}) is smaller than required ({1}). Partition {2} cannot be made smaller: {3}.",
+                                  "Целевой диск ({0}) меньше, чем требуется ({1}). Раздел {2} нельзя уменьшить: {3}.");
+            A("err.shrink.small", "The target disk ({0}) is too small: the copy needs at least {1} (the data is {2}; every volume also keeps free room after its last used cluster). Use a target disk of at least {1}.",
+                                  "Целевой диск ({0}) слишком мал: для копии нужно не меньше {1} (данных {2}; кроме них в каждом томе остаётся свободное место после последнего занятого кластера). Возьмите целевой диск не меньше {1}.");
+            A("err.shrink.table", "The target disk ({0}) is smaller than the source disk ({1}), and the partition table of the source cannot be rebuilt for it: {2}.",
+                                  "Целевой диск ({0}) меньше исходного ({1}), а таблицу разделов исходного диска нельзя перестроить под него: {2}.");
+            A("err.shrink.oldimage", "The target disk ({0}) is smaller than the disk in the image ({1}). The image has no record of the free space (it was made by an older version), so it can only be restored to a disk of at least {1}.",
+                                     "Целевой диск ({0}) меньше диска в образе ({1}). В образе нет данных о свободном месте (он создан старой версией программы), поэтому его можно восстановить только на диск не меньше {1}.");
+            A("err.shrink.mismatch", "The partition table does not match the plan for the smaller disk ({0}). The copy was stopped; the target disk is not usable.",
+                                     "Таблица разделов не совпадает с планом для меньшего диска ({0}). Копирование остановлено, целевой диск не готов к работе.");
+            A("err.shrink.fix", "Volume {0} could not be made smaller on the target disk: {1}. The target disk is not usable.",
+                                "Не удалось уменьшить том {0} на целевом диске: {1}. Целевой диск не готов к работе.");
+            A("shrink.table.table", "it is damaged or not recognised", "она повреждена или не распознана");
+            A("shrink.table.hybrid", "it is a hybrid MBR", "это гибридная MBR");
+            A("shrink.table.extended", "it has an extended partition", "в ней есть расширенный раздел");
+            A("shrink.kind.unknown", "unknown", "неизвестно");
+            A("shrink.why.notntfs", "only NTFS volumes can be made smaller", "уменьшать можно только тома NTFS");
+            A("shrink.why.bitlocker", "it is encrypted with BitLocker", "он зашифрован BitLocker");
+            A("shrink.why.dirty", "Windows has marked it for a disk check (run chkdsk /f)", "Windows пометила его для проверки диска (выполните chkdsk /f)");
+            A("shrink.why.hiber", "Windows is hibernated on it (turn off fast startup and shut the computer down fully)", "на нём Windows в режиме гибернации (отключите быстрый запуск и выключите компьютер полностью)");
+            A("shrink.why.log", "it was not closed cleanly (its journal holds unfinished changes)", "он закрыт некорректно (в журнале остались незавершённые изменения)");
+            A("shrink.why.bad", "it has bad clusters", "на нём есть сбойные кластеры");
+            A("shrink.why.meta", "its NTFS structures are unusual", "его структуры NTFS необычны");
+            A("shrink.why.version", "its NTFS version is not supported", "его версия NTFS не поддерживается");
+            A("shrink.why.bitmap", "its map of used clusters does not check out", "его карта занятых кластеров не сходится");
+            A("shrink.why.unguarded", "it would be read without a snapshot or a lock", "он читался бы без снимка и без блокировки");
+            A("shrink.why.full", "there is no free space at its end", "в его конце нет свободного места");
+            A("shrink.why.notfound", "it is not on the disk", "его нет на диске");
+            A("log.shrink.fit", "The partitions fit on the smaller target disk as they are; the empty space at the end of the source is not copied.",
+                                "Разделы помещаются на меньший целевой диск без изменений; пустое место в конце исходного диска не копируется.");
+            A("log.shrink.part", "Volume {0} will be smaller on the target disk: {1} → {2}.", "Том {0} на целевом диске будет меньше: {1} → {2}.");
+            A("log.shrink.ntfs", "The NTFS file system of volume {0} was made smaller: {1} → {2}.", "Файловая система NTFS тома {0} уменьшена: {1} → {2}.");
+            A("confirm.shrink", "The target disk is smaller than the source. Volume {0} will be smaller: {1} → {2}.", "Целевой диск меньше исходного. Том {0} будет меньше: {1} → {2}.");
             A("err.imageontarget", "The image file is stored on the target disk.", "Файл образа находится на целевом диске.");
             A("err.imageonsource", "The image cannot be saved onto the disk being erased.", "Нельзя сохранить образ на стираемый диск.");
 

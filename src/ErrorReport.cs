@@ -519,13 +519,15 @@ namespace DiskDuplicator
         static readonly string[] ErrKeys = {
             "err.verifywrite", "err.verifyread", "err.open", "err.admin", "err.denied", "err.empty", "err.notimage", "err.version",
             "err.corrupt", "err.truncated", "err.password", "err.needpassword", "err.chunk", "err.nodisk", "err.systemtarget",
-            "err.same", "err.small", "err.imageontarget", "err.imageonsource" };
+            "err.same", "err.small", "err.imageontarget", "err.imageonsource",
+            "err.shrink.data", "err.shrink.move", "err.shrink.block", "err.shrink.table", "err.shrink.oldimage", "err.shrink.mismatch", "err.shrink.fix" };
 
         // Errors whose cause is what the user did: wrong or missing password, not an image, newer image version,
         // same disk, target too small / system disk / image on the target, access denied, file locked.
         static readonly string[] ExpectedKeys = {
             "err.password", "err.needpassword", "err.notimage", "err.version", "err.same", "err.small", "err.systemtarget",
-            "err.imageontarget", "err.imageonsource", "err.denied", "err.admin" };
+            "err.imageontarget", "err.imageonsource", "err.denied", "err.admin",
+            "err.shrink.data", "err.shrink.move", "err.shrink.block", "err.shrink.table", "err.shrink.oldimage" };
 
         static bool IsExpected(Exception err, string key)
         {

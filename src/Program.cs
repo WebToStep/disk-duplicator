@@ -11,11 +11,12 @@ namespace DiskDuplicator
 #if OLDVERSION
         public const string Version = "1.9.0";      // test builds only: lets the updater be tried against a real release
 #else
-        public const string Version = "2.5.1";
+        public const string Version = "2.5.2";
 #endif
         public static bool Demo, DemoUpdate, DemoUpdating, DemoOptions, DemoDonate, DemoSpace, DemoParts, DemoPartsMore;
         public static string DemoUsb;           // the bootable USB page in a screenshot: choose, confirm, run, done, failed, update (and space, cancelled); null elsewhere
         public static bool DemoStage;           // screenshot of the run screen during stage 1 of a restore with a check first
+        public static string DemoFit = "";      // T-S01 screenshot of the size line of a smaller target: "shrink" or "shrinkmove"
         public static string DemoRun = "";      // screenshot of the run screen: "", "verifyok", "verifyfail", "report...", "rescue", "rescuedone", "resume" or "resumechanged"
 
         public static bool IsAdmin()
@@ -141,6 +142,7 @@ namespace DiskDuplicator
             DemoUsb = Demo && args.Length > 2 && args[2] == "usb" ? (args.Length > 4 ? args[4] : "choose") : null;
             DemoPartsMore = DemoParts && args.Length > 4 && args[4] == "more";
             DemoStage = Demo && args.Length > 4 && args[4] == "stage1";
+            if (Demo && args.Length > 4 && args[4].StartsWith("shrink")) DemoFit = args[4];
             if (Demo && args.Length > 4 && (args[4].StartsWith("verify") || args[4].StartsWith("report") || args[4].StartsWith("rescue") || args[4].StartsWith("resume"))) DemoRun = args[4];
             Updater.CleanupOld();
             if (!Demo) ErrorReport.SendOutboxInBackground();        // reports that could not be sent last time
@@ -450,6 +452,8 @@ namespace DiskDuplicator
                 if (cmd == "usb-run") return UsbRunTests.Run(pos, log);                // T-U17: the job on a real disk (VHD), for build\test-usb.ps1
                 if (cmd == "usb-run-selftest") return UsbRunTests.SelfTest(log);       // T-U17: the hooks of usb-run
                 if (cmd == "usb-write-bench" &&(pos.Count == 2 || pos.Count == 3)) return UsbWriteTests.Bench(pos[1], pos.Count == 3 ? pos[2] : null, log);     // T-U14
+                if (cmd == "shrink-selftest") return ShrinkTests.Run(log);         // T-S01: planner, tables, runlists, metadata
+                if (cmd == "shrink-info" && pos.Count >= 2) return ShrinkTests.Info(pos[1], pos.Count >= 3 ? long.Parse(pos[2]) : 0, log);     // T-S01
                 if (cmd == "where" && pos.Count == 2)
                 {
                     FileLocation.Where w = FileLocation.DisksOf(pos[1]);
