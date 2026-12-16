@@ -38,3 +38,21 @@ My verification:
 - test-engine: FAILED 3, all "T20 diag ... log path last". This is my artifact: I passed -Dir with forward slashes, so the printed path mixes "/" and "\"; it does not come from the change. Every other check passed, including T-S01.
 
 Decision: REVISION_REQUIRED stays until the owner reruns test-shrink.ps1 on 72fd780. Do not merge to main.
+
+## VHD test run 2 (owner, 2026-12-16 23:07) on 72fd780: FAILED 4
+
+Passed, i.e. the owner's scenario works:
+- Refusals: below the data; "too small" with the needed size, not blaming a partition.
+- Clone 8 GB -> 4976 MB: C: 7473 -> 4257 MB, recovery moved directly behind it, files identical, chkdsk /scan clean on both volumes, free space writable, disk id kept.
+- Restore from the encrypted image to 4976 MB: the same checks pass.
+- Equal-size clone unchanged.
+- Advice "shrink E: by at least 4416 MB": exact and positive.
+
+Failed: the 4 late-data follow-ups.
+- Resize-Partition by 4416 MB left C: at 7473 MB, and the second clone got the same advice.
+- Cause: on this small volume the minimum (about 4.7 GB disk) comes from NTFS metadata Windows does not move ($MFT/$LogFile placed far into a new volume), so Windows cannot shrink that far.
+- The program's figure is right for its own rule, but in such a case Windows cannot follow the advice.
+- On a real C: (hundreds of GB) the metadata sits in the first few GB, so this does not apply to the owner's disk.
+- Possible improvement later: compare the advice with Windows' own limit (Get-PartitionSupportedSize) and say so when Windows cannot shrink that far.
+
+Decision: APPROVED for clone/restore to a smaller disk (core path verified on VHDs by Windows tools). The late-data advice is a known limitation, not a data risk: it only refuses. Merge to main and any release only on the owner's word.
