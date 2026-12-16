@@ -356,7 +356,7 @@ namespace DiskDuplicator
             long origEnd = 0;
             foreach (SrcPart p in s.Parts) origEnd = Math.Max(origEnd, p.End);
             int f = -1;
-            if (s.Problem.Length == 0) for (int i = 0; i < n; i++) if (s.Parts[i].CanShrink) { f = i; break; }
+            if (s.Problem.Length == 0 && n > 0) f = 0;      // the first partition stays; the others are packed behind it (gaps closed)
             long[] len = new long[n], start = new long[n];
             for (int i = 0; i < n; i++) len[i] = s.Parts[i].MinLength;
             long minEnd = f >= 0 ? Pack(s, len, start, f) : origEnd;

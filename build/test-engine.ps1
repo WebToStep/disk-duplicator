@@ -1776,6 +1776,76 @@ $rc = Run @('plan-selftest','--log',"`"$Dir\pp.log`"")
 Check "T16 partition planner self-test ($($sw.ElapsedMilliseconds) ms)" (($rc -eq 0) -and (LogHas "$Dir\pp.log" 'selftest OK'))
 if ($rc -ne 0) { Get-Content "$Dir\pp.log" | Where-Object { $_ -notmatch '^ok ' } }
 
+# T-S01
+# Clone and restore to a smaller disk. Unit checks: planner (the 477 -> 466 GB case, boundaries, margins, GPT/MBR, blockers, case 4/5),
+# rebuilt tables, NTFS runlists and record fixups. Then a disk without a partition table is refused for a smaller target.
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$rc = Run @('shrink-selftest','--lang','en','--log',"`"$Dir\shr.log`"")
+Check "T-S01 shrink self-test ($($sw.ElapsedMilliseconds) ms)" (($rc -eq 0) -and (LogHas "$Dir\shr.log" 'selftest OK'))
+if ($rc -ne 0) { Get-Content "$Dir\shr.log" | Where-Object { $_ -notmatch '^ok ' } }
+$env:DDUP_TEST_TARGET_SIZE = [string](32MB)
+Remove-Item "$Dir\s01.out" -ErrorAction SilentlyContinue
+$rc = Run @('clone',"`"$src`"","`"$Dir\s01.out`"",'--yes','--lang','en','--log',"`"$Dir\s01.log`"")
+$env:DDUP_TEST_TARGET_SIZE = ''
+Check 'T-S01 a smaller target for a disk without a partition table is refused before anything is written' (($rc -ne 0) -and -not (Test-Path "$Dir\s01.out") -and (LogHas "$Dir\s01.log" 'is smaller than the source disk'))
+
+# Real NTFS volumes, made and checked by ntfs-3g in a Debian container (skipped without Docker, or while another dd-* container runs).
+# make-ntfs.sh builds the disks, the engine clones and restores them to smaller files, check-ntfs.sh checks every result with
+# ntfsfix -n, ntfsinfo, ntfsresize --info, the backup boot sector, the table and sha256 of every file read back with ntfscat.
+$docker = $null
+try { $docker = (Get-Command docker -ErrorAction Stop).Source; $null = & $docker info --format '{{.ServerVersion}}' 2>$null; if ($LASTEXITCODE -ne 0) { $docker = $null } } catch { $docker = $null }
+$busy = $false
+if ($docker) { $busy = @(& $docker ps -q --filter name=dd-).Count -gt 0 }
+if (-not $docker) { "SKIP  T-S01 NTFS images: Docker is not available" }
+elseif ($busy) { "SKIP  T-S01 NTFS images: another dd-* container is running (one at a time)" }
+else {
+    $nt = "$Dir\ntfs"
+    New-Item -ItemType Directory $nt -Force | Out-Null
+    foreach ($f in 'make-ntfs.sh', 'check-ntfs.sh') {
+        $t = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $f)).Replace("`r`n", "`n")
+        [IO.File]::WriteAllText("$nt\$f", $t, (New-Object Text.UTF8Encoding $false))
+    }
+    function Dock([string]$cmd) {
+        $out = & $docker run --rm --name dd-shrink-test --cpus=3 --memory=6g --memory-swap=6g -v "${nt}:/w" debian:trixie sh -c "apt-get update -qq > /dev/null && apt-get install -y -qq ntfs-3g fdisk dosfstools > /dev/null 2>&1 && $cmd" 2>&1
+        $script:dockOut = ($out | Out-String)
+        $LASTEXITCODE
+    }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $made = Dock 'sh /w/make-ntfs.sh /w gpt && sh /w/make-ntfs.sh /w mbr && sh /w/make-ntfs.sh /w tail'
+    Check "T-S01 NTFS images made ($($sw.ElapsedMilliseconds) ms)" (($made -eq 0) -and (Test-Path "$nt\gpt.img") -and (Test-Path "$nt\mbr.img") -and (Test-Path "$nt\tail.img"))
+    if ($made -ne 0) { $dockOut }
+    else {
+        $env:DDUP_TEST_SHRINK_MARGIN = [string](4MB)
+        function S01([long]$size, [string[]]$a, $name) {
+            Remove-Item "$nt\$name.img" -ErrorAction SilentlyContinue
+            if ($size -gt 0) { $env:DDUP_TEST_TARGET_SIZE = [string]$size } else { $env:DDUP_TEST_TARGET_SIZE = '' }
+            $r = Run ($a + @('--lang','en','--log',"`"$nt\$name.log`""))
+            $env:DDUP_TEST_TARGET_SIZE = ''
+            $r
+        }
+        $g = S01 (175MB) @('clone',"`"$nt\gpt.img`"","`"$nt\o-gpt.img`"",'--yes','--verify-write') 'o-gpt'
+        Check 'T-S01 GPT disk 202 MB cloned to 175 MB: C: shrinks, recovery moves, write verified' (($g -eq 0) -and ((Get-Item "$nt\o-gpt.img").Length -eq 175MB) -and (LogHas "$nt\o-gpt.log" 'Volume #3 will be smaller') -and (LogHas "$nt\o-gpt.log" 'Write verified'))
+        $m = S01 (120MB) @('clone',"`"$nt\mbr.img`"","`"$nt\o-mbr.img`"",'--yes') 'o-mbr'
+        Check 'T-S01 MBR disk 154 MB cloned to 120 MB' (($m -eq 0) -and ((Get-Item "$nt\o-mbr.img").Length -eq 120MB))
+        $b = S01 0 @('backup',"`"$nt\gpt.img`"","`"$nt\g.ddup`"",'--password','pw') 'b-gpt'
+        $r = S01 (172MB) @('restore',"`"$nt\g.ddup`"","`"$nt\o-res.img`"",'--password','pw','--yes','--verify-write') 'o-res'
+        Check 'T-S01 encrypted image restored to a smaller disk (172 MB)' (($b -eq 0) -and ($r -eq 0) -and ((Get-Item "$nt\o-res.img").Length -eq 172MB) -and (LogHas "$nt\o-res.log" 'will be smaller'))
+        $t = S01 (150MB) @('clone',"`"$nt\tail.img`"","`"$nt\o-tail.img`"",'--yes') 'o-tail'
+        Check 'T-S01 data at the end of C:: refused, asks to shrink volume #3 by an exact size first, nothing written' (($t -ne 0) -and -not (Test-Path "$nt\o-tail.img") -and (LogMatch "$nt\o-tail.log" 'Shrink volume #3 in Windows \(Disk Management .+\) by at least \d+ MB'))
+        $d = S01 (90MB) @('clone',"`"$nt\gpt.img`"","`"$nt\o-small.img`"",'--yes') 'o-small'
+        Check 'T-S01 target below the data: refused with data and target size' (($d -ne 0) -and -not (Test-Path "$nt\o-small.img") -and (LogHas "$nt\o-small.log" 'The data does not fit: the source disk holds'))
+        $f = S01 (205MB) @('clone',"`"$nt\gpt.img`"","`"$nt\o-big.img`"",'--yes') 'o-big'
+        Check 'T-S01 a target at least as big as the source: the copy of today (nothing shrunk)' (($f -eq 0) -and -not (LogHas "$nt\o-big.log" 'will be smaller'))
+        Remove-Item Env:\DDUP_TEST_SHRINK_MARGIN
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $ck = Dock 'for x in o-gpt:gpt o-mbr:mbr o-res:gpt; do echo "== ${x%%:*}"; sh /w/check-ntfs.sh /w/${x%%:*}.img /w/${x##*:}.sha; done'
+        $okCount = ([regex]::Matches($dockOut, '(?m)^CHECK OK')).Count
+        Check "T-S01 ntfs-3g: shrunk and moved volumes consistent, files identical, tables valid ($($sw.ElapsedMilliseconds) ms)" (($ck -eq 0) -and ($okCount -eq 3) -and -not $dockOut.Contains('CHECK FAILED'))
+        if ($okCount -ne 3) { $dockOut }
+    }
+    Remove-Item "$nt\*.img", "$nt\*.ddup", "$nt\*.vol" -Force -ErrorAction SilentlyContinue
+}
+
 # The release exe has no test hooks. Every hook of the test build is an environment variable named DDUP_TEST_<something> (the prefix
 # covers all of them), and the strings of a .NET assembly are stored as UTF-16 (ASCII is checked as well, for names in resources).
 $relPath = Join-Path (Split-Path $PSScriptRoot) 'dist\DiskDuplicator.exe'

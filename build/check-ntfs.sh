@@ -25,6 +25,8 @@ for n in 1 2 3 4; do
     dd if=/tmp/p$n.vol bs=512 count=1 status=none > /tmp/boot.bin
     dd if=/tmp/p$n.vol bs=512 skip=$((size - 1)) count=1 status=none > /tmp/backup.bin
     cmp -s /tmp/boot.bin /tmp/backup.bin || { echo "CHECK FAILED: the backup boot sector of partition $n differs"; fail=1; }
+    hidden=$(od -An -t u4 -j 28 -N 4 /tmp/boot.bin | tr -d ' ')
+    [ "$hidden" = "$start" ] || { echo "CHECK FAILED: partition $n starts at $start, its boot sector says $hidden"; fail=1; }
     grep " $n /" "$list" | while read sum part path; do
         got=$(ntfscat -f /tmp/p$n.vol "$path" 2>/dev/null | sha256sum | cut -c1-64)
         if [ "$got" != "$sum" ]; then echo "CHECK FAILED: $path on partition $n"; echo bad > /tmp/badfile; fi
