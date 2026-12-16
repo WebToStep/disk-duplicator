@@ -574,6 +574,7 @@
           <StackPanel x:Name="SecDstDisk" Margin="0,0,0,12">
             <TextBlock x:Name="LblDstDisk" Style="{StaticResource Label}"/>
             <ListBox x:Name="ListDst" Style="{StaticResource DiskList}"/>
+            <TextBlock x:Name="TxtFit" Foreground="{StaticResource Muted}" FontFamily="{StaticResource Mono}" FontSize="12" Margin="2,8,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
             <TextBlock x:Name="TxtNoDisksDst" Foreground="{StaticResource Muted}" Visibility="Collapsed"/>
           </StackPanel>
 

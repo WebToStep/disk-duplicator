@@ -26,7 +26,7 @@ namespace DiskDuplicator
         readonly RadioButton navBackup, navRestore, navClone, navVerify;
         readonly Button btnLang, btnRefresh, btnBrowseSrc, btnBrowseDst, btnStart, btnCancel, btnConfirmCancel, btnConfirmOk;
         readonly TextBlock lblNav, txtVersion, txtTitle, txtSubtitle, lblSrcDisk, lblSrcFile, lblDstFile, lblDstDisk, lblPassword, lblPassword2,
-            lblOptions, txtPwdHint, txtError, txtImageInfo, txtNoSrc, txtNoDst, txtRunTitle, txtRunStatus, txtPercent, txtStats, txtConfirmTitle, txtConfirmBody, txtSpace;
+            lblOptions, txtPwdHint, txtError, txtImageInfo, txtNoSrc, txtNoDst, txtRunTitle, txtRunStatus, txtPercent, txtStats, txtConfirmTitle, txtConfirmBody, txtSpace, txtFit;
         readonly FrameworkElement donateBar, donateOverlay;
         readonly TextBlock txtDonateFree, txtDonateLink, txtDonateTitle, txtDonateBody, txtDonateHint;
         readonly Button btnDonateClose;
@@ -215,7 +215,7 @@ namespace DiskDuplicator
             txtNoSrc = Get<TextBlock>("TxtNoDisksSrc"); txtNoDst = Get<TextBlock>("TxtNoDisksDst");
             txtRunTitle = Get<TextBlock>("TxtRunTitle"); txtRunStatus = Get<TextBlock>("TxtRunStatus");
             txtPercent = Get<TextBlock>("TxtPercent"); txtStats = Get<TextBlock>("TxtStats");
-            txtConfirmTitle = Get<TextBlock>("TxtConfirmTitle"); txtConfirmBody = Get<TextBlock>("TxtConfirmBody"); txtSpace = Get<TextBlock>("TxtSpace");
+            txtConfirmTitle = Get<TextBlock>("TxtConfirmTitle"); txtConfirmBody = Get<TextBlock>("TxtConfirmBody"); txtSpace = Get<TextBlock>("TxtSpace"); txtFit = Get<TextBlock>("TxtFit");
             secSrcDisk = Get<FrameworkElement>("SecSrcDisk"); secSrcFile = Get<FrameworkElement>("SecSrcFile");
             secDstFile = Get<FrameworkElement>("SecDstFile"); secDstDisk = Get<FrameworkElement>("SecDstDisk");
             secPassword = Get<FrameworkElement>("SecPassword"); secOptions = Get<FrameworkElement>("SecOptions");
@@ -318,7 +318,9 @@ namespace DiskDuplicator
             chkVss.Checked += delegate { chkSmart.IsEnabled = true; };
             chkVss.Unchecked += delegate { chkSmart.IsEnabled = false; };
             txtSrcFile.LostFocus += delegate { UpdateImageInfo(); };
-            listSrc.SelectionChanged += delegate { UpdateSpace(); };
+            listSrc.SelectionChanged += delegate { UpdateSpace(); UpdateFit(); };
+            listDst.SelectionChanged += delegate { UpdateFit(); };
+            pwd1.LostFocus += delegate { if (mode == JobMode.Restore) UpdateFit(); };
             txtDstFile.TextChanged += delegate { UpdateSpace(); };
             foreach (CheckBox c in new CheckBox[] { chkCompress, chkVss, chkSmart })
             {
@@ -425,6 +427,7 @@ namespace DiskDuplicator
             setupPanel.Visibility = Visibility.Visible;
             txtError.Visibility = Visibility.Collapsed;
             ApplyTexts();
+            UpdateFit();
         }
 
         static Visibility Vis(bool on) { return on ? Visibility.Visible : Visibility.Collapsed; }
@@ -903,6 +906,7 @@ namespace DiskDuplicator
 
         void UpdateImageInfo()
         {
+            UpdateFit();
             string p = txtSrcFile.Text.Trim();
             txtImageInfo.Text = "";
             if (p.Length == 0 || !File.Exists(p)) return;
@@ -971,6 +975,8 @@ namespace DiskDuplicator
                 if (src != null && mode == JobMode.Clone && src.Number == dst.Number) { ShowError(L.T("err.same")); return; }
                 s.Target = "disk:" + dst.Number;
                 s.TargetId = DiskIdentity.Of(dst);      // the disk shown in the confirmation; checked again on the opened disk
+                // T-S01: a target that is too small is refused here already, with the reason the size line shows
+                if (lastFit != null && lastFit.Outcome == ShrinkOutcome.Refused && lastFitKey == FitKey(src, srcFile, dst)) { ShowError(lastFit.Message); return; }
                 if (mode == JobMode.Clone && !Program.Demo) { BeginClone(s, dst); return; }
                 AskErase(s, dst);
                 return;
@@ -985,6 +991,10 @@ namespace DiskDuplicator
             pending = s;
             txtConfirmTitle.Text = L.F("confirm.title", dst.Number);
             txtConfirmBody.Text = L.F("confirm.body", dst.Title, dst.Subtitle);
+            // T-S01: the target is smaller than the source: say which volumes become smaller
+            if (lastFit != null && lastFit.Outcome == ShrinkOutcome.Shrink && lastFitKey == FitKey(listSrc.SelectedItem as DiskInfo, txtSrcFile.Text.Trim(), dst))
+                foreach (PlacedPart x in lastFit.ShrunkParts)
+                    txtConfirmBody.Text += "\r\n\r\n" + L.F("confirm.shrink", x.P.Short, Fmt.Size(x.P.Length), Fmt.Size(x.NewLength));
             chkConfirm.Visibility = Visibility.Visible;
             chkConfirm.Content = L.T("confirm.check");
             btnConfirmOk.Content = L.T("confirm.ok");
@@ -1133,6 +1143,104 @@ namespace DiskDuplicator
             btnConfirmOk.IsEnabled = true;
             overlay.Visibility = Visibility.Visible;
             return false;
+        }
+
+        // T-S01: the line under the target disk (clone, restore) when it is smaller than the source: the data, the smallest target that
+        // holds it without moving data, and the volumes that become smaller; or why it does not fit. An estimate from the live disk (or
+        // the image's layout record); the job checks again on its snapshot.
+        int fitRequest;
+        ShrinkPlan lastFit;
+        string lastFitKey = "";
+
+        string FitKey(DiskInfo src, string image, DiskInfo dst)
+        {
+            if (dst == null) return "";
+            return mode + "|" + (mode == JobMode.Clone ? (src != null ? src.Number.ToString() : "") : image) + "|" + dst.Number + "|" + dst.Size;
+        }
+
+        void UpdateFit()
+        {
+            if (txtFit == null) return;
+            int request = ++fitRequest;
+            lastFit = null; lastFitKey = "";
+            DiskInfo src = listSrc.SelectedItem as DiskInfo, dst = listDst.SelectedItem as DiskInfo;
+            string image = txtSrcFile.Text.Trim(), password = pwd1.Password;
+            bool clone = mode == JobMode.Clone, demo = Program.Demo;
+            if ((mode != JobMode.Clone && mode != JobMode.Restore) || dst == null || (clone && (src == null || src.Number == dst.Number)) || (!clone && image.Length == 0))
+            {
+                txtFit.Visibility = Visibility.Collapsed;
+                return;
+            }
+            string key = FitKey(src, image, dst);
+            long size = dst.Size;
+            if (clone && size >= src.Size) { txtFit.Visibility = Visibility.Collapsed; return; }
+            txtFit.Text = L.T("fit.estimating");
+            txtFit.Foreground = (Brush)Window.FindResource("Muted");
+            txtFit.Visibility = Visibility.Visible;
+            Task.Factory.StartNew<ShrinkPlan>(delegate
+            {
+                if (demo) return clone ? DemoFit(size) : null;
+                if (clone) return FitCheck.ForDisk(src, size);
+                if (!File.Exists(image)) return null;
+                long full = FitCheck.ImageSize(image);
+                if (full <= 0 || size >= full) return null;
+                long imageSize;
+                string meta;
+                try { meta = FitCheck.ImageMeta(image, password, System.Threading.CancellationToken.None, out imageSize); }
+                catch (Exception) { return null; }      // wrong or missing password: the job tells
+                return ShrinkPlanner.ForImage(meta ?? "", imageSize, size);
+            }).ContinueWith(delegate(Task<ShrinkPlan> t)
+            {
+                ShrinkPlan p = t.Status == TaskStatus.RanToCompletion ? t.Result : null;
+                Window.Dispatcher.BeginInvoke(new Action(delegate { if (request == fitRequest) ShowFit(p, key); }));
+            });
+        }
+
+        void ShowFit(ShrinkPlan p, string key)
+        {
+            if (p == null || p.Outcome == ShrinkOutcome.Full) { txtFit.Visibility = Visibility.Collapsed; return; }
+            lastFit = p; lastFitKey = key;
+            string text = p.Case == "noinfo" ? p.Message : p.SizeLine();
+            if (p.Outcome == ShrinkOutcome.Refused)
+            {
+                if (p.Case != "noinfo") text += "\r\n" + p.Message;
+                txtFit.Foreground = (Brush)Window.FindResource("Danger");
+            }
+            else
+            {
+                foreach (PlacedPart x in p.ShrunkParts) text += L.F("fit.shrink", x.P.Short, Fmt.Size(x.NewLength));
+                txtFit.Foreground = (Brush)Window.FindResource("Muted");
+            }
+            txtFit.Text = text;
+            txtFit.Visibility = Visibility.Visible;
+        }
+
+        /// <summary>Screenshots: demo disk 0 (1 TB, C: with 368 GB of data) to the 466 GB demo stick. "shrinkmove": its data reaches 700 GB.</summary>
+        static ShrinkPlan DemoFit(long targetSize)
+        {
+            long size = 1000204886016L, MiB = 1L << 20, GiB = 1L << 30;
+            ShrinkSource s = new ShrinkSource();
+            s.DiskSize = size; s.Style = TableStyle.Gpt; s.GptEntryBytes = 128 * 128;
+            long recStart = ((size / 512 - 34) * 512) / MiB * MiB - 750 * MiB;
+            string[] kinds = { "FAT32", "MSR", "NTFS", "NTFS" };
+            long[] starts = { MiB, 101 * MiB, 117 * MiB, recStart };
+            long[] lens = { 100 * MiB, 16 * MiB, recStart - 117 * MiB, 750 * MiB };
+            long[] used = { 0, 0, 368 * GiB, 600 * MiB };
+            long[] last = { 0, 0, (Program.DemoFit == "shrinkmove" ? 700 : 380) * GiB, 700 * MiB };
+            for (int i = 0; i < 4; i++)
+            {
+                SrcPart p = new SrcPart();
+                p.Index = i + 1; p.Slot = i; p.Start = starts[i]; p.Length = lens[i]; p.Kind = kinds[i];
+                if (kinds[i] == "NTFS")
+                {
+                    p.Ntfs = true; p.Bps = 512; p.Cs = 4096; p.Clusters = (lens[i] / 512 - 1) * 512 / 4096;
+                    p.Used = used[i] / 4096; p.LastUsed = last[i] / 4096 - 1;
+                }
+                else p.Refusal = "notntfs";
+                if (i == 2) p.Name = "C:";
+                s.Parts.Add(p);
+            }
+            return ShrinkPlanner.Plan(s, targetSize);
         }
 
         /// <summary>The line under the image file: the data, the expected image size and the free space of the drive it goes to.</summary>
@@ -1987,6 +2095,7 @@ namespace DiskDuplicator
                 if (listSrc.Items.Count > 0) listSrc.SelectedIndex = 0;
                 if (listDst.Items.Count > 1) listDst.SelectedIndex = 1;
                 if (Program.DemoSpace) txtDstFile.Text = @"D:\Backups\disk0.ddup";
+                if (Program.DemoFit.Length > 0 && listDst.Items.Count > 2) { navClone.IsChecked = true; listSrc.SelectedIndex = 0; listDst.SelectedIndex = 2; }
                 if (demoRun && Program.DemoRun.StartsWith("report"))
                 {
                     DemoReportScreen(Program.DemoRun);

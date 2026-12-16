@@ -15,6 +15,7 @@ namespace DiskDuplicator
 #endif
         public static bool Demo, DemoUpdate, DemoUpdating, DemoOptions, DemoDonate, DemoSpace, DemoParts, DemoPartsMore;
         public static bool DemoStage;           // screenshot of the run screen during stage 1 of a restore with a check first
+        public static string DemoFit = "";      // T-S01 screenshot of the size line of a smaller target: "shrink" or "shrinkmove"
         public static string DemoRun = "";      // screenshot of the run screen: "", "verifyok", "verifyfail", "report...", "rescue", "rescuedone", "resume" or "resumechanged"
 
         public static bool IsAdmin()
@@ -139,6 +140,7 @@ namespace DiskDuplicator
             DemoParts = Demo && args.Length > 2 && args[2] == "partitions";
             DemoPartsMore = DemoParts && args.Length > 4 && args[4] == "more";
             DemoStage = Demo && args.Length > 4 && args[4] == "stage1";
+            if (Demo && args.Length > 4 && args[4].StartsWith("shrink")) DemoFit = args[4];
             if (Demo && args.Length > 4 && (args[4].StartsWith("verify") || args[4].StartsWith("report") || args[4].StartsWith("rescue") || args[4].StartsWith("resume"))) DemoRun = args[4];
             Updater.CleanupOld();
             if (!Demo) ErrorReport.SendOutboxInBackground();        // reports that could not be sent last time
@@ -439,6 +441,8 @@ namespace DiskDuplicator
                 if (cmd == "part-selftest") return PartLayoutTests.Run(log);       // T15: partition layout parser on synthetic images
                 if (cmd == "plan-selftest") return PartPlanTests.Run(log);         // T16: capabilities, planner, Dry Run, Safety on synthetic layouts
                 if (cmd == "pipeline-selftest" && pos.Count == 2) return P2SelfTest.Run(pos[1], log);     // P2
+                if (cmd == "shrink-selftest") return ShrinkTests.Run(log);         // T-S01: planner, tables, runlists, metadata
+                if (cmd == "shrink-info" && pos.Count >= 2) return ShrinkTests.Info(pos[1], pos.Count >= 3 ? long.Parse(pos[2]) : 0, log);     // T-S01
                 if (cmd == "where" && pos.Count == 2)
                 {
                     FileLocation.Where w = FileLocation.DisksOf(pos[1]);
