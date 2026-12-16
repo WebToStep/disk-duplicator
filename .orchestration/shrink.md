@@ -9,3 +9,32 @@
 - **Проверка оркестратора:** прочитаны изменения `Engine.cs` и скрипт `build\test-shrink.ps1` целиком (работает только с VHD, которые сам создаёт, проверяет тип «File Backed Virtual» и размер перед использованием). Скриншот строки размера (ru) просмотрен. Своя сборка без предупреждений; **полный `test-engine.ps1` — FAILED: 1 (P2 overlap)**; сквозные проверки T-S01 с настоящими образами NTFS и проверкой ntfs-3g (файлы совпадают, таблицы верны) прошли и в моём прогоне.
 - **Открыто:** тест на VHD с правами администратора (`test-shrink.ps1`) — запускает владелец; журнал $LogFile снимка VSS живого C: может оказаться «не чистым» (покажет VHD-тест); на MBR перенос раздела восстановления может потребовать `reagentc`.
 - **Решение:** REVISION_REQUIRED до прохождения VHD-теста; в `main` не сливать.
+
+## VHD test run 1 (owner, 2026-12-16 21:54) on b92f9a1: FAILED 12
+
+- Passed: refusal below the data, size line, image backup, equal-size clone.
+- Failed: clone and restore to 1536 MB, and the "data near the end" check (-1 MB: the script's default when no advice was printed).
+- Root cause:
+  - The target was below the planner's minimum (2.7 GB). That is correct behaviour, but the script was designed wrong.
+  - Diagnose blamed the unguarded recovery partition (case "block"). That partition is only moved, so the message was misleading, and the owner's real layout produces exactly this case.
+
+## T-S01b (Sonnet, worktree-agent-af0311a15423d21e6, commit 72fd780 on b92f9a1)
+
+Planner (Diagnose):
+- New case "small" (err.shrink.small, EN+RU): it names the minimum size the target needs.
+- A partition is blamed only if the copy would fit were that partition smaller.
+- The move advice applies only when even every volume at its minimum does not fit, and only for 0 < N < the volume length.
+- Unit tests cover the Windows-like layout.
+
+test-shrink.ps1:
+- Checks administrator rights first (exit 2).
+- 8 GB source.
+- Target derived from the program's own "at least N" line.
+- Late-data case built with a placeholder file, then Resize-Partition by the advised N.
+
+My verification:
+- Read the diff of Shrink.cs, Strings.cs and test-shrink.ps1. The safety checks are kept, and the script is ASCII.
+- build.ps1 -Test: 0 warnings.
+- test-engine: FAILED 3, all "T20 diag ... log path last". This is my artifact: I passed -Dir with forward slashes, so the printed path mixes "/" and "\"; it does not come from the change. Every other check passed, including T-S01.
+
+Decision: REVISION_REQUIRED stays until the owner reruns test-shrink.ps1 on 72fd780. Do not merge to main.
