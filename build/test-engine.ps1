@@ -1806,6 +1806,8 @@ else {
         [IO.File]::WriteAllText("$nt\$f", $t, (New-Object Text.UTF8Encoding $false))
     }
     function Dock([string]$cmd) {
+        # no double quotes in $cmd: Windows PowerShell 5.1 passes them to docker unescaped; stderr of docker is not an error here
+        $ErrorActionPreference = 'Continue'
         $out = & $docker run --rm --name dd-shrink-test --cpus=3 --memory=6g --memory-swap=6g -v "${nt}:/w" debian:trixie sh -c "apt-get update -qq > /dev/null && apt-get install -y -qq ntfs-3g fdisk dosfstools > /dev/null 2>&1 && $cmd" 2>&1
         $script:dockOut = ($out | Out-String)
         $LASTEXITCODE
@@ -1838,7 +1840,7 @@ else {
         Check 'T-S01 a target at least as big as the source: the copy of today (nothing shrunk)' (($f -eq 0) -and -not (LogHas "$nt\o-big.log" 'will be smaller'))
         Remove-Item Env:\DDUP_TEST_SHRINK_MARGIN
         $sw = [Diagnostics.Stopwatch]::StartNew()
-        $ck = Dock 'for x in o-gpt:gpt o-mbr:mbr o-res:gpt; do echo "== ${x%%:*}"; sh /w/check-ntfs.sh /w/${x%%:*}.img /w/${x##*:}.sha; done'
+        $ck = Dock 'for x in o-gpt:gpt o-mbr:mbr o-res:gpt; do echo == ${x%%:*}; sh /w/check-ntfs.sh /w/${x%%:*}.img /w/${x##*:}.sha; done'
         $okCount = ([regex]::Matches($dockOut, '(?m)^CHECK OK')).Count
         Check "T-S01 ntfs-3g: shrunk and moved volumes consistent, files identical, tables valid ($($sw.ElapsedMilliseconds) ms)" (($ck -eq 0) -and ($okCount -eq 3) -and -not $dockOut.Contains('CHECK FAILED'))
         if ($okCount -ne 3) { $dockOut }
