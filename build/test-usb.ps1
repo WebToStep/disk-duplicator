@@ -1,11 +1,15 @@
 # T-U17: the bootable USB job on a real (virtual) disk. Needs administrator rights and the TEST build (build\DiskDuplicator.test.exe).
 # Works only on VHD files it creates itself in -Dir (an empty folder). Writes a stick with the real Windows code (UsbJob, through the
 # test command "usb-run"), checks it through Windows and through raw reads, and, with -Boot, boots it in QEMU (Docker Desktop).
-#   build\test-usb.ps1 -Dir <empty folder> -Release <folder with head.bin, p1.img.gz, usb-manifest.json, usb-manifest.json.sha256> [-Boot] [-Keep] [-Exe <test exe>]
+#   build\test-usb.ps1 -Dir <empty folder> -Release <folder with head.bin, p1.img.gz, usb-manifest.json, usb-manifest.json.sha256> [-Boot] [-Keep] [-Exe <test exe>] [-Stall <s>]
 # The test build accepts the bus "VHD" next to "USB" only when DDUP_TEST_USB_ALLOW_VHD=1, which this script sets for the job; the pin
 # (tag, manifest hash) and the program version come from DDUP_TEST_USB_PIN_TAG / _PIN_SHA256 / _APPVERSION. Nothing here touches a physical disk:
 # every disk number goes through Assert-Ours first.
-param([string]$Dir, [string]$Release, [string]$Exe, [switch]$Boot, [switch]$Keep)
+# T-U32: every usb-run has the no-progress watchdog of the test build (-Stall seconds, default 120): when nothing moves, the run log gets
+# STALL lines (step, last disk operation, stacks) and the exe ends with code 4; a run that does not end then is stopped here, so the
+# script always goes on. p1 is compared with the unpacked image byte for byte (DdP1): the changes Windows makes to the mounted FAT32
+# volume after the job released it are listed and accepted, anything else fails.
+param([string]$Dir, [string]$Release, [string]$Exe, [switch]$Boot, [switch]$Keep, [int]$Stall = 120)
 $ErrorActionPreference = 'Stop'
 $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { Write-Host 'Needs administrator rights.'; exit 2 }
@@ -46,6 +50,7 @@ $manifest = Get-Content $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $pinTag = $manifest.base
 $p1File = @($manifest.files | Where-Object { $_.role -eq 'p1' })[0]
 $rawSha = $p1File.rawSha256.ToLower()
+$p1Gz = Join-Path $Release 'p1.img.gz'
 $tempRoot = Join-Path ([IO.Path]::GetTempPath()) 'DiskDuplicator'
 
 # ---------------------------------------------------------------------------------------------------------------- safety
@@ -148,6 +153,182 @@ public static class DdRaw {
             FlushFileBuffers(h);
         }
     }
+
+    // T-U32: p1 of the disk against the unpacked p1.img.gz, byte for byte (see Judge).
+    public static string[] P1Judge(int disk, long offset, long length, string gzPath) {
+        using (SafeFileHandle h = Open(disk, false))
+        using (FileStream fs = new FileStream(gzPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20))
+        using (System.IO.Compression.GZipStream gz = new System.IO.Compression.GZipStream(fs, System.IO.Compression.CompressionMode.Decompress)) {
+            Seek(h, offset);
+            return DdP1.Judge(new DiskStream(h), gz, length);
+        }
+    }
+    sealed class DiskStream : Stream {
+        readonly SafeFileHandle h;
+        public DiskStream(SafeFileHandle h) { this.h = h; }
+        public override int Read(byte[] b, int o, int c) {
+            byte[] part = o == 0 ? b : new byte[c];
+            int got;
+            if (!ReadFile(h, part, c, out got, IntPtr.Zero)) throw new IOException("read failed: error " + Marshal.GetLastWin32Error());
+            if (o != 0 && got > 0) Buffer.BlockCopy(part, 0, b, o, got);
+            return got;
+        }
+        public override bool CanRead { get { return true; } }
+        public override bool CanSeek { get { return false; } }
+        public override bool CanWrite { get { return false; } }
+        public override long Length { get { throw new NotSupportedException(); } }
+        public override long Position { get { throw new NotSupportedException(); } set { throw new NotSupportedException(); } }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+        public override void SetLength(long value) { throw new NotSupportedException(); }
+        public override void Write(byte[] b, int o, int c) { throw new NotSupportedException(); }
+    }
+}
+
+// T-U32: what differs between p1 on the stick and the raw image, and whether every difference is one that Windows makes when it
+// mounts the FAT32 volume and writes to it (System Volume Information, the FSInfo counters, the dirty flags). Known changes:
+//   FSInfo sector (and its backup copy): bytes 488..495 (free cluster count, next free cluster)
+//   boot sector (and its backup copy): byte 65 (0x41, the flags Windows keeps there for a dirty volume)
+//   FAT (every copy): entry 1 (clean / dirty bits); entries of clusters that are free in the image; the entry of the last cluster
+//     of the root folder (the folder grew into a free cluster)
+//   data: clusters that are free in the image; 32-byte slots of the root folder that are free in the image (0x00 or 0xE5); the last
+//     access date (bytes 18..19) of a folder entry when nothing else of that entry changed
+// Anything else (a file of the image, a used FAT entry, a changed folder entry, the reserved sectors) is "other".
+// Result: [0] SAME | KNOWN | OTHER, [1] "disk sha256 <hex>", [2] "image sha256 <hex>", then the details.
+public static class DdP1 {
+    static void Fill(Stream s, byte[] b, int n, string what) {
+        int got = 0;
+        while (got < n) { int k = s.Read(b, got, n - got); if (k <= 0) throw new IOException("short read of the " + what); got += k; }
+    }
+    public static string[] Judge(Stream dev, Stream raw, long length) {
+        const int CH = 1 << 20;
+        byte[] a = new byte[CH], b = new byte[CH];
+        System.Security.Cryptography.SHA256 ha = System.Security.Cryptography.SHA256.Create(), hb = System.Security.Cryptography.SHA256.Create();
+        bool fat32 = false; string why = "not parsed";
+        int rsv = 0, nf = 0, fsinfo = -1, bk = -1; long fatsz = 0, cs = 0, nclus = 0, fatEnd = 0; uint rootc = 0, rootLast = 0;
+        byte[] fat = null; bool chain = false;
+        System.Collections.Generic.HashSet<long> root = new System.Collections.Generic.HashSet<long>();
+        Acc acc = new Acc();
+        // FAT bytes are judged once the whole FAT of the image is known (the root folder chain needs it)
+        System.Collections.Generic.List<long> pending = new System.Collections.Generic.List<long>();
+        long pos = 0;
+        while (pos < length) {
+            int n = (int)Math.Min(CH, length - pos);
+            Fill(dev, a, n, "disk"); Fill(raw, b, n, "image");
+            ha.TransformBlock(a, 0, n, null, 0); hb.TransformBlock(b, 0, n, null, 0);
+            if (pos == 0) {
+                int bps = BitConverter.ToUInt16(b, 11), spc = b[13];
+                rsv = BitConverter.ToUInt16(b, 14); nf = b[16];
+                fatsz = BitConverter.ToUInt32(b, 36); rootc = BitConverter.ToUInt32(b, 44);
+                fsinfo = BitConverter.ToUInt16(b, 48); bk = BitConverter.ToUInt16(b, 50);
+                long total = BitConverter.ToUInt32(b, 32);
+                if (b[510] != 0x55 || b[511] != 0xAA) why = "no 55 AA in the boot sector of the image";
+                else if (bps != 512 || spc == 0 || (spc & (spc - 1)) != 0 || nf < 1 || nf > 2 || rsv < 1) why = "not a FAT boot sector";
+                else if (BitConverter.ToUInt16(b, 22) != 0 || fatsz == 0 || fatsz * 512 > (64L << 20) || rootc < 2) why = "not FAT32";
+                else {
+                    cs = spc * 512L; fatEnd = (rsv + nf * fatsz) * 512;
+                    nclus = Math.Min((Math.Min(total * 512, length) - fatEnd) / cs, fatsz * 128 - 2);
+                    fat = new byte[fatsz * 512];
+                    fat32 = nclus > 0; why = fat32 ? null : "no clusters";
+                }
+            }
+            if (fat32 && !chain) {
+                long f0 = rsv * 512L, f1 = f0 + fat.Length;
+                long from = Math.Max(pos, f0), to = Math.Min(pos + n, f1);
+                if (to > from) Buffer.BlockCopy(b, (int)(from - pos), fat, (int)(from - f0), (int)(to - from));
+                if (pos + n >= f1) {
+                    chain = true;
+                    uint c = rootc;
+                    for (long i = 0; i < nclus && c >= 2 && c < nclus + 2 && root.Add(c); i++) {
+                        rootLast = c;
+                        c = Entry(fat, c);
+                    }
+                    foreach (long off in pending) acc.Add(off, Kind(off, null, null, 0, rsv, nf, fatsz, fsinfo, bk, fatEnd, cs, nclus, fat, root, rootLast));
+                    pending.Clear();
+                }
+            }
+            for (int i = 0; i < n; i++) {
+                if (a[i] == b[i]) continue;
+                long off = pos + i;
+                if (fat32 && !chain && off >= rsv * 512L) { pending.Add(off); continue; }
+                acc.Add(off, fat32 ? Kind(off, a, b, i, rsv, nf, fatsz, fsinfo, bk, fatEnd, cs, nclus, fat, root, rootLast) : "other: " + why);
+            }
+            pos += n;
+        }
+        foreach (long off in pending) acc.Add(off, "other: the FAT of the image is incomplete");
+        acc.Close();
+        long diffBytes = acc.Bytes, otherBytes = acc.Other, diffSectors = acc.Sectors, rangeCount = acc.RangeCount;
+        System.Collections.Generic.SortedDictionary<string, long> kinds = acc.Kinds;
+        System.Collections.Generic.List<string> ranges = acc.Ranges;
+        ha.TransformFinalBlock(a, 0, 0); hb.TransformFinalBlock(b, 0, 0);
+        System.Collections.Generic.List<string> r = new System.Collections.Generic.List<string>();
+        r.Add(diffBytes == 0 ? "SAME" : otherBytes == 0 ? "KNOWN" : "OTHER");
+        r.Add("disk sha256 " + BitConverter.ToString(ha.Hash).Replace("-", "").ToLowerInvariant());
+        r.Add("image sha256 " + BitConverter.ToString(hb.Hash).Replace("-", "").ToLowerInvariant());
+        if (diffBytes == 0) { r.Add("p1 is byte for byte the image"); return r.ToArray(); }
+        r.Add("p1 differs from the image in " + diffBytes + " bytes, " + diffSectors + " sectors, " + rangeCount + " ranges; " + otherBytes + " bytes are not a known change of Windows" + (fat32 ? "" : " (" + why + ")"));
+        foreach (System.Collections.Generic.KeyValuePair<string, long> k in kinds) r.Add("  " + k.Value + " bytes: " + k.Key);
+        r.Add("  first ranges (offsets in p1, in sectors that differ):");
+        foreach (string x in ranges) r.Add("    " + x);
+        if (rangeCount > ranges.Count) r.Add("    ... and " + (rangeCount - ranges.Count) + " more");
+        return r.ToArray();
+    }
+    // Counts the differing bytes by kind and joins the differing sectors into ranges (offsets come in ascending order).
+    sealed class Acc {
+        public long Bytes, Other, Sectors, RangeCount;
+        public System.Collections.Generic.SortedDictionary<string, long> Kinds = new System.Collections.Generic.SortedDictionary<string, long>();
+        public System.Collections.Generic.List<string> Ranges = new System.Collections.Generic.List<string>();
+        long rStart = -1, rEnd = -1; string rKind;
+        public void Add(long off, string kind) {
+            Bytes++;
+            if (kind.StartsWith("other")) Other++;
+            long kv; Kinds.TryGetValue(kind, out kv); Kinds[kind] = kv + 1;
+            long sec = off / 512 * 512;
+            if (rStart >= 0 && sec < rEnd) return;                                  // a sector already counted
+            if (rStart >= 0 && sec == rEnd && rKind == kind) { rEnd += 512; Sectors++; return; }
+            Close();
+            RangeCount++; Sectors++;
+            rStart = sec; rEnd = sec + 512; rKind = kind;
+        }
+        public void Close() {
+            if (rStart >= 0 && Ranges.Count < 12) Ranges.Add(Range(rStart, rEnd, rKind));
+            rStart = -1;
+        }
+    }
+    // The 32 bytes at slot look like a short folder entry in the image, and on the disk only its last access date (18..19) differs.
+    static bool AccessDateOnly(byte[] a, byte[] b, int slot) {
+        byte attr = b[slot + 11];
+        if (b[slot] == 0x00 || b[slot] == 0xE5 || attr == 0x0F || (attr & 0xC0) != 0) return false;
+        for (int k = 0; k < 11; k++) if (b[slot + k] < 0x20) return false;
+        for (int k = 0; k < 32; k++) if (k != 18 && k != 19 && a[slot + k] != b[slot + k]) return false;
+        return true;
+    }
+    static string Range(long s, long e, string kind) { return "0x" + s.ToString("x") + "..0x" + (e - 1).ToString("x") + " (" + ((e - s) / 512) + " sectors) " + kind; }
+    static uint Entry(byte[] fat, long i) { return i * 4 + 4 <= fat.Length ? BitConverter.ToUInt32(fat, (int)(i * 4)) & 0x0FFFFFFFu : 0x0FFFFFFFu; }
+    static string Kind(long off, byte[] a, byte[] b, int i, int rsv, int nf, long fatsz, int fsinfo, int bk, long fatEnd, long cs, long nclus, byte[] fat, System.Collections.Generic.HashSet<long> root, uint rootLast) {
+        long sec = off / 512; int inSec = (int)(off % 512);
+        if (sec < rsv) {
+            if ((sec == fsinfo || (bk > 0 && sec == bk + fsinfo)) && inSec >= 488 && inSec < 496) return "FSInfo free count / next free cluster";
+            if ((sec == 0 || (bk > 0 && sec == bk)) && inSec == 65) return "boot sector byte 0x41 (dirty flags)";
+            return "other: reserved sectors (boot sector, FSInfo, backup)";
+        }
+        if (off < fatEnd) {
+            long e = ((off - rsv * 512L) % (fatsz * 512)) / 4;
+            if (e == 1) return "FAT entry 1 (clean / dirty bits)";
+            if (e < 2 || e >= nclus + 2) return "other: FAT outside the clusters";
+            if (Entry(fat, e) == 0) return "FAT entry of a cluster free in the image";
+            if (e == rootLast) return "FAT entry of the last cluster of the root folder (it grew)";
+            return "other: FAT entry of a cluster in use in the image";
+        }
+        long c = 2 + (off - fatEnd) / cs;
+        if (c >= nclus + 2) return "other: after the last cluster";
+        if (Entry(fat, c) == 0) return "data in a cluster free in the image";
+        int so = (int)((off - fatEnd) % 32), slot = i - so;
+        if (root.Contains(c) && (b[slot] == 0x00 || b[slot] == 0xE5)) return "root folder entry in a slot free in the image";
+        if ((so == 18 || so == 19) && AccessDateOnly(a, b, slot)) return "last access date of a folder entry (bytes 18..19)";
+        if (root.Contains(c)) return "other: root folder entry that is used in the image";
+        return "other: data of a cluster in use in the image (a file or folder of the system)";
+    }
 }
 '@
 function Raw-Read($n, [long]$off, [int]$len) { Assert-Ours $n; , [DdRaw]::Read([int]$n, $off, $len) }
@@ -159,10 +340,28 @@ function Same-Bytes([byte[]]$a, [byte[]]$b) {
     try { [BitConverter]::ToString($sha.ComputeHash($a)) -eq [BitConverter]::ToString($sha.ComputeHash($b)) } finally { $sha.Dispose() }
 }
 function Slice([byte[]]$a, [int]$from, [int]$len) { $r = New-Object byte[] $len; [Array]::Copy($a, $from, $r, 0, $len); , $r }
+# p1 of disk $n against the unpacked image: Verdict (SAME, KNOWN = only the changes Windows makes, OTHER), DiskSha, ImageSha, Lines.
+function P1-Judge($n, [string]$name) {
+    Assert-Ours $n
+    $lines = [DdRaw]::P1Judge([int]$n, 1048576, 2147483648, $p1Gz)
+    $j = New-Object PSObject -Property @{ Verdict = $lines[0]; DiskSha = ($lines[1] -replace '^disk sha256 ', ''); ImageSha = ($lines[2] -replace '^image sha256 ', ''); Lines = $lines }
+    Say "      $name`: p1 against the image: $($j.Verdict)$(if ($lines.Count -gt 3) { ' - ' + $lines[3] })"
+    for ($i = 4; $i -lt $lines.Count; $i++) { Say "        $($lines[$i])" }
+    $j
+}
+function P1-Ok($j) { $j.ImageSha -eq $rawSha -and @('SAME', 'KNOWN') -contains $j.Verdict }
 function Hash-Of($path) { if (Test-Path -LiteralPath $path -PathType Leaf) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash } else { 'missing' } }
 
 # ---------------------------------------------------------------------------------------------------------------- the job
 $script:runNo = 0
+# The text of a file another process still writes to (the run log of a running usb-run).
+function Read-Shared($path) {
+    if (-not (Test-Path -LiteralPath $path)) { return '' }
+    try {
+        $fs = New-Object IO.FileStream($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        try { (New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)).ReadToEnd() } finally { $fs.Dispose() }
+    } catch { '' }
+}
 # Runs "usb-run <mode> <disk> <release> [extra]" with the test hooks; returns Exit, Outcome, Code, Left, State, Error and the whole text.
 function Usb([string]$mode, $n, [string]$tag, [string]$app = '2.6.0', [string[]]$extra = @(), [switch]$NoVhd, [string]$Lang = 'ru') {
     Assert-Ours $n
@@ -173,16 +372,41 @@ function Usb([string]$mode, $n, [string]$tag, [string]$app = '2.6.0', [string[]]
     $env:DDUP_TEST_USB_APPVERSION = $app
     if ($NoVhd) { Remove-Item Env:\DDUP_TEST_USB_ALLOW_VHD -ErrorAction SilentlyContinue } else { $env:DDUP_TEST_USB_ALLOW_VHD = '1' }
     try {
-        $a = @('usb-run', $mode, "$n", "`"$Release`"") + $extra + @('--lang', $Lang, '--log', "`"$lf`"")
+        $a = @('usb-run', $mode, "$n", "`"$Release`"") + $extra + @('--stall', "$Stall", '--lang', $Lang, '--log', "`"$lf`"")
         $t0 = Get-Date
-        $p = Start-Process $Exe -ArgumentList $a -Wait -PassThru -WindowStyle Hidden
+        $p = Start-Process $Exe -ArgumentList $a -PassThru -WindowStyle Hidden
+        $null = $p.Handle       # keeps the exit code readable after the process has ended
+        # T-U32: never wait for ever. The exe stops itself (code 4) when nothing moves for -Stall seconds; a run that is still there
+        # 60 s after its STALL lines, or after 30 minutes, is stopped here.
+        $stallSeen = $null; $stopped = $false
+        while (-not $p.WaitForExit(2000)) {
+            if (-not $stallSeen -and (Read-Shared $lf) -match '(?m)^STALL ') { $stallSeen = Get-Date }
+            $late = if ($stallSeen) { ((Get-Date) - $stallSeen).TotalSeconds -gt 60 } else { ((Get-Date) - $t0).TotalMinutes -gt 30 }
+            if ($late) {
+                Say "      usb-run $mode ($tag) is still running $(if ($stallSeen) { '60 s after its STALL report' } else { 'after 30 minutes' }): stopping it"
+                try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch { Say "      Stop-Process: $($_.Exception.Message)" }
+                $stopped = $true
+                if (-not $p.WaitForExit(30000)) {
+                    Log (Read-Shared $lf)
+                    throw "usb-run $mode ($tag) cannot be stopped (a request to the disk that cannot be cancelled?); the remaining steps would not be reliable"
+                }
+                break
+            }
+        }
         $secs = [int]((Get-Date) - $t0).TotalSeconds
     } finally { Get-ChildItem Env: | Where-Object { $_.Name -like 'DDUP_TEST_*' } | ForEach-Object { Remove-Item "Env:\$($_.Name)" } }
-    $text = if (Test-Path $lf) { Get-Content $lf -Raw -Encoding UTF8 } else { '' }
-    Log "----- usb-run $mode $tag (disk $n, exit $($p.ExitCode), $secs s) -----"
+    $exit = if ($stopped) { 4 } else { $p.ExitCode }
+    $text = Read-Shared $lf
+    Log "----- usb-run $mode $tag (disk $n, exit $exit, $secs s) -----"
     Log $text
-    $r = New-Object PSObject -Property @{ Exit = $p.ExitCode; Text = $text; Outcome = ''; Code = ''; Left = ''; State = ''; Error = ''; Secs = $secs }
+    $r = New-Object PSObject -Property @{ Exit = $exit; Text = $text; Outcome = ''; Code = ''; Left = ''; State = ''; Error = ''; Secs = $secs }
     if ($text -match 'RESULT Outcome=(\w+) Code=(\S+) Left=(\w+)') { $r.Outcome = $Matches[1]; $r.Code = $Matches[2]; $r.Left = $Matches[3] }
+    if ($exit -eq 4) {
+        if (-not $r.Outcome) { $r.Outcome = 'Stalled'; $r.Code = 'stall' }
+        foreach ($line in ($text -split "`r?`n")) { if ($line -match '^STALL ') { Write-Host "      $line" } }
+        $script:fail++
+        Say "FAIL  usb-run $mode ($tag) stalled: no progress for $Stall s (the STALL lines above and in $lf)"
+    }
     if ($text -match 'INSPECT State=(\w+)') { $r.State = $Matches[1] }
     if ($text -match 'ERROR ([^\r\n]*)') { $r.Error = $Matches[1] }
     Say "      usb-run $mode ($tag): exit $($p.ExitCode), $($r.Outcome) $($r.Code) left=$($r.Left)$(if ($r.State) { ' state=' + $r.State }) in $secs s"
@@ -278,7 +502,11 @@ function Check-Stick($n, $name, [long]$diskBytes, [string]$app, [string]$created
     Check "$name`: disk signature as Windows reports it" ([uint32]$d.Signature -eq $sig)
     $gap = Raw-Read $n 512 (1048576 - 512)
     Check "$name`: LBA 1..2047 equal head.bin[512..]" (Same-Bytes $gap (Slice $headBytes 512 (1048576 - 512)))
-    Check "$name`: p1 SHA-256 (read raw) equals rawSha256 of the manifest" ((Raw-Sha $n 1048576 2147483648) -eq $rawSha)
+    # T-U32: the job read p1 back while it held the volume locked (its step 7); once it lets go, Windows mounts the FAT32 volume and
+    # may write to it. Those changes are listed and accepted; any other difference fails.
+    $j = P1-Judge $n $name
+    Check "$name`: p1 (read raw) is the image, or differs only where Windows writes to a mounted FAT32 volume ($($j.Verdict))" (P1-Ok $j)
+    $script:lastP1 = $j.DiskSha
     # p2 files
     $root = P2-Root $n
     Check "$name`: p2 has a drive letter to look at" ($null -ne $root)
@@ -357,6 +585,7 @@ try {
     foreach ($rel in 'keep.txt', 'DiskDuplicator\drivers\firmware\x.bin', 'DiskDuplicator\logs\old.log', 'DiskDuplicator\drivers\README.txt') { $userBefore[$rel] = Hash-Of (Join-Path $root $rel) }
     $s0Before = Raw-Read $nA 0 512
     $headBefore = Raw-Sha $nA 0 1048576
+    $p1Before = Raw-Sha $nA 1048576 2147483648
     $r = Usb 'updateprogram' $nA 'updprog-a' '2.6.1'
     Check 'updateprogram: exit 0, Success, Ours' ($r.Exit -eq 0 -and $r.Outcome -eq 'Success' -and $r.Left -eq 'Ours')
     $root = P2-Root $nA; $dd = Join-Path $root 'DiskDuplicator'
@@ -367,7 +596,10 @@ try {
     Check 'updateprogram: stick.json rewritten (app 2.6.1), created and base kept' ($sj2.app -eq '2.6.1' -and [string]$sj2.created -eq $createdA -and $sj2.base -eq $pinTag -and $sj2.format -eq 1)
     Check 'updateprogram: no unfinished.txt' (-not (Test-Path (Join-Path $dd 'unfinished.txt')))
     Check 'updateprogram: sector 0 and the head (LBA 0..2047) untouched' ((Same-Bytes (Raw-Read $nA 0 512) $s0Before) -and (Raw-Sha $nA 0 1048576) -eq $headBefore)
-    Check 'updateprogram: p1 untouched (SHA-256 equals rawSha256)' ((Raw-Sha $nA 1048576 2147483648) -eq $rawSha)
+    # The job never opens p1; Windows may still write to the mounted volume meanwhile, so a change is judged against the image.
+    $j = P1-Judge $nA 'updateprogram'
+    Say "      updateprogram: p1 raw hash $(if ($j.DiskSha -eq $p1Before) { 'the same as' } else { 'changed since' }) right before the job"
+    Check 'updateprogram: p1 untouched (unchanged by the job, or only the known changes of Windows against the image)' ($j.DiskSha -eq $p1Before -or (P1-Ok $j))
     Check 'updateprogram: inspect says Ours' ((State-Of $nA 'inspect-updprog') -eq 'Ours')
 
     # ------------------------------------------------------------------------------------------------------------ 3. update of the system
@@ -412,8 +644,9 @@ try {
     Check 'finish: user files on p2 kept byte for byte' $same
     $sj4 = Check-Stick $nA 'finish' $sz8 '2.6.2' $createdA
     Check 'finish: bytes 440..511 of sector 0 still the original' (Same-Bytes (Slice (Raw-Read $nA 0 512) 440 72) (Slice $s0Before 440 72))
-    $a1 = Raw-Sha $nA 1048576 2147483648
-    Check 'p1 not changed by Windows since the job (second raw hash equals rawSha256)' ($a1 -eq $rawSha)
+    $j = P1-Judge $nA 'finish, again'
+    Say "      finish: p1 $(if ($j.DiskSha -eq $script:lastP1) { 'not changed' } else { 'changed again' }) by Windows since the first look"
+    Check 'finish: p1 still the image, or only the known changes of Windows' (P1-Ok $j)
 
     # ------------------------------------------------------------------------------------------------------------ 5. interrupted create, on VHD B
     Say '=== 5. refusals on a blank disk, interrupted create on VHD B'
@@ -476,8 +709,9 @@ try {
     Detach $vhdB
     if ($Boot) {
         Say '=== 7. boot of stick A in QEMU (uefi-sb, bios)'
-        $a2 = Raw-Sha $nA 1048576 2147483648
-        Check 'before the boot: p1 still equals rawSha256' ($a2 -eq $rawSha)
+        $j = P1-Judge $nA 'before the boot'
+        $a2 = $j.DiskSha
+        Check 'before the boot: p1 is the image, or only the known changes of Windows' (P1-Ok $j)
         Detach $vhdA
         $out = Join-Path $Dir 'boot-out'
         New-Item -ItemType Directory $out | Out-Null
@@ -508,7 +742,7 @@ qemu-img convert --image-opts -O raw "driver=vpc,force_size=on,file.filename=/in
 SZ=$(stat -c %s "$STICK")
 [ "$SZ" = "$VHD_BYTES" ] || die "raw copy is $SZ bytes, the VHD is $VHD_BYTES"
 GOT=$(dd if="$STICK" bs=1M skip=1 count=2048 status=none | sha256sum | cut -d' ' -f1)
-[ "$GOT" = "$RAW_SHA" ] && echo "raw copy: p1 sha256 equals rawSha256" || bad "raw copy: p1 sha256 $GOT is not rawSha256"
+if [ "$GOT" = "$RAW_SHA" ] || [ "$GOT" = "$IMAGE_SHA" ]; then echo "raw copy: p1 sha256 equals the disk as read on Windows or the image"; else bad "raw copy: p1 sha256 $GOT is neither the disk as read on Windows nor the image"; fi
 '@
             $boot = @'
 shot_drivers() { :; }
@@ -527,13 +761,13 @@ exit "$fail"
             $repo = (Split-Path $PSScriptRoot).Replace('\', '/')
             $env:MSYS_NO_PATHCONV = '1'
             $dockerArgs = @('run', '--rm', '--cpus=3', '--memory=6g', '--memory-swap=6g', '--privileged', '--device', '/dev/kvm', '--name', 'dd-s0-tu17-boot',
-                '-e', "VHD_FILE=stick-a.vhd", '-e', "VHD_BYTES=$sz8", '-e', "RAW_SHA=$rawSha",
+                '-e', "VHD_FILE=stick-a.vhd", '-e', "VHD_BYTES=$sz8", '-e', "RAW_SHA=$a2", '-e', "IMAGE_SHA=$rawSha",
                 '-v', "$repo/image:/image:ro", '-v', "$($Dir.Replace('\', '/')):/in:ro", '-v', "$($out.Replace('\', '/')):/out", 'debian:trixie', 'bash', '/out/boot.sh')
             Say "docker $($dockerArgs -join ' ')"
             $dockerExit = Invoke-Docker $dockerArgs (Join-Path $Dir 'docker.log')
             $dl = Get-Content (Join-Path $Dir 'docker.log') -ErrorAction SilentlyContinue
             foreach ($line in $dl) { if ($line -match '^(uefi-sb|bios): |^FAIL|^FATAL|^STICK-VHD-BOOT|^raw copy|DD-BOOT-OK') { Log "      $line" } }
-            Check 'boot: the raw copy of the VHD has the right size and p1 (read by QEMU tools)' (($dl -match '^raw copy: p1 sha256 equals rawSha256').Count -gt 0)
+            Check 'boot: the raw copy of the VHD has the right size and p1 (read by QEMU tools)' (($dl -match '^raw copy: p1 sha256 equals').Count -gt 0)
             Check 'boot: uefi-sb boots to DD-BOOT-OK with SB=1 and STICK=yes/yes' (($dl -match '^uefi-sb: PASS').Count -gt 0)
             Check 'boot: bios boots to DD-BOOT-OK with STICK=yes/yes' (($dl -match '^bios: PASS').Count -gt 0)
             Check "boot: the container ended with STICK-VHD-BOOT: PASS (exit $dockerExit)" ($dockerExit -eq 0 -and ($dl -match '^STICK-VHD-BOOT: PASS').Count -gt 0)

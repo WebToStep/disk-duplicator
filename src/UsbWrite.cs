@@ -35,6 +35,69 @@ namespace DiskDuplicator
     //                                         says "update": OursUpdateInterrupted; Finish (an update of the system) completes it
     //   after VerifyP1                        the marker is removed: Ours
 
+    /// <summary>
+    /// T-U32: the disk and file operation of the bootable USB job that runs now, for the no-progress watchdog of the test build
+    /// (usb-run). Every call is removed from the release exe by [Conditional]; only the test build records anything.
+    /// </summary>
+    internal static class UsbIoTrace
+    {
+#if VERIFYTEST
+        static readonly object gate = new object();
+        static string op = "";
+        static long offset = -1, count, started, ended, ops, bytes;
+        static bool inFlight;
+#endif
+
+        /// <summary>An operation starts: what it is, the byte offset on the disk (-1 when none) and its length.</summary>
+        [Conditional("VERIFYTEST")]
+        public static void Begin(string what, long off, long length)
+        {
+#if VERIFYTEST
+            lock (gate) { op = what; offset = off; count = length; started = Stopwatch.GetTimestamp(); inFlight = true; ops++; }
+#endif
+        }
+
+        /// <summary>The operation that started last has ended; moved: the bytes it read or wrote (0 for the others).</summary>
+        [Conditional("VERIFYTEST")]
+        public static void End(long moved)
+        {
+#if VERIFYTEST
+            lock (gate) { inFlight = false; ended = Stopwatch.GetTimestamp(); ops++; bytes += moved; }
+#endif
+        }
+
+#if VERIFYTEST
+        public sealed class Snap
+        {
+            public string Op;
+            public long Offset, Count, Ops, Bytes;
+            public bool InFlight;
+            /// <summary>Seconds since it started (in flight) or since it ended.</summary>
+            public double Seconds;
+
+            public override string ToString()
+            {
+                if (Ops == 0) return "none yet";
+                return Op + (Offset >= 0 ? " offset " + Offset + " length " + Count : "") +
+                       (InFlight ? ", still running after " : ", ended ") + Seconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) +
+                       (InFlight ? " s" : " s ago");
+            }
+        }
+
+        public static Snap Take()
+        {
+            Snap s = new Snap();
+            lock (gate)
+            {
+                s.Op = op; s.Offset = offset; s.Count = count; s.Ops = ops; s.Bytes = bytes; s.InFlight = inFlight;
+                long since = inFlight ? started : ended;
+                s.Seconds = ops == 0 ? 0 : (Stopwatch.GetTimestamp() - since) / (double)Stopwatch.Frequency;
+            }
+            return s;
+        }
+#endif
+    }
+
     /// <summary>An error of the writer with a stable code. The message is localized.</summary>
     internal sealed class UsbWriteException : IOException
     {
@@ -360,7 +423,10 @@ namespace DiskDuplicator
                 {
                     o.Cancel.ThrowIfCancellationRequested();
                     int want = (int)Math.Min(buf.Length, len - done);
-                    int got = ReadFull(rs, buf, want);
+                    UsbIoTrace.Begin("read of the image p1.img.gz (unpacked offset)", done, want);
+                    int got;
+                    try { got = ReadFull(rs, buf, want); }
+                    finally { UsbIoTrace.End(0); }
                     if (got < want) throw new UsbWriteException("p1", L.T("usb.write.err.p1short"));
                     r.Dev.WriteAt(s.Offset + done, buf, 0, want);
                     done += want;
@@ -368,7 +434,10 @@ namespace DiskDuplicator
                 }
                 // The stream must end exactly here; its last read compares the size and the SHA-256 of all the raw bytes with the
                 // manifest and throws UsbFetchException "raw" when they differ.
-                int extra = rs.Read(buf, 0, buf.Length);
+                UsbIoTrace.Begin("end of the image p1.img.gz", len, 0);
+                int extra;
+                try { extra = rs.Read(buf, 0, buf.Length); }
+                finally { UsbIoTrace.End(0); }
                 if (extra != 0 || !rs.Verified) throw new UsbWriteException("p1", L.T("usb.fetch.err.raw"));
             }
             r.Dev.Flush();
@@ -673,6 +742,13 @@ namespace DiskDuplicator
         /// <summary>Every volume extent on the disk (FindFirstVolumeW, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS). Read-only queries.</summary>
         public static List<UsbVolume> OnDisk(int disk)
         {
+            UsbIoTrace.Begin("volume list (FindFirstVolume, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS)", -1, 0);
+            try { return OnDiskNow(disk); }
+            finally { UsbIoTrace.End(0); }
+        }
+
+        static List<UsbVolume> OnDiskNow(int disk)
+        {
             List<UsbVolume> list = new List<UsbVolume>();
             StringBuilder name = new StringBuilder(260);
             IntPtr find = Native.FindFirstVolumeW(name, name.Capacity);
@@ -785,6 +861,13 @@ namespace DiskDuplicator
 
         public void CheckIdentity()
         {
+            UsbIoTrace.Begin("identity queries of the disk (IOCTL)", -1, 0);
+            try { CheckIdentityNow(); }
+            finally { UsbIoTrace.End(0); }
+        }
+
+        void CheckIdentityNow()
+        {
             DiskInfo now = DiskEnumerator.Query(dev.Handle);
             now.Number = number;
             if (!DiskIdentity.MatchesHandle(expected, now, dev.Length)) throw UsbWriter.IdentityError(number, now);
@@ -798,31 +881,48 @@ namespace DiskDuplicator
 
         public void ReadAt(long offset, byte[] buf, int bufOffset, int count)
         {
+            UsbIoTrace.Begin("disk read", offset, count);
             try { dev.ReadAt(offset, buf, bufOffset, count); }
             catch (Win32Exception ex) { throw DiskIOException.Make(true, title, offset, ex); }
+            finally { UsbIoTrace.End(count); }
         }
 
         public void WriteAt(long offset, byte[] buf, int bufOffset, int count)
         {
+            UsbIoTrace.Begin("disk write", offset, count);
             try { dev.WriteAt(offset, buf, bufOffset, count); }
             catch (Win32Exception ex) { throw DiskIOException.Make(true, title, offset, ex); }
+            finally { UsbIoTrace.End(count); }
         }
 
-        public void Flush() { dev.FlushStrict(); }
+        public void Flush()
+        {
+            UsbIoTrace.Begin("disk flush (FlushFileBuffers)", -1, 0);
+            try { dev.FlushStrict(); }
+            finally { UsbIoTrace.End(0); }
+        }
 
         /// <summary>Locks (a few attempts) and dismounts the volume; dismounted anyway when the lock fails (as DiskTarget does), with a log line.</summary>
         bool LockOne(UsbVolume v)
         {
-            SafeFileHandle h = Native.CreateFileW(v.Name.TrimEnd('\\'), Native.GENERIC_READ | Native.GENERIC_WRITE, Native.SHARE_RW, IntPtr.Zero, Native.OPEN_EXISTING, 0, IntPtr.Zero);
-            if (h.IsInvalid) { h.Dispose(); return false; }
+            UsbIoTrace.Begin("volume open and lock (FSCTL_LOCK_VOLUME) of " + v.Name + " at " + v.Offset, v.Offset, v.Length);
+            SafeFileHandle h;
             bool locked = false;
-            for (int i = 0; i < 5 && !locked; i++)
+            try
             {
-                locked = Native.LockVolume(h);
-                if (!locked) Thread.Sleep(300);
+                h = Native.CreateFileW(v.Name.TrimEnd('\\'), Native.GENERIC_READ | Native.GENERIC_WRITE, Native.SHARE_RW, IntPtr.Zero, Native.OPEN_EXISTING, 0, IntPtr.Zero);
+                if (h.IsInvalid) { h.Dispose(); return false; }
+                for (int i = 0; i < 5 && !locked; i++)
+                {
+                    locked = Native.LockVolume(h);
+                    if (!locked) Thread.Sleep(300);
+                }
             }
+            finally { UsbIoTrace.End(0); }
             if (!locked) Say(L.F("usb.write.log.lockfailed", v.Letters.Length > 0 ? v.Letters : v.Name.TrimEnd('\\')));
-            Native.Ioctl(h, Native.FSCTL_DISMOUNT_VOLUME);
+            UsbIoTrace.Begin("volume dismount (FSCTL_DISMOUNT_VOLUME) of " + v.Name, v.Offset, v.Length);
+            try { Native.Ioctl(h, Native.FSCTL_DISMOUNT_VOLUME); }
+            finally { UsbIoTrace.End(0); }
             locks.Add(h);
             return locked;
         }
@@ -850,15 +950,25 @@ namespace DiskDuplicator
 
         public void ReleaseLocks()
         {
-            foreach (SafeFileHandle h in locks)
+            UsbIoTrace.Begin("volume unlock and close (" + locks.Count + ")", -1, 0);
+            try
             {
-                try { Native.UnlockVolume(h); } catch (Exception) { }
-                try { h.Dispose(); } catch (Exception) { }
+                foreach (SafeFileHandle h in locks)
+                {
+                    try { Native.UnlockVolume(h); } catch (Exception) { }
+                    try { h.Dispose(); } catch (Exception) { }
+                }
+                locks.Clear();
             }
-            locks.Clear();
+            finally { UsbIoTrace.End(0); }
         }
 
-        public void UpdateProperties() { Native.Ioctl(dev.Handle, Native.IOCTL_DISK_UPDATE_PROPERTIES); }
+        public void UpdateProperties()
+        {
+            UsbIoTrace.Begin("IOCTL_DISK_UPDATE_PROPERTIES", -1, 0);
+            try { Native.Ioctl(dev.Handle, Native.IOCTL_DISK_UPDATE_PROPERTIES); }
+            finally { UsbIoTrace.End(0); }
+        }
 
         /// <summary>
         /// The volume is found strictly by disk number and offset: IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS must show exactly one extent,
@@ -876,16 +986,21 @@ namespace DiskDuplicator
             UsbVolume again = UsbVolumes.Exact(number, offset, length);
             if (again == null || !UsbVolumes.SameName(again.Name, v.Name)) throw new UsbWriteException("volume", L.T("usb.write.err.volmismatch"));
             uint rv;
-            using (vol)
+            UsbIoTrace.Begin("WMI MSFT_Volume.Format of p2", offset, length);
+            try
             {
-                ManagementBaseObject inp = vol.GetMethodParameters("Format");
-                inp["FileSystem"] = "exFAT";
-                inp["FileSystemLabel"] = label;
-                inp["Full"] = false;
-                inp["Force"] = true;
-                using (ManagementBaseObject outp = vol.InvokeMethod("Format", inp, null))
-                    rv = Convert.ToUInt32(outp["ReturnValue"]);
+                using (vol)
+                {
+                    ManagementBaseObject inp = vol.GetMethodParameters("Format");
+                    inp["FileSystem"] = "exFAT";
+                    inp["FileSystemLabel"] = label;
+                    inp["Full"] = false;
+                    inp["Force"] = true;
+                    using (ManagementBaseObject outp = vol.InvokeMethod("Format", inp, null))
+                        rv = Convert.ToUInt32(outp["ReturnValue"]);
+                }
             }
+            finally { UsbIoTrace.End(0); }
             if (rv != 0) throw new UsbWriteException("format", L.F("usb.write.err.format", rv));
             // The file system is visible a moment later.
             Stopwatch sw = Stopwatch.StartNew();
@@ -908,19 +1023,24 @@ namespace DiskDuplicator
             while (true)
             {
                 cancel.ThrowIfCancellationRequested();
-                using (ManagementObjectSearcher q = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT * FROM MSFT_Partition WHERE DiskNumber = " + number + " AND Offset = " + offset)))
-                    foreach (ManagementObject part in q.Get())
-                    {
-                        using (part)
+                UsbIoTrace.Begin("WMI query MSFT_Partition / MSFT_Volume of p2", offset, length);
+                try
+                {
+                    using (ManagementObjectSearcher q = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT * FROM MSFT_Partition WHERE DiskNumber = " + number + " AND Offset = " + offset)))
+                        foreach (ManagementObject part in q.Get())
                         {
-                            if (Convert.ToInt64(part["Size"]) != length) throw new UsbWriteException("volume", L.T("usb.write.err.volmismatch"));
-                            foreach (ManagementObject vol in part.GetRelated("MSFT_Volume"))
+                            using (part)
                             {
-                                if (UsbVolumes.SameName(vol["Path"] as string, volName)) return vol;
-                                vol.Dispose();
+                                if (Convert.ToInt64(part["Size"]) != length) throw new UsbWriteException("volume", L.T("usb.write.err.volmismatch"));
+                                foreach (ManagementObject vol in part.GetRelated("MSFT_Volume"))
+                                {
+                                    if (UsbVolumes.SameName(vol["Path"] as string, volName)) return vol;
+                                    vol.Dispose();
+                                }
                             }
                         }
-                    }
+                }
+                finally { UsbIoTrace.End(0); }
                 if (sw.ElapsedMilliseconds > 30000) throw new UsbWriteException("volume", L.T("usb.write.err.volmismatch"));
                 if (cancel.WaitHandle.WaitOne(500)) cancel.ThrowIfCancellationRequested();
             }
@@ -941,7 +1061,9 @@ namespace DiskDuplicator
             Stopwatch sw = Stopwatch.StartNew();
             while (true)
             {
-                fs = UsbFs.FileSystem(v.Name, out err);
+                UsbIoTrace.Begin("file system query of p2 (" + v.Name + ")", offset, length);
+                try { fs = UsbFs.FileSystem(v.Name, out err); }
+                finally { UsbIoTrace.End(0); }
                 if (fs != null || sw.ElapsedMilliseconds >= 10000) break;
                 if (cancel.WaitHandle.WaitOne(300)) cancel.ThrowIfCancellationRequested();
             }

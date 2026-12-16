@@ -431,7 +431,10 @@ namespace DiskDuplicator
         void CheckEligible(UsbImageSet set)
         {
             int n = spec.Disk.Number;
-            DiskInfo now = spec.RefreshDisk != null ? spec.RefreshDisk() : FindDisk(n);
+            DiskInfo now;
+            UsbIoTrace.Begin("disk list (eligibility check)", -1, 0);
+            try { now = spec.RefreshDisk != null ? spec.RefreshDisk() : FindDisk(n); }
+            finally { UsbIoTrace.End(0); }
             if (now == null) throw new UsbWriteException("disk", L.F("err.diskgone", n));
             if (!DiskIdentity.Matches(spec.Identity, DiskIdentity.Of(now))) throw UsbWriter.IdentityError(n, now);
             UsbPlan.Context ctx = spec.Context != null ? spec.Context(set) : MakeContext(set);
@@ -490,8 +493,10 @@ namespace DiskDuplicator
         void RemoveMarker()
         {
             if (p2 == null) return;
+            UsbIoTrace.Begin("p2 file delete " + UsbStick.Marker, -1, 0);
             try { UsbFs.Delete(UsbFs.Join(Dir, UsbStick.Marker)); }
             catch (Exception ex) { throw new UsbWriteException("copy", L.F("usb.write.err.copy", UsbStick.Marker, ex.Message), ex); }
+            finally { UsbIoTrace.End(0); }
         }
 
         /// <summary>
@@ -549,10 +554,12 @@ namespace DiskDuplicator
         /// <summary>UsbFs.WriteReplace with the errors of the job ("copy", "reparse", cancellation).</summary>
         void WriteFile(string path, byte[] data)
         {
+            UsbIoTrace.Begin("p2 file write, read back and rename " + UsbFs.NameOf(path), -1, data.Length);
             try { UsbFs.WriteReplace(path, data, cancel); }
             catch (OperationCanceledException) { throw; }
             catch (UsbWriteException) { throw; }
             catch (Exception ex) { throw new UsbWriteException("copy", L.F("usb.write.err.copy", UsbFs.NameOf(path), ex.Message), ex); }
+            finally { UsbIoTrace.End(0); }
         }
     }
 

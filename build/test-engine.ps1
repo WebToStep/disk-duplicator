@@ -1792,6 +1792,8 @@ Check 'T-U14 usb-write-selftest: create, update, cancel, refusals, cleanup on a 
 
 # T-U17: the hooks of build\test-usb.ps1 (usb-run command, VHD allowance, pin override): their own checks, and none of their names in the release exe.
 Check 'T-U17 usb-run-selftest: VHD allowance keeps every other rule, pin from the environment, cancel rule' (((Run @('usb-run-selftest','--log',"`"$Dir\ur.log`"")) -eq 0) -and (LogHas "$Dir\ur.log" 'selftest OK'))
+# T-U32: the no-progress watchdog of usb-run on a read that never ends: STALL lines with the stack, the request cancelled, exit 4.
+Check 'T-U32 usb-run-stalltest: watchdog reports the stuck operation and its stack, cancels it, exits with 4' (((Run @('usb-run-stalltest','--log',"`"$Dir\us.log`"")) -eq 4) -and (LogHas "$Dir\us.log" 'STALL last disk or file operation: stalltest') -and (LogHas "$Dir\us.log" 'StallTest') -and (LogHas "$Dir\us.log" 'RESULT Outcome=Stalled'))
 
 # T-S01
 # Clone and restore to a smaller disk. Unit checks: planner (the 477 -> 466 GB case, boundaries, margins, GPT/MBR, blockers, case 4/5),
