@@ -455,3 +455,10 @@
 - **Кандидаты выпуска** (scratch `stage2\t-u29a\out1\release\`): `p1.img.gz` sha256 `cf5150ad…`, `usb-manifest.json` sha256 `c82e08f1…`, `head.bin` прежний. Тестовая флешка `stick.img` — не выпуск.
 - **Замечания:** `dd-stick-setup` берёт первый DDDATA по метке — при двух флешках на загрузке может взять чужую (слабость этапа 1); причины `nodata`/`nopkg` различаются по наличию папки `linux`.
 - **Решение:** APPROVED. Обе задачи слиты: `stage2/platform-layer` → `944bc27`. Этап 2 завершён без T-U29; слияние в ветку плана — после выпуска 2.6.0, как решено ранее.
+
+### 2026-12-17: test-usb.ps1 on VHD (owner), run 1: FAILED 8; T-U31
+
+- Step 6 failed with "invalid parameter": UsbFs.Attributes used FileAttributeTagInfo, which FAT/exFAT do not implement (cause inferred from the code, to be confirmed by run 2).
+- T-U31 (Sonnet, 547913e, fast-forwarded): FileBasicInfo, errors name the call and file. My check: diff read, build -Test 0 warnings. Executor's test-engine: FAILED 1 (flaky P2 overlap).
+- T-S02 button test run 1: Windows could free 4.2 GB, the test needed 5.0 (small volume); the program refused correctly. Target raised to 4096 MB (8dc9820, Haiku).
+- Decision: both wait for the owner's run 2.
