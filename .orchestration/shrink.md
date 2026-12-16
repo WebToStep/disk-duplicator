@@ -56,3 +56,15 @@ Failed: the 4 late-data follow-ups.
 - Possible improvement later: compare the advice with Windows' own limit (Get-PartitionSupportedSize) and say so when Windows cannot shrink that far.
 
 Decision: APPROVED for clone/restore to a smaller disk (core path verified on VHDs by Windows tools). The late-data advice is a known limitation, not a data risk: it only refuses. Merge to main and any release only on the owner's word.
+
+## T-S02: "Shrink C: by N" button (Sonnet, worktree-agent-acc1772eac895439f, commit be2eea4 on main a51ecbe)
+
+- Owner's request (2026-12-16/17): a button that does the shrink from the program. Resize through MSFT_Partition only, after GetSupportedSize and a confirmation dialog.
+- My verification: read VolumeShrink.cs, UiShrink.cs, the Ui.cs diff and test-shrink-button.ps1; build 0 warnings; no volume-shrink hook in the release exe; rendered the button and the dialog (ru); test-engine FAILED: 1 (flaky P2 overlap).
+- Not verified: the real WMI query and resize (needs the admin VHD test).
+- Decision: REVISION_REQUIRED until test-shrink-button.ps1 passes; not merged.
+
+## Plan branch: main 2.5.2 merged (2bf839e)
+
+- Conflicts in Program.cs and test-engine.ps1 (both sides kept). Build OK; test-engine FAILED: 3 (flaky P2 overlap x2, T27).
+- Stage 1 image candidate copied to dist/usb-base-1 (manifest 11ef87c3..., T-U11 b2).
