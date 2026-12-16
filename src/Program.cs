@@ -439,6 +439,8 @@ namespace DiskDuplicator
                 if (cmd == "part-selftest") return PartLayoutTests.Run(log);       // T15: partition layout parser on synthetic images
                 if (cmd == "plan-selftest") return PartPlanTests.Run(log);         // T16: capabilities, planner, Dry Run, Safety on synthetic layouts
                 if (cmd == "pipeline-selftest" && pos.Count == 2) return P2SelfTest.Run(pos[1], log);     // P2
+                if (cmd == "shrink-selftest") return ShrinkTests.Run(log);         // T-S01: planner, tables, runlists, metadata
+                if (cmd == "shrink-info" && pos.Count >= 2) return ShrinkTests.Info(pos[1], pos.Count >= 3 ? long.Parse(pos[2]) : 0, log);     // T-S01
                 if (cmd == "where" && pos.Count == 2)
                 {
                     FileLocation.Where w = FileLocation.DisksOf(pos[1]);

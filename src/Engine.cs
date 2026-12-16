@@ -33,6 +33,92 @@ namespace DiskDuplicator
         public bool FromCli;
     }
 
+    /// <summary>T-S01: what the window and the command line tell before a job to a smaller target (the line, the plan).</summary>
+    internal static class FitCheck
+    {
+        /// <summary>The plan for a disk source and a target of this size (reads the live volumes' bitmaps: an estimate).</summary>
+        public static ShrinkPlan ForDisk(DiskInfo src, long targetSize)
+        {
+            return ShrinkPlanner.Plan(Live(src), targetSize);
+        }
+
+        /// <summary>
+        /// The source as the live disk shows it: the table from the disk, each NTFS volume's used clusters from Windows (its volume
+        /// bitmap). The checks that need a snapshot (clean journal, no hibernation, no bad clusters) are made when the job starts.
+        /// </summary>
+        public static ShrinkSource Live(DiskInfo d)
+        {
+            ShrinkSource s;
+            using (RawDevice dev = RawDevice.OpenRead(@"\\.\PhysicalDrive" + d.Number))
+            {
+                RawDevice dv = dev;
+                s = ShrinkSource.Read(delegate(long off, int count) { byte[] b = new byte[count]; dv.ReadAt(off, b, 0, count); return b; },
+                    delegate(long start) { return delegate(long off, byte[] buf, int len) { throw new IOException("not read"); }; },
+                    dev.Length, dev.SectorSize, delegate(long start) { return "unguarded"; }, null);
+            }
+            foreach (SrcPart p in s.Parts)
+            {
+                VolumeInfo vol = null;
+                foreach (VolumeInfo v in d.Volumes) if (v.Offset == p.Start && v.SingleExtent) vol = v;
+                if (vol == null || !p.Ntfs) continue;
+                p.Name = vol.Letters.Split(' ')[0];
+                using (Microsoft.Win32.SafeHandles.SafeFileHandle h = Native.CreateFileW(vol.Name.TrimEnd('\\'), Native.GENERIC_READ, Native.SHARE_RW, IntPtr.Zero, Native.OPEN_EXISTING, 0, IntPtr.Zero))
+                {
+                    if (h.IsInvalid) continue;
+                    long cs, count;
+                    byte[] bm = DiskSource.GetBitmap(h, out cs, out count);
+                    if (bm == null) continue;
+                    long used = 0, last = -1;
+                    for (long c = 0; c < count; c++)
+                        if ((bm[c >> 3] & (1 << (int)(c & 7))) != 0) { used++; last = c; }
+                    p.Cs = (int)cs; p.Bps = d.SectorSize > 0 ? d.SectorSize : 512; p.Clusters = count; p.Used = used; p.LastUsed = last;
+                    p.Refusal = "";
+                }
+            }
+            return s;
+        }
+
+        /// <summary>The size of the disk in an image (from its header, no password needed); 0 when it cannot be read.</summary>
+        public static long ImageSize(string path)
+        {
+            try
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (ImageReader r = new ImageReader(fs))
+                    return r.Header.DiskSize;
+            }
+            catch (Exception) { return 0; }
+        }
+
+        /// <summary>The metadata and disk size of an image (unlocked with the password); null when it cannot be opened.</summary>
+        public static string ImageMeta(string path, string password, System.Threading.CancellationToken cancel, out long size)
+        {
+            size = 0;
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (ImageReader r = new ImageReader(fs))
+            {
+                size = r.Header.DiskSize;
+                r.Unlock(password, cancel);
+                return r.Metadata;
+            }
+        }
+
+        /// <summary>Logs the plan of a job to a smaller target; throws with the reason when the target is too small.</summary>
+        public static void Report(ShrinkPlan sp, JobContext ctx)
+        {
+            ctx.Log(sp.SizeLine());
+            if (sp.Outcome == ShrinkOutcome.Refused)
+            {
+                DiagLog.Warn("shrink: refused: " + sp.Describe());
+                throw new IOException(sp.Message);
+            }
+            DiagLog.Info("shrink: plan: " + sp.Describe());
+            if (sp.Outcome == ShrinkOutcome.Fit) ctx.Log(L.T("log.shrink.fit"));
+            foreach (PlacedPart p in sp.Parts)
+                if (p.Shrunk) ctx.Log(L.F("log.shrink.part", p.P.Short, Fmt.Size(p.P.Length), Fmt.Size(p.NewLength)));
+        }
+    }
+
     internal sealed class JobContext
     {
         CancellationToken cancel;
@@ -49,6 +135,8 @@ namespace DiskDuplicator
         public volatile int Phase;      // 0 copying, 1 reading the target back; Report restarts from 0 in phase 1
         /// <summary>Personal details met during the job (volume labels and host name from an image, disks opened); only used to clean error reports.</summary>
         public readonly ReportSecrets Secrets = new ReportSecrets();
+        /// <summary>T-S01: the metadata of the image being restored, once it is unlocked (the plan for a smaller target needs it).</summary>
+        public string ImageMeta;
         long done, total;
         public long Done { get { return Volatile.Read(ref done); } }
         public long Total { get { return Volatile.Read(ref total); } }
@@ -202,6 +290,35 @@ namespace DiskDuplicator
             return OpenTarget(spec, required, sectorSize, false, ctx);
         }
 
+        /// <summary>
+        /// T-S01: the size of the target before it is opened: a disk as the list shows it; a file target is as big as its source
+        /// (test builds: DDUP_TEST_TARGET_SIZE makes it a "disk" of that size).
+        /// </summary>
+        static long TargetSize(JobSpec spec, long sourceSize)
+        {
+            if (IsDisk(spec.Target)) return CheckTargetDisk(spec).Size;
+#if VERIFYTEST
+            long t;
+            string v = Environment.GetEnvironmentVariable("DDUP_TEST_TARGET_SIZE");
+            if (!string.IsNullOrEmpty(v) && long.TryParse(v, out t) && t > 0) return t;
+#endif
+            return sourceSize;
+        }
+
+        /// <summary>T-S01: opens a target for the plan of a smaller target (null: as before).</summary>
+        static DiskTarget OpenTarget(JobSpec spec, long required, int sectorSize, JobContext ctx, ShrinkPlan sp)
+        {
+            if (sp == null) return OpenTarget(spec, required, sectorSize, false, ctx);
+            DiskTarget t = OpenTarget(spec, sp.TargetSize, sectorSize, false, ctx);
+            try
+            {
+                if (t.Length != sp.TargetSize) throw new IOException(L.F("err.shrink.mismatch", "the target is " + t.Length + " bytes, the plan was made for " + sp.TargetSize));
+                t.SetShrink(sp);
+                return t;
+            }
+            catch { t.Dispose(); throw; }
+        }
+
         /// <summary>As above. resume (T22): the target holds an unfinished rescue copy whose data stays (its layout is not deleted).</summary>
         internal static DiskTarget OpenTarget(JobSpec spec, long required, int sectorSize, bool resume, JobContext ctx)
         {
@@ -302,7 +419,12 @@ namespace DiskDuplicator
                 case JobMode.Backup:
                     LogSpace(spec, ctx);
                     using (DiskSource src = OpenSource(spec, ctx))
+                    {
+                        // T-S01: the layout and the used space of the NTFS volumes go into the image, so that it can be restored to a smaller disk.
+                        try { src.Metadata += ShrinkSource.Of(src).ToMeta(); }
+                        catch (Exception ex) { DiagLog.Warn("shrink: the layout of the source could not be read for the image: " + ex.Message); }
                         Engine.Backup(src, spec.Target, spec.Password, spec.Compress, spec, ctx);
+                    }
                     break;
                 case JobMode.Clone:
                     // T22: resuming compares the change markers of the source volumes as they are before this run's snapshots.
@@ -311,17 +433,41 @@ namespace DiskDuplicator
                     {
                         if (spec.Resume) RescueRun.Resume(spec, src, markers, ctx);
                         else
-                            using (DiskTarget dst = OpenTarget(spec, src.Length, IsDisk(spec.Source) ? src.SectorSize : 0, ctx))
+                        {
+                            // T-S01: a smaller target: the plan from the source as it is read (its snapshots), before the target is touched.
+                            long size = TargetSize(spec, src.Length);
+                            ShrinkPlan sp = null;
+                            if (size < src.Length)
+                            {
+                                sp = ShrinkPlanner.Plan(ShrinkSource.Of(src), size);
+                                FitCheck.Report(sp, ctx);
+                            }
+                            using (DiskTarget dst = OpenTarget(spec, src.Length, IsDisk(spec.Source) ? src.SectorSize : 0, ctx, sp))
                             {
                                 if (spec.VerifyWrite) dst.EnableVerify();
                                 Engine.Clone(src, dst, spec, ctx);
                             }
+                        }
                     }
                     break;
                 case JobMode.Restore:
                     // The image's sector size is read here, as Engine.Restore passes only the size to the target opener. An unreadable
                     // header gives -1; the restore then fails on that header before it would open the target.
                     int imageSector = DiskIdentity.ImageSectorSize(spec.Source);
+                    // T-S01: a target smaller than the image's disk: the plan is made (and a refusal given) before anything else.
+                    ShrinkPlan early = null;
+                    if (spec.Mode == JobMode.Restore)
+                    {
+                        long isize = FitCheck.ImageSize(spec.Source);
+                        long tsize = isize > 0 ? TargetSize(spec, isize) : 0;
+                        if (isize > 0 && tsize < isize)
+                        {
+                            string meta = null;
+                            try { meta = FitCheck.ImageMeta(spec.Source, spec.Password, ctx.Cancel, out isize); }
+                            catch (Exception) { isize = 0; }        // the restore below reports a damaged image or a wrong password itself
+                            if (isize > 0) { early = ShrinkPlanner.ForImage(meta, isize, tsize); FitCheck.Report(early, ctx); }
+                        }
+                    }
                     if (spec.CheckFirst)
                     {
                         // T11: the target is erased as soon as it is opened, so a damaged or incomplete image must be found before
@@ -335,7 +481,15 @@ namespace DiskDuplicator
                     }
                     Engine.Restore(spec.Source, spec.Password, delegate(long size)
                     {
-                        DiskTarget dst = OpenTarget(spec, size, imageSector, ctx);
+                        ShrinkPlan sp = null;
+                        long tsize = TargetSize(spec, size);
+                        if (tsize < size)
+                        {
+                            sp = ShrinkPlanner.ForImage(ctx.ImageMeta, size, tsize);
+                            if (early == null) FitCheck.Report(sp, ctx);
+                            else if (sp.Outcome == ShrinkOutcome.Refused) throw new IOException(sp.Message);
+                        }
+                        DiskTarget dst = OpenTarget(spec, size, imageSector, ctx, sp);
                         if (spec.VerifyWrite) dst.EnableVerify();
                         return dst;
                     }, ctx);
@@ -769,7 +923,7 @@ namespace DiskDuplicator
             long total = (size + ChunkSize - 1) / ChunkSize;
             long skipped = 0, reached = 0;      // reached: chunks done at least once (a reconnect goes back)
             int reconnects = 0;
-            bool canRescue = spec != null && src.RescueCapable;
+            bool canRescue = spec != null && src.RescueCapable && !dst.Shrinking;
             byte[] head = null;                 // the first chunk as read, kept for rescue mode
             if (canRescue) src.StopAtMedia = true;
             StageTimes perf = ctx.Perf;
@@ -919,6 +1073,7 @@ namespace DiskDuplicator
                 ctx.Perf.Begin();
                 ctx.Report(0, size);
                 foreach (string line in ImageInfo.Describe(r, ctx.Secrets)) ctx.Log(line);
+                ctx.ImageMeta = r.Metadata;
 
                 DiskTarget dst = openTarget != null ? openTarget(size) : null;
                 try

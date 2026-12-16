@@ -1699,6 +1699,23 @@ namespace DiskDuplicator
         /// <summary>The volumes of the source disk as it was opened (none for a file).</summary>
         public List<VolumeInfo> Volumes { get { return new List<VolumeInfo>(vols); } }
 
+        /// <summary>T-S01: whole sectors of the disk itself (never a snapshot): the partition table and the first sector of a partition.</summary>
+        public byte[] ReadRaw(long offset, int count)
+        {
+            byte[] b = new byte[count];
+            disk.ReadAt(offset, b, 0, count);
+            return b;
+        }
+
+        /// <summary>T-S01: the volume that starts here is read from a snapshot or under a lock (a file source: always).</summary>
+        public bool Guarded(long start)
+        {
+            if (DiskNumber < 0) return true;
+            foreach (Region r in regions)
+                if (r.Start == start && (r.Dev != null || r.Lock != null)) return true;
+            return false;
+        }
+
         /// <summary>
         /// A stopped rescue copy: deletes the snapshots now (nothing is read any more), so the change markers saved with the map
         /// are taken after the snapshots stopped writing to the volumes. Never throws.
@@ -2031,7 +2048,7 @@ namespace DiskDuplicator
             return plan;
         }
 
-        static byte[] MakeGpt(byte[] first, int len, int S, byte[] ent, byte[] diskGuid, long T, int entSectors, long lastUsable, int headerSize, out byte[] backup)
+        internal static byte[] MakeGpt(byte[] first, int len, int S, byte[] ent, byte[] diskGuid, long T, int entSectors, long lastUsable, int headerSize, out byte[] backup)
         {
             byte[] f = new byte[len];
             Buffer.BlockCopy(first, 0, f, 0, len);
@@ -2286,7 +2303,8 @@ namespace DiskDuplicator
                 Buffer.BlockCopy(buf, 0, first, 0, len);
                 firstLen = len;
                 headLen = len;
-                if (!again && Length > sourceSize && !noPlan)
+                if (!again && shrink != null) plan = ShrinkTable.Build(first, len, dev.SectorSize, shrink, Length);
+                else if (!again && Length > sourceSize && !noPlan)
                 {
                     plan = PartitionPlan.Build(first, len, dev.SectorSize, sourceSize, Length, grow);
                     if (plan != null && plan.FinalFirst == null) { if (grow) log(L.T("log.grow.none")); plan = null; }
@@ -2331,6 +2349,58 @@ namespace DiskDuplicator
             long end = BitConverter.ToInt64(b, S + 72) * S + (long)BitConverter.ToInt32(b, S + 80) * BitConverter.ToInt32(b, S + 84);
             if (end <= S * 2 || end >= len) return len;
             return (int)((end + S - 1) / S * S);
+        }
+
+        // T-S01: the target is smaller than the source; the plan says where the partitions go and which NTFS volumes shrink.
+        ShrinkPlan shrink;
+        List<VolPatch> fixes;       // the NTFS changes written after the data (disk offsets), read back when verifying
+
+        /// <summary>T-S01: the target gets the layout of this plan (a target smaller than its source). Before the first write.</summary>
+        public void SetShrink(ShrinkPlan p) { shrink = p; deferFirst = true; if (log == null) log = delegate(string s) { DiagLog.Info(s); }; }
+
+        /// <summary>T-S01: a smaller target: no rescue mode (its writes in any order are not planned for a moved layout).</summary>
+        public bool Shrinking { get { return shrink != null; } }
+
+        /// <summary>Reads target bytes at any offset (whole sectors are read around it).</summary>
+        byte[] ReadAny(long off, int len)
+        {
+            int A = Math.Max(512, dev.SectorSize);
+            long a = off / A * A, e = (off + len + A - 1) / A * A;
+            byte[] b = new byte[e - a];
+            try { dev.ReadAt(a, b, 0, b.Length); }
+            catch (Win32Exception ex) { throw DiskIOException.Make(true, title, a, ex); }
+            if (a == off && b.Length == len) return b;
+            byte[] r = new byte[len];
+            Buffer.BlockCopy(b, (int)(off - a), r, 0, len);
+            return r;
+        }
+
+        /// <summary>Writes target bytes at any offset (whole sectors: read, changed, written back).</summary>
+        void WriteAny(long off, byte[] data)
+        {
+            int A = Math.Max(512, dev.SectorSize);
+            long a = off / A * A, e = (off + data.Length + A - 1) / A * A;
+            byte[] b = a == off && e - a == data.Length ? (byte[])data.Clone() : ReadAny(a, (int)(e - a));
+            Buffer.BlockCopy(data, 0, b, (int)(off - a), data.Length);
+            WriteDev(a, b, 0, b.Length);
+        }
+
+        /// <summary>T-S01: the NTFS changes of the shrunk (and moved) volumes, once every chunk is written and before the table goes live.</summary>
+        void ApplyShrinkFixes()
+        {
+            fixes = ShrinkFix.Patches(shrink, ReadAny, dev.SectorSize, log);
+            foreach (VolPatch x in fixes)
+            {
+                WriteAny(x.Offset, x.Data);
+                // The held-back first chunk is written after this: what lies in it must carry the change as well.
+                if (plan != null && plan.FinalFirst != null && x.Offset < plan.FinalFirst.Length)
+                {
+                    int n = (int)Math.Min(x.Data.Length, plan.FinalFirst.Length - x.Offset);
+                    Buffer.BlockCopy(x.Data, 0, plan.FinalFirst, (int)x.Offset, n);
+                }
+            }
+            dev.Flush();
+            DiagLog.Info("shrink: " + fixes.Count + " NTFS changes written");
         }
 
         /// <summary>Turns on read-back verification. Must be called before the first write.</summary>
@@ -2548,6 +2618,7 @@ namespace DiskDuplicator
                 foreach (DiskInfo d in DiskEnumerator.List())
                     if (d.Number == diskNumber) LockVolumes(d);
             }
+            if (shrink != null) ApplyShrinkFixes();
             // After the file system was extended only the table itself is rewritten: on small disks the first chunk
             // also holds the start of the first partition, whose boot sector has just been updated.
             WriteTable(plan.FinalFirst, plan.FinalBackup, plan.TempFirst != null ? plan.TableLength : headLen);
@@ -2588,6 +2659,15 @@ namespace DiskDuplicator
             Complete();
             if (headBytes > 0) { WriteCheck.Compare(dev, 0, head, headBytes); done += headBytes; ctx.Report(done, total); }
             if (backup != null) { WriteCheck.Compare(dev, plan.BackupOffset, backup, backup.Length); done += backup.Length; }
+            if (fixes != null)
+                foreach (VolPatch x in fixes)
+                {
+                    // T-S01: the NTFS changes, as written after the data was read back.
+                    byte[] got = ReadAny(x.Offset, x.Data.Length);
+                    for (int k = 0; k < got.Length; k++)
+                        if (got[k] != x.Data[k]) throw new IOException(L.F("err.verifywrite", x.Offset + k));
+                    done += got.Length;
+                }
             ctx.Report(done, total);
             ctx.Log(L.F("log.writeverified", Fmt.Size(done)));
         }
@@ -2668,7 +2748,8 @@ namespace DiskDuplicator
             Buffer.BlockCopy(head, 0, first, 0, len);
             firstLen = len;
             headLen = len;
-            if (!again && Length > sourceSize && !noPlan)
+            if (!again && shrink != null) plan = ShrinkTable.Build(first, len, dev.SectorSize, shrink, Length);
+            else if (!again && Length > sourceSize && !noPlan)
             {
                 plan = PartitionPlan.Build(first, len, dev.SectorSize, sourceSize, Length, grow);
                 if (plan != null && plan.FinalFirst == null) { if (grow) log(L.T("log.grow.none")); plan = null; }
