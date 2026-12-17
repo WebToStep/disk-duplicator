@@ -1935,6 +1935,27 @@ namespace DiskDuplicator
         public long DropFrom = -1;                  // source bytes from here on are not written, except those inside a move
         public bool NothingToGrow;
 
+        /// <summary>
+        /// One step of writing source bytes from offset (below stop): returns where the step ends; delta: the shift of the step,
+        /// drop: the step is not written. Each step ends at the drop point and at every boundary of a move, so a step lies wholly
+        /// inside one move or outside all of them, whatever the order of the moves; a move overrides the drop.
+        /// </summary>
+        public long Step(long offset, long stop, out long delta, out bool drop)
+        {
+            delta = 0; drop = false;
+            if (DropFrom >= 0)
+            {
+                if (offset >= DropFrom) drop = true;
+                else if (stop > DropFrom) stop = DropFrom;
+            }
+            foreach (long[] m in Moves)
+            {
+                if (offset >= m[0] && offset < m[1]) { delta = m[2]; drop = false; if (stop > m[1]) stop = m[1]; break; }
+                if (m[0] > offset && m[0] < stop) stop = m[0];
+            }
+            return stop;
+        }
+
         static readonly byte[] BasicData = new Guid("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7").ToByteArray();
         static readonly uint[] CrcTable = MakeCrcTable();
 
@@ -2418,21 +2439,7 @@ namespace DiskDuplicator
             {
                 long delta = 0, stop = offset + len;
                 bool drop = false;
-                if (plan != null)
-                {
-                    if (plan.DropFrom >= 0)
-                    {
-                        if (offset >= plan.DropFrom) drop = true;
-                        else if (stop > plan.DropFrom) stop = plan.DropFrom;
-                    }
-                    // Each step ends at the drop point and at every boundary of a move, so a step lies wholly inside one move
-                    // or outside all of them, whatever the order of the moves; a move overrides the drop.
-                    foreach (long[] m in plan.Moves)
-                    {
-                        if (offset >= m[0] && offset < m[1]) { delta = m[2]; drop = false; if (stop > m[1]) stop = m[1]; break; }
-                        if (m[0] > offset && m[0] < stop) stop = m[0];
-                    }
-                }
+                if (plan != null) stop = plan.Step(offset, stop, out delta, out drop);
                 int n = (int)(stop - offset);
                 if (!drop)
                 {

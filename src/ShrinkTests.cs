@@ -386,6 +386,157 @@ namespace DiskDuplicator
             catch (Exception e) { Expect("MBR table built", false, e.Message); }
         }
 
+        // ---- T-S03: what the copy writes where, with unallocated gaps in the source ----
+
+        /// <summary>
+        /// Runs the whole source through the plan in 1 MiB chunks as the engine does (PartitionPlan.Step, as DiskTarget.Put) and checks
+        /// every write: nothing at or past the target's end (nor on its backup GPT), partition bytes exactly at their new place, gap
+        /// bytes never on a partition's new place. Returns null when all holds; gapBytes: source bytes between or after the partitions
+        /// (not the head before the first one) that were written.
+        /// </summary>
+        static string CopyMap(ShrinkPlan sp, PartitionPlan pp, out long gapBytes)
+        {
+            gapBytes = 0;
+            ShrinkSource s = sp.Source;
+            long end = pp.FinalBackup != null ? pp.BackupOffset : sp.TargetSize;
+            long[] got = new long[sp.Parts.Count];
+            for (long off = 0; off < s.DiskSize; off += MiB)
+            {
+                long o = off, stop = Math.Min(off + MiB, s.DiskSize);
+                while (o < stop)
+                {
+                    long delta; bool drop;
+                    long e = pp.Step(o, stop, out delta, out drop);
+                    if (e <= o) return "no progress at " + o;
+                    // A step is uniform (one shift, or dropped): for the accounting below it is cut at every partition boundary.
+                    foreach (SrcPart q in s.Parts)
+                    {
+                        if (q.Start > o && q.Start < e) e = q.Start;
+                        if (q.End > o && q.End < e) e = q.End;
+                    }
+                    if (!drop)
+                    {
+                        long dst = o + delta, n = e - o;
+                        if (dst < 0 || dst + n > end) return "write of source " + o + " lands at " + dst + "+" + n + ", the target ends at " + end;
+                        PlacedPart own = null;
+                        foreach (PlacedPart p in sp.Parts) if (o >= p.P.Start && o < p.P.End) own = p;
+                        if (own != null)
+                        {
+                            if (e > own.P.End) return "a step crosses the end of #" + own.P.Index;
+                            if (e > own.P.Start + own.NewLength) return "source " + o + " written past the new length of #" + own.P.Index;
+                            if (dst != o - own.P.Start + own.NewStart) return "source " + o + " of #" + own.P.Index + " lands at " + dst;
+                            got[sp.Parts.IndexOf(own)] += n;
+                        }
+                        else
+                        {
+                            if (o >= sp.Parts[0].P.Start) gapBytes += n;       // the head of the disk is not a gap
+                            foreach (PlacedPart p in sp.Parts)
+                                if (dst < p.NewStart + p.NewLength && dst + n > p.NewStart) return "gap at source " + o + " written over #" + p.P.Index + " at " + dst;
+                        }
+                    }
+                    o = e;
+                }
+            }
+            for (int i = 0; i < sp.Parts.Count; i++)
+            {
+                PlacedPart p = sp.Parts[i];
+                if (got[i] != Math.Min(p.P.Length, p.NewLength)) return "#" + p.P.Index + ": " + got[i] + " bytes written, " + Math.Min(p.P.Length, p.NewLength) + " expected";
+            }
+            return null;
+        }
+
+        /// <summary>Builds the table of the source's own partitions (GPT) and the copy plan for the target, or returns the error.</summary>
+        static PartitionPlan GapTable(ShrinkSource s, ShrinkPlan sp, long target, out string err)
+        {
+            err = null;
+            long[][] parts = new long[s.Parts.Count][];
+            Guid[] types = new Guid[s.Parts.Count];
+            for (int i = 0; i < s.Parts.Count; i++)
+            {
+                parts[i] = new long[] { s.Parts[i].Start, s.Parts[i].Length };
+                types[i] = PartLayout.GuidBasicData;
+            }
+            byte[] bk;
+            byte[] head = GptHead(s.DiskSize, parts, types, out bk);
+            try { return ShrinkTable.Build(head, head.Length, S, sp, target); }
+            catch (Exception e) { err = e.Message; return null; }
+        }
+
+        static void Gaps()
+        {
+            // The owner's VHD (T-S03): 8 GiB, C: shrunk by Windows, then ~4 GiB unallocated, recovery near the end; target 4 GiB.
+            // The recovery partition moves right behind C:, into what was the gap; the gap itself lies past the target's end.
+            long size = 8L * GiB, target = 4L * GiB;
+            ShrinkSource a = Src(TableStyle.Gpt, size);
+            Part(a, 1, MiB, 100 * MiB, "FAT32", -1, -1);
+            Part(a, 2, 101 * MiB, 16 * MiB, "MSR", -1, -1);
+            Part(a, 3, 122683392, 3473932288L, "NTFS", 1500 * MiB, 2 * GiB).Name = "C:";
+            Part(a, 4, 7958691840L, 630194176, "NTFS", 500 * MiB, 580 * MiB);
+            ShrinkPlan ap = ShrinkPlanner.Plan(a, target);
+            Expect("gap before a moved partition: plan as in the owner's log (#4 7958691840 -> 3596615680, others stay)", ap.Outcome == ShrinkOutcome.Shrink && Sane(ap) == null &&
+                ap.Parts.Count == 4 && ap.Parts[3].NewStart == 3596615680L && !ap.Parts[2].Moved && !ap.Parts[2].Shrunk && !ap.Parts[1].Moved, ap.Describe());
+            string err;
+            PartitionPlan app = GapTable(a, ap, target, out err);
+            Expect("gap before a moved partition: table built", app != null, err);
+            if (app != null)
+            {
+                long gap;
+                string bad = CopyMap(ap, app, out gap);
+                Expect("gap before a moved partition: 1:1 copy stops at the end of C:", app.DropFrom == 3596615680L, app.DropFrom.ToString());
+                Expect("gap before a moved partition: nothing past the end, recovery intact at its new place", bad == null, bad);
+                Expect("gap before a moved partition: no byte of the gap written", gap == 0, gap.ToString());
+            }
+
+            // A gap after a moved partition: C: keeps its place; then a gap, the recovery partition, a second gap, a data partition,
+            // the unallocated tail. Both move down behind C:; neither gap is copied.
+            ShrinkSource b = Src(TableStyle.Gpt, size);
+            Part(b, 1, MiB, 100 * MiB, "FAT32", -1, -1);
+            Part(b, 2, 101 * MiB, 16 * MiB, "MSR", -1, -1);
+            Part(b, 3, 117 * MiB, 3000 * MiB, "NTFS", 1000 * MiB, 1500 * MiB).Name = "C:";
+            Part(b, 4, 3617 * MiB, 600 * MiB, "NTFS", 400 * MiB, 500 * MiB);
+            Part(b, 5, 6265 * MiB, 200 * MiB, "FAT32", -1, -1);
+            long tb = 5L * GiB;
+            ShrinkPlan bp = ShrinkPlanner.Plan(b, tb);
+            Expect("gap after a moved partition: plan moves #4 and #5, C: stays", bp.Outcome == ShrinkOutcome.Shrink && Sane(bp) == null && bp.Parts.Count == 5 &&
+                !bp.Parts[2].Moved && !bp.Parts[2].Shrunk && bp.Parts[3].NewStart == 3117 * MiB && bp.Parts[4].NewStart == 3717 * MiB, bp.Describe());
+            PartitionPlan bpp = GapTable(b, bp, tb, out err);
+            Expect("gap after a moved partition: table built", bpp != null, err);
+            if (bpp != null)
+            {
+                long gap;
+                string bad = CopyMap(bp, bpp, out gap);
+                Expect("gap after a moved partition: every write inside the target, partitions where planned", bad == null, bad);
+                Expect("gap after a moved partition: no byte of either gap written", gap == 0 && bpp.DropFrom == 3117 * MiB, gap + " " + bpp.DropFrom);
+            }
+
+            // A gap that fits below the end: an alignment gap of 64 KiB between EFI and MSR, before anything changes. The planner
+            // packs every partition after the first one, so only a gap that alignment keeps (MSR stays at its MiB boundary) is left;
+            // it is copied where it is (1:1, below every moved partition). C: shrinks; the gap after it is not copied.
+            ShrinkSource c = Src(TableStyle.Gpt, size);
+            Part(c, 1, MiB, 100 * MiB - 64 * 1024, "FAT32", -1, -1);
+            Part(c, 2, 101 * MiB, 16 * MiB, "MSR", -1, -1);
+            Part(c, 3, 117 * MiB, 6000 * MiB, "NTFS", 1000 * MiB, 1500 * MiB).Name = "C:";
+            Part(c, 4, 7000 * MiB, 600 * MiB, "NTFS", 400 * MiB, 500 * MiB);
+            long tc = 4L * GiB;
+            ShrinkPlan cp = ShrinkPlanner.Plan(c, tc);
+            Expect("gap below the end: plan shrinks C:, moves #4", cp.Outcome == ShrinkOutcome.Shrink && Sane(cp) == null && cp.Parts[2].Shrunk && cp.Parts[3].Moved && !cp.Parts[1].Moved, cp.Describe());
+            PartitionPlan cpp = GapTable(c, cp, tc, out err);
+            Expect("gap below the end: table built", cpp != null, err);
+            if (cpp != null)
+            {
+                long gap;
+                string bad = CopyMap(cp, cpp, out gap);
+                Expect("gap below the end: every write inside the target, partitions where planned", bad == null, bad);
+                Expect("gap below the end: the alignment gap before MSR copied as it is, nothing after the MSR", cpp.DropFrom == 117 * MiB && gap == 64 * 1024, gap + " " + cpp.DropFrom);
+            }
+
+            // The same through an image's metadata (restore): the same plan and the same copy.
+            ShrinkPlan im = ShrinkPlanner.ForImage("model=x\n" + a.ToMeta(), a.DiskSize, target);
+            PartitionPlan ipp = im.Outcome == ShrinkOutcome.Shrink ? GapTable(a, im, target, out err) : null;
+            long ig;
+            Expect("gap, restore from an image: same plan, same copy", ipp != null && im.Describe() == ap.Describe() && ipp.DropFrom == 3596615680L && CopyMap(im, ipp, out ig) == null && ig == 0, im.Describe());
+        }
+
         static void Records()
         {
             List<NtfsRun> runs = new List<NtfsRun>();
@@ -434,6 +585,7 @@ namespace DiskDuplicator
                 Button();
                 Layouts();
                 Tables();
+                Gaps();
                 Records();
             }
             catch (Exception e) { Expect("no exception", false, e.ToString()); }
