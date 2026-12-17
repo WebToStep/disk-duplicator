@@ -4,6 +4,8 @@
 #   make-ntfs.sh <dir> gpt   EFI (FAT), MSR, NTFS "C:" with files, NTFS recovery with a file; 202 MiB
 #   make-ntfs.sh <dir> mbr   NTFS "C:" with files, NTFS recovery (type 0x27) with a file; 154 MiB
 #   make-ntfs.sh <dir> tail  as gpt, but the only big file of C: lies at the end of the volume (most of C: is free)
+#   make-ntfs.sh <dir> gap   as gpt, but C: is 80 MiB of its 128 MiB slot (as after a shrink in Windows): 48 MiB unallocated,
+#                            filled with random junk, lie between C: and the recovery partition (T-S03)
 # Writes <dir>/<kind>.img and <dir>/<kind>.sha (sha256 and NTFS path of every file, per partition number).
 set -e
 dir=$1; kind=$2
@@ -28,9 +30,11 @@ if [ "$kind" = mbr ]; then
     dd if=r.vol of=mbr.img bs=$M seek=129 conv=notrunc status=none
 else
     truncate -s $((202 * M)) "$kind.img"
-    printf 'label: gpt\nunit: sectors\nstart=2048, size=65536, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B\nstart=67584, size=32768, type=E3C9E316-0B5C-4DB8-817D-F92DF00215AE\nstart=100352, size=262144, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\nstart=362496, size=49152, type=DE94BBA4-06D1-4D40-A16A-BFD50179D6AC, attrs="RequiredPartition GUID:63"\n' | sfdisk -q "$kind.img"
+    cmib=128
+    if [ "$kind" = gap ]; then cmib=80; fi
+    printf 'label: gpt\nunit: sectors\nstart=2048, size=65536, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B\nstart=67584, size=32768, type=E3C9E316-0B5C-4DB8-817D-F92DF00215AE\nstart=100352, size=%d, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\nstart=362496, size=49152, type=DE94BBA4-06D1-4D40-A16A-BFD50179D6AC, attrs="RequiredPartition GUID:63"\n' $((cmib * 2048)) | sfdisk -q "$kind.img"
     rm -f efi.vol; truncate -s $((32 * M)) efi.vol; mkfs.vfat -F 16 -n EFI efi.vol > /dev/null
-    mkvol c.vol 128 SYSTEM 100352
+    mkvol c.vol $cmib SYSTEM 100352
     if [ "$kind" = tail ]; then
         # Fill the volume, add one file behind it, then empty the filler: little data, but it ends near the end of the volume.
         i=0; while [ $i -lt 23 ]; do head -c $((4 * M)) /dev/urandom > /tmp/f.bin; ntfscp -f -q c.vol /tmp/f.bin "fill$i.bin" > /dev/null; i=$((i + 1)); done
@@ -45,6 +49,8 @@ else
     dd if=efi.vol of="$kind.img" bs=$M seek=1 conv=notrunc status=none
     dd if=c.vol of="$kind.img" bs=$M seek=49 conv=notrunc status=none
     dd if=r.vol of="$kind.img" bs=$M seek=177 conv=notrunc status=none
+    # The unallocated gap behind the shorter C: holds junk, as the freed end of a volume does.
+    if [ "$kind" = gap ]; then head -c $((48 * M)) /dev/urandom > /tmp/junk.bin; dd if=/tmp/junk.bin of="$kind.img" bs=$M seek=129 conv=notrunc status=none; rm -f /tmp/junk.bin; fi
 fi
 rm -f c.vol r.vol efi.vol /tmp/put.bin /tmp/f.bin
 echo "made $kind.img"

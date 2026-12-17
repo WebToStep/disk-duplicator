@@ -3,8 +3,10 @@
 # Flow: (1) a target below the data is refused; (2) a probe target of 1 GB is refused with "too small" and the program's own
 # "at least N needed" line; (3) clone and restore to N + a little really shrink C: and move the recovery partition behind it;
 # (4) a copy of the source with data near the end of C: is refused with an exact "shrink by at least n MB" advice; C: is shrunk
-# in Windows by n MB and the clone then works; (5) an equal-size clone copies as before.
-# VHD space: 8 GB source + one target of 1 GB, N, or about 5 GB at a time + one image, far below 20 GB.
+# in Windows by n MB and the clone then works; (5) an equal-size clone copies as before; (6, T-S03) C: is shrunk by 1 GB more in
+# Windows, leaving an unallocated gap before the recovery partition, and cloned to a target that holds C: and the recovery
+# partition but not the gap: success, files identical, recovery directly after C:, chkdsk clean.
+# VHD space: 8 GB source + one target (at most about 7 GB) at a time + one image, below 20 GB.
 # Exit code 2: not run as administrator (nothing was touched).
 #   powershell -NoProfile -ExecutionPolicy Bypass -File build\test-shrink.ps1 -Dir <empty folder> -Exe <path to DiskDuplicator.exe>
 # Results: <Dir>\shrink-test.log, one PASS/FAIL line per check and "FAILED: <n>" at the end.
@@ -244,6 +246,31 @@ try {
         Inspect 'late data:' $want $src $t2MB $false
     }
     else { Detach $a }
+
+    # ---------- T-S03: an unallocated gap between C: and the recovery partition ----------
+    # C: is shrunk by 1 GB in Windows: 1 GB of unallocated space (with whatever C: held there) lies before the recovery partition.
+    # The target holds C: as it is and the recovery partition right behind it, a little more, so the gap of the source reaches
+    # past the target's end: it must not be copied. Nothing shrinks; the recovery partition moves down behind C:.
+    $ns = Attach $a $SrcMB
+    $p = Get-Partition -DiskNumber $ns -PartitionNumber $part.PartitionNumber
+    Resize-Partition -DiskNumber $ns -PartitionNumber $part.PartitionNumber -Size ($p.Size - 1GB)
+    Start-Sleep 2
+    $p = Get-Partition -DiskNumber $ns -PartitionNumber $part.PartitionNumber
+    $src.DataSize = $p.Size
+    $tl = Get-Partition -DiskNumber $ns | Where-Object { $_.GptType -eq $Recovery } | Select-Object -First 1
+    $dl = $p.DriveLetter
+    if (-not $dl) { $p | Add-PartitionAccessPath -AssignDriveLetter; Start-Sleep 2; $dl = (Get-Partition -DiskNumber $ns -PartitionNumber $part.PartitionNumber).DriveLetter }
+    $want = Hashes "$($dl):\"
+    $gapMB = [math]::Round(($tl.Offset - ($p.Offset + $p.Size)) / 1MB)
+    $t3MB = [int]([math]::Ceiling((($p.Offset + $p.Size + $tl.Size) / 1MB + 16) / 16) * 16)
+    Log "      C: shrunk in Windows by 1 GB to $([math]::Round($src.DataSize / 1MB)) MB; gap of $gapMB MB before the recovery partition at $($tl.Offset); target $t3MB MB"
+    if ($gapMB -lt 1000 -or $t3MB * 1MB -ge $tl.Offset + $tl.Size) { throw "the gap case is not set up: gap $gapMB MB, target $t3MB MB" }
+    New-Vhd $b $t3MB; $nd = Attach $b $t3MB
+    $r = Run @('clone', "disk:$ns", "disk:$nd", '--yes', '--verify-write', '--lang', 'en', '--log', "`"$Dir\s9.log`"")
+    Keep 's9' "$Dir\s9.log"
+    Check "gap before the recovery partition: clone to $t3MB MB works, write verified" (($r -eq 0) -and (LogText "$Dir\s9.log").Contains('Write verified:'))
+    Detach $b; Detach $a
+    Inspect 'gap:' $want $src $t3MB $false
 }
 catch { Log "EXCEPTION: $($_.Exception.Message)  @ $($_.InvocationInfo.ScriptLineNumber)"; $fail++ }
 finally {
