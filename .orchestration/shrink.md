@@ -68,3 +68,10 @@ Decision: APPROVED for clone/restore to a smaller disk (core path verified on VH
 
 - Conflicts in Program.cs and test-engine.ps1 (both sides kept). Build OK; test-engine FAILED: 3 (flaky P2 overlap x2, T27).
 - Stage 1 image candidate copied to dist/usb-base-1 (manifest 11ef87c3..., T-U11 b2).
+
+## VHD test run 3 of T-S02 (owner, 2026-12-17 03:08) and T-S03
+
+- The shrink button's own path works on a real VHD: Windows resized the volume (7473 -> 3313 MB), files identical, chkdsk clean.
+- The clone after it failed: Win32 27 at 4 GiB. Cause: the 1:1 copy up to the first changed partition also copied the unallocated gap (left by the Windows shrink) before a moved recovery partition (past the target end, and over its new place).
+- T-S03 (Opus, be6e485 on main a51ecbe): gaps are not copied; a plan reaching past the target is refused; tests with the exact layout, ntfs-3g gap image, and a gap case in test-shrink.ps1.
+- Integrated: worktree-agent-a4f2bd462458575c4 = T-S02 + T-S02b + T-S03 (3d7dccb). Build 0 warnings; test-engine on the merge: see the next line.
