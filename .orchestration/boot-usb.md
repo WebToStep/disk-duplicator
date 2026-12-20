@@ -470,3 +470,12 @@
 - T-U32 (Opus, 9d0a217, fast-forwarded): cause of the hang NOT found (suspected WriteFile or FlushFileBuffers on the VHD disk). Test build got a no-progress watchdog (STALL report, exit 4). p1 is now judged against the image (known Windows writes accepted).
 - My check: stat and test-usb.ps1 diff read, build -Test and release 0 warnings, no hook names in the release exe. Executor's test-engine: FAILED 3 (flaky P2 overlap).
 - Open: the hang blocks the 2.6.0 release until run 3 explains it.
+
+## VHD run 3 (owner, 2026-12-20) and T-U33
+
+- create failed at step 7 (verify): Windows wrote to the mounted p1 between the partition table and the read-back (811 bytes of known FAT32 changes).
+- The run stood still for over an hour in step 11 (usb-run updatesystem): most likely the console paused by a QuickEdit selection (the hook wrote to the console before the log file). Not confirmed on the machine.
+- T-U33 (Opus, 83e9aaf): create reads p1 and the gap back before the partition table; an update is refused when p1 cannot be locked; usb-run writes the log file first and the console from a queue; test-usb.ps1 turns QuickEdit off.
+- Accepted and fast-forwarded. build -Test 0 warnings; usb-selftest, usb-run-selftest, usb-write-selftest OK; test-engine FAILED: 3 (P2 overlap timing only), NTFS part skipped (Docker not available).
+- Not run: the admin VHD test on this build.
+- The 4 "late data" FAILs of test-shrink.ps1 in the same run: Windows did not shrink the small volume (known limit); the script does not check that the resize happened (follow-up).
