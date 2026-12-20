@@ -483,3 +483,12 @@
 - Image release published 2026-12-20 (owner: "Опубликовать образ"): https://github.com/WebToStep/disk-duplicator/releases/tag/base-1 (not marked Latest; v2.5.3 stays Latest). Downloaded copies match: manifest 11ef87c3..., head cf24c332..., p1.img.gz c6f8aedd... Next: put the manifest hash into UsbFetch.DefaultPin. The release notes promise the build recipe (image/) in the repository with 2.6.0.
 - Trial build 2.6.0 (2026-12-20): base-1 manifest hash pinned in UsbFetch.DefaultPin, version 2.6.0. build 0 warnings; test-engine FAILED: 0; usb self-tests OK; the program's own download of base-1 from GitHub passed its checks. dist/DiskDuplicator.exe SHA-256 7b651070c2306b6ec1b7a1b4a6d17ad89c2771a54487334ac2706668b7521203. Not merged, not released. Next: owner tests a real stick (UEFI + Secure Boot, old BIOS).
 - Release 2.6.0: owner's words "выкати на прод сразу" (2026-12-20), before the real-stick test. Said so in README and release notes.
+
+## T-U34: download survives an outage (2.6.1)
+
+- Trigger: owner's 2.6.0 run stopped at step 2, "github.com" not resolved.
+- Executor (Sonnet, 803f35c): network failures retried about 5 minutes without a new byte; partial data kept and continued with Range (also after a restart, at most 7 days); 404 and the like, hash mismatch and disk errors fail at once; version 2.6.1.
+- My check: diff read (UsbFetch partial claim, hard link and reparse checks, job cleanup). build -Test 0 warnings; usb-selftest, usb-run-selftest, usb-fetch-selftest, usb-write-selftest exit 0; test-engine FAILED: 0. Accepted, fast-forwarded on the plan branch. main not changed, not released.
+- Not verified: a real outage, the waiting state on screen, an elevated run.
+- Minor: the stop dialog says the download is kept also with the user's own files (nothing is downloaded there) and on a FAT32 temp volume (nothing is kept).
+- Follow-up seen by the executor, not reproduced by me: under low free memory a backup and a clone --resume-changed logged OutOfMemoryException and never exited.
