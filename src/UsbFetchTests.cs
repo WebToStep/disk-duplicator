@@ -58,6 +58,8 @@ namespace DiskDuplicator
             public int TruncateOpens;       // the first so many opens end cleanly, early
             public bool AlwaysFail;         // every open fails right away
             public int DelayMs;             // pause per read
+            public Func<bool> Down;         // true: the network is gone (every open fails)
+            public bool IgnoreRange;        // answers every request with the whole file
             public Dictionary<string, long> FlipAt = new Dictionary<string, long>();      // file name -> index of a byte to damage
             public Action<string, long> OnBytes;                                          // file name, bytes delivered in all by this open
 
@@ -65,15 +67,18 @@ namespace DiskDuplicator
             {
                 string name = url.Substring(url.LastIndexOf('/') + 1);
                 lock (Opens) Opens.Add(name + "@" + offset);
-                if (AlwaysFail) throw new IOException("refused");
+                if (AlwaysFail || (Down != null && Down())) throw new IOException("cannot resolve 'github.com'");
                 byte[] data;
-                if (!Files.TryGetValue(name, out data)) throw new IOException("404");
+                if (!Files.TryGetValue(name, out data)) throw UsbFetchException.Http(name, 404);
                 if (offset > data.Length) throw new IOException("416");
                 int dropAfter = 0;
                 if (DropOpens > 0) { DropOpens--; dropAfter = DropAfter; }
                 int limit = data.Length;
                 if (TruncateOpens > 0) { TruncateOpens--; limit = (int)Math.Min(data.Length, offset + 250000); }
-                return new FakeStream(this, name, data, (int)offset, limit, dropAfter, ct);
+                if (!IgnoreRange) return new FakeStream(this, name, data, (int)offset, limit, dropAfter, ct);
+                Stream whole = new FakeStream(this, name, data, 0, limit, dropAfter, ct);
+                if (offset > 0) UsbHttpTransport.Position(whole, false, null, offset, ct);
+                return whole;
             }
         }
 
@@ -163,9 +168,50 @@ namespace DiskDuplicator
         static UsbFetchOptions Opts(Data d, Fake f)
         {
             UsbFetchOptions o = new UsbFetchOptions();
-            o.Pin = d.Pin; o.Transport = f; o.RetryDelayMs = delegate { return 0; }; o.MaxAttempts = 6;
+            o.Pin = d.Pin; o.Transport = f; o.RetryDelayMs = delegate { return 0; };
             return o;
         }
+
+        /// <summary>Options with a clock of their own: every pause moves it by the real pause length, without waiting.</summary>
+        sealed class Time { public long Now; public int Pauses; public int Longest; }
+
+        static UsbFetchOptions Timed(Data d, Fake f, Time time)
+        {
+            UsbFetchOptions o = Opts(d, f);
+            o.Clock = delegate { return time.Now; };
+            o.RetryDelayMs = delegate(int n) { int ms = DefaultDelay(n); time.Now += ms; time.Pauses++; time.Longest = Math.Max(time.Longest, ms); return 0; };
+            return o;
+        }
+
+        /// <summary>A download that is cancelled after bytes of p1: its folder stays with head.bin and a part of p1.</summary>
+        static string Interrupted(Data d, string baseDir, int bytes)
+        {
+            Fake f = MakeFake(d);
+            CancellationTokenSource cts = new CancellationTokenSource();
+            f.OnBytes = delegate(string name, long n) { if (name == "p1.img.gz" && n >= bytes) cts.Cancel(); };
+            UsbFetchOptions o = Opts(d, f); o.Cancel = cts.Token;
+            string[] before = UsbDirs(baseDir);
+            try { Download(o, baseDir); }
+            catch (OperationCanceledException) { }
+            foreach (string dir in UsbDirs(baseDir)) if (Array.IndexOf(before, dir) < 0) return dir;
+            return null;
+        }
+
+        static long[] Offsets(Fake f, string name)
+        {
+            List<long> l = new List<long>();
+            foreach (string op in f.Opens) if (op.StartsWith(name + "@", StringComparison.Ordinal)) l.Add(long.Parse(op.Substring(name.Length + 1)));
+            return l.ToArray();
+        }
+
+        static bool Are(long[] a, params long[] b)
+        {
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+            return true;
+        }
+
+        static void Scrap(string baseDir) { UsbTemp.CleanupStale(baseDir, null, null); }
 
         static string[] UsbDirs(string baseDir)
         {
@@ -190,6 +236,9 @@ namespace DiskDuplicator
                 TManifest(d);
                 TDownload(d, work);
                 TCancel(d, work);
+                TOutage(d, work);
+                TResume(d, work);
+                TPlanted(d, work);
                 TOffline(d, work);
                 TTemp(work);
                 TRaw(d, work);
@@ -329,13 +378,16 @@ namespace DiskDuplicator
             Expect("slow transport: a speed is reported", maxSpeed > 0 && FileSha(s.P1Path) == d.GzSha);
             s.Dispose();
 
-            // the network never works: bounded attempts, error, nothing left
-            f = MakeFake(d); f.AlwaysFail = true; o = Opts(d, f); o.MaxAttempts = 3;
+            // the network never works: bounded time, error, nothing left
+            f = MakeFake(d); f.AlwaysFail = true; Time time = new Time(); o = Timed(d, f, time);
             baseDir = Path.Combine(work, "dead");
-            Expect("no connection: gives up after the attempts, error is localized", Throws(delegate { Download(o, baseDir); }, "net", null) && f.Opens.Count == 3);
-            Expect("cleanup after a network error", UsbDirs(baseDir).Length == 0);
-            f = MakeFake(d); f.Files.Remove("head.bin"); o = Opts(d, f); o.MaxAttempts = 2;
-            Expect("missing remote file is an error", Throws(delegate { Download(o, baseDir); }, "net", null) && UsbDirs(baseDir).Length == 0);
+            Expect("no connection: gives up after about five minutes of capped pauses, error is localized",
+                   Throws(delegate { Download(o, baseDir); }, "net", null) && time.Now >= DefaultRetryWindowMs && time.Now <= DefaultRetryWindowMs + 30000 &&
+                   time.Longest == 15000 && f.Opens.Count == time.Pauses + 1);
+            Expect("cleanup after a network error with nothing downloaded", UsbDirs(baseDir).Length == 0);
+            f = MakeFake(d); f.Files.Remove("head.bin"); time = new Time(); o = Timed(d, f, time);
+            Expect("a missing remote file (404) fails at once, without a pause", Throws(delegate { Download(o, baseDir); }, "net", null) &&
+                   time.Pauses == 0 && Offsets(f, "head.bin").Length == 1 && UsbDirs(baseDir).Length == 0);
 
             // corrupted bytes
             f = MakeFake(d); f.FlipAt["p1.img.gz"] = 777777; o = Opts(d, f);
@@ -385,7 +437,8 @@ namespace DiskDuplicator
             f.OnBytes = delegate(string name, long n) { if (name == "p1.img.gz" && n > 200000) cts.Cancel(); };
             UsbFetchOptions o = Opts(d, f); o.Cancel = cts.Token;
             Expect("cancel during the download: cancelled", ThrowsCancel(delegate { Download(o, baseDir); }));
-            Expect("cleanup after cancel: no folder, no files", UsbDirs(baseDir).Length == 0);
+            Expect("after a cancel the downloaded bytes stay, unlocked", UsbDirs(baseDir).Length == 1 && UsbTemp.HasResumable(new string[] { baseDir }, "base-1"));
+            Scrap(baseDir);
 
             // cancelled while waiting before a retry
             f = MakeFake(d); f.DropAfter = 50000; f.DropOpens = 100;
@@ -394,12 +447,232 @@ namespace DiskDuplicator
             ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(300); cts.Cancel(); });
             Stopwatch sw = Stopwatch.StartNew();
             Expect("cancel in the pause before a retry: returns at once", ThrowsCancel(delegate { Download(o, baseDir); }) && sw.ElapsedMilliseconds < 10000);
-            Expect("cleanup after cancel in a pause", UsbDirs(baseDir).Length == 0);
+            Expect("after a cancel in a pause one folder stays", UsbDirs(baseDir).Length == 1);
+            Scrap(baseDir);
 
             // cancel before anything
             cts = new CancellationTokenSource(); cts.Cancel();
             o = Opts(d, MakeFake(d)); o.Cancel = cts.Token;
             Expect("already cancelled: nothing is created", ThrowsCancel(delegate { Download(o, baseDir); }) && UsbDirs(baseDir).Length == 0);
+        }
+
+        static void TOutage(Data d, string work)
+        {
+            // an outage of four minutes in the middle of p1: waited out, continued where it stopped
+            string baseDir = Path.Combine(work, "outage");
+            Fake f = MakeFake(d); Time time = new Time();
+            bool dropped = false;
+            f.Down = delegate { return dropped && time.Now < 4 * 60000; };
+            UsbFetchOptions o = Timed(d, f, time);
+            List<bool> waits = new List<bool>(); o.NetworkWait = waits.Add;
+            List<string> lines = new List<string>(); o.Log = lines.Add;
+            f.OnBytes = delegate(string name, long n) { if (name == "p1.img.gz" && n >= 300000 && !dropped) { dropped = true; throw new IOException("connection reset"); } };
+            UsbImageSet s = null;
+            Expect("outage of four minutes: survived, the result is exact", NoThrow(delegate { s = Download(o, baseDir); }) && s != null && FileSha(s.P1Path) == d.GzSha && time.Now >= 4 * 60000);
+            long[] p1 = Offsets(f, "p1.img.gz");
+            Expect("outage: every new request asks for the rest only", p1.Length > 10 && p1[0] == 0 && p1[1] > 0 && p1[p1.Length - 1] == p1[1]);
+            Expect("outage: the caller is told that it waits, and that it goes on", waits.FindAll(delegate(bool w) { return w; }).Count > 10 && !waits[waits.Count - 1]);
+            Expect("outage: the log says that the network is awaited", lines.Contains(L.F("usb.fetch.log.wait", 5)));
+            if (s != null) s.Dispose();
+
+            // longer than the limit: fails, the bytes stay; a second run (a new program start) continues from them
+            baseDir = Path.Combine(work, "outage2");
+            f = MakeFake(d); time = new Time(); dropped = false;
+            f.OnBytes = delegate(string name, long n) { if (name == "p1.img.gz" && n >= 300000 && !dropped) { dropped = true; throw new IOException("connection reset"); } };
+            f.Down = delegate { return dropped; };
+            o = Timed(d, f, time);
+            Expect("outage past the limit: error after about five minutes", Throws(delegate { Download(o, baseDir); }, "net", null) && time.Now >= DefaultRetryWindowMs);
+            string[] dirs = UsbDirs(baseDir);
+            string part = dirs.Length == 1 ? Path.Combine(dirs[0], "p1.img.gz.part") : null;
+            long have = part != null && File.Exists(part) ? new FileInfo(part).Length : 0;
+            Expect("outage past the limit: head.bin and the part of p1 are kept", have > 0 && have < d.Gz.Length && File.Exists(Path.Combine(dirs[0], "head.bin")));
+            f = MakeFake(d); o = Opts(d, f);
+            s = Download(o, baseDir);
+            Expect("second run: head is not downloaded again, p1 continues at the kept length", Offsets(f, "head.bin").Length == 0 && Are(Offsets(f, "p1.img.gz"), have) &&
+                   FileSha(s.P1Path) == d.GzSha && FileSha(s.HeadPath) == d.HeadSha);
+            Expect("second run: the old folder is gone, one folder in use", UsbDirs(baseDir).Length == 1 && !Directory.Exists(dirs[0]));
+            s.Dispose();
+            Expect("after success nothing is left", UsbDirs(baseDir).Length == 0);
+        }
+
+        static void TResume(Data d, string work)
+        {
+            string baseDir = Path.Combine(work, "res");
+            string dir = Interrupted(d, baseDir, 300000);
+            long have = new FileInfo(Path.Combine(dir, "p1.img.gz.part")).Length;
+
+            // a server that ignores Range
+            Fake f = MakeFake(d); f.IgnoreRange = true;
+            UsbImageSet s = Download(Opts(d, f), baseDir);
+            Expect("server ignores Range: the bytes already there are skipped, the result is exact", Are(Offsets(f, "p1.img.gz"), have) && FileSha(s.P1Path) == d.GzSha);
+            s.Dispose();
+            Expect("partial answers must start where asked", NoThrow(delegate { UsbHttpTransport.Position(Stream.Null, true, "bytes 7-9/10", 7, CancellationToken.None); }) &&
+                   IoFails(delegate { UsbHttpTransport.Position(Stream.Null, true, "bytes 0-9/10", 7, CancellationToken.None); }));
+            Expect("HTTP statuses: 404 and 410 are final, 429 and 503 are retried", UsbHttpTransport.Hopeless(404) && UsbHttpTransport.Hopeless(410) &&
+                   !UsbHttpTransport.Hopeless(429) && !UsbHttpTransport.Hopeless(503) && !UsbHttpTransport.Hopeless(0));
+
+            // a damaged partial file: discarded, downloaded once more
+            dir = Interrupted(d, baseDir, 300000);
+            Flip(Path.Combine(dir, "p1.img.gz.part"), 1000);
+            have = new FileInfo(Path.Combine(dir, "p1.img.gz.part")).Length;
+            f = MakeFake(d);
+            s = Download(Opts(d, f), baseDir);
+            Expect("damaged partial file: discarded and downloaded again from the start", Are(Offsets(f, "p1.img.gz"), have, 0) && FileSha(s.P1Path) == d.GzSha);
+            s.Dispose();
+
+            // and only once: a server with wrong bytes does not loop
+            dir = Interrupted(d, baseDir, 300000);
+            have = new FileInfo(Path.Combine(dir, "p1.img.gz.part")).Length;
+            f = MakeFake(d); f.Files["p1.img.gz"] = new byte[d.Gz.Length];
+            Expect("wrong after the second download too: verify error, not for ever", Throws(delegate { Download(Opts(d, f), baseDir); }, "verify", null) &&
+                   Are(Offsets(f, "p1.img.gz"), have, 0) && UsbDirs(baseDir).Length == 0);
+
+            // a complete but damaged file (kept after a failed job)
+            dir = Interrupted(d, baseDir, 300000);
+            File.Delete(Path.Combine(dir, "p1.img.gz.part"));
+            File.WriteAllBytes(Path.Combine(dir, "p1.img.gz"), new byte[d.Gz.Length]);
+            f = MakeFake(d);
+            s = Download(Opts(d, f), baseDir);
+            Expect("a damaged complete file is replaced by one new download", Are(Offsets(f, "p1.img.gz"), 0) && FileSha(s.P1Path) == d.GzSha);
+            s.Dispose();
+
+            // complete files: no request for them
+            dir = Interrupted(d, baseDir, 300000);
+            File.Delete(Path.Combine(dir, "p1.img.gz.part"));
+            File.WriteAllBytes(Path.Combine(dir, "p1.img.gz"), d.Gz);
+            f = MakeFake(d);
+            s = Download(Opts(d, f), baseDir);
+            Expect("complete kept files are checked and used without downloading them", Are(Offsets(f, "p1.img.gz")) && Offsets(f, "head.bin").Length == 0 && FileSha(s.P1Path) == d.GzSha);
+            s.Dispose();
+
+            // the data of another base folder (the one chosen earlier)
+            string elsewhere = Path.Combine(work, "res-elsewhere");
+            dir = Interrupted(d, elsewhere, 300000);
+            have = new FileInfo(Path.Combine(dir, "p1.img.gz.part")).Length;
+            f = MakeFake(d); UsbFetchOptions o = Opts(d, f); o.ResumeBases = new string[] { elsewhere };
+            s = Download(o, baseDir);
+            Expect("data in a further base folder is taken over", Are(Offsets(f, "p1.img.gz"), have) && UsbDirs(elsewhere).Length == 0 && UsbDirs(baseDir).Length == 1);
+            s.Dispose();
+
+            // space: continuing needs no more than the larger of the two halves (here: less than a fresh download)
+            dir = Interrupted(d, baseDir, 300000);
+            have = new FileInfo(Path.Combine(dir, "head.bin")).Length + new FileInfo(Path.Combine(dir, "p1.img.gz.part")).Length;
+            o = Opts(d, MakeFake(d)); long need = 0;
+            o.FreeSpace = delegate { return 1000; };
+            try { Download(o, baseDir); }
+            catch (UsbFetchException ex) { need = ex.Need; }
+            Expect("space: the need of a continued download, and the kept data stays", need == Math.Max(have, HeadSize + d.Gz.Length - have) + SpaceMargin && Directory.Exists(dir));
+
+            // cleanup: the current release is kept, another tag or age is not
+            Expect("startup cleanup keeps fresh data of the pinned release", UsbTemp.CleanupStale(baseDir, null) == 0 && Directory.Exists(dir));
+            Age(dir, 6);
+            Expect("cleanup: six days old is kept", UsbTemp.CleanupStale(baseDir, null) == 0 && Directory.Exists(dir));
+            Age(dir, 8);
+            f = MakeFake(d);
+            Expect("cleanup: older than seven days is not continued and is removed", !UsbTemp.HasResumable(new string[] { baseDir }, "base-1") &&
+                   UsbTemp.CleanupStale(baseDir, null) == 1 && !Directory.Exists(dir));
+            dir = Interrupted(d, baseDir, 300000);
+            Expect("cleanup: data of another release tag is removed", UsbPartial.Claim(new string[] { baseDir }, "base-2", new string[] { "head.bin", "p1.img.gz" }, null) == null &&
+                   UsbTemp.CleanupStale(baseDir, null, "base-2") == 1 && !Directory.Exists(dir));
+
+            // two instances
+            dir = Interrupted(d, baseDir, 300000);
+            string[] names = new string[] { "head.bin", "p1.img.gz" };
+            using (UsbPartial first = UsbPartial.Claim(new string[] { baseDir }, "base-1", names, null))
+            {
+                Expect("two instances: the data is claimed by one only", first != null && UsbPartial.Claim(new string[] { baseDir }, "base-1", names, null) == null);
+                Expect("claimed data is not cleaned away", UsbTemp.CleanupStale(baseDir, null, null) == 0 && Directory.Exists(dir));
+                f = MakeFake(d);
+                s = Download(Opts(d, f), baseDir);
+                Expect("the other instance downloads on its own", Are(Offsets(f, "p1.img.gz"), 0) && FileSha(s.P1Path) == d.GzSha);
+                s.Dispose();
+            }
+            Scrap(baseDir);
+        }
+
+        static void TPlanted(Data d, string work)
+        {
+            string baseDir = Path.Combine(work, "planted");
+            string[] names = new string[] { "head.bin", "p1.img.gz" };
+            string outside = Path.Combine(work, "planted-outside"); Directory.CreateDirectory(outside);
+            string secret = Path.Combine(outside, "secret.bin");
+            byte[] content = new byte[5000]; new Random(9).NextBytes(content);
+            File.WriteAllBytes(secret, content);
+
+            // a hard link in the place of the partial file
+            string dir = Interrupted(d, baseDir, 300000);
+            string part = Path.Combine(dir, "p1.img.gz.part");
+            File.Delete(part);
+            Cmd("mklink /H \"" + part + "\" \"" + secret + "\"");
+            Expect("planted: a hard link could be made for the test", File.Exists(part) && new FileInfo(part).Length == content.Length);
+            Fake f = MakeFake(d); UsbFetchOptions o = Opts(d, f);
+            List<string> lines = new List<string>(); o.Log = lines.Add;
+            UsbImageSet s = Download(o, baseDir);
+            Expect("planted: a hard link is not read or written through", Are(Offsets(f, "p1.img.gz"), 0) && FileSha(s.P1Path) == d.GzSha &&
+                   FileSha(secret) == Sha256Hex(content) && lines.Contains(L.F("usb.fetch.log.unusable", "p1.img.gz.part")));
+            s.Dispose();
+
+            // a junction in the place of the partial file
+            dir = Interrupted(d, baseDir, 300000);
+            part = Path.Combine(dir, "p1.img.gz.part");
+            File.Delete(part);
+            MakeJunction(part, outside);
+            f = MakeFake(d);
+            s = Download(Opts(d, f), baseDir);
+            Expect("planted: a reparse point in the place of the file is not followed", Are(Offsets(f, "p1.img.gz"), 0) && FileSha(s.P1Path) == d.GzSha && FileSha(secret) == Sha256Hex(content));
+            s.Dispose();
+
+            // a junction in the place of a folder, pointing at something that looks like kept data
+            string fake = Path.Combine(outside, "looks"); Directory.CreateDirectory(fake);
+            File.WriteAllText(Path.Combine(fake, "release"), "base-1"); File.WriteAllText(Path.Combine(fake, "lock"), ""); File.WriteAllBytes(Path.Combine(fake, "p1.img.gz"), content);
+            MakeJunction(Path.Combine(UsbTemp.RootOf(baseDir), "usb-0link"), fake);
+            Expect("planted: a junction as a folder is not continued", UsbPartial.Claim(new string[] { baseDir }, "base-1", names, null) == null);
+
+            // a folder somebody else made: inherited permissions
+            string loose = Path.Combine(UsbTemp.RootOf(baseDir), "usb-0loose"); Directory.CreateDirectory(loose);
+            File.WriteAllText(Path.Combine(loose, "release"), "base-1"); File.WriteAllText(Path.Combine(loose, "lock"), ""); File.WriteAllBytes(Path.Combine(loose, "p1.img.gz"), content);
+            Expect("planted: a folder without the protected DACL is not continued", UsbPartial.Claim(new string[] { baseDir }, "base-1", names, null) == null);
+            Scrap(baseDir);
+            Expect("planted: cleanup removes the link and the folder, not their targets", UsbDirs(baseDir).Length == 0 && File.Exists(Path.Combine(fake, "p1.img.gz")) && FileSha(secret) == Sha256Hex(content));
+
+            // another account
+            dir = Interrupted(d, baseDir, 300000);
+            UsbTemp.TestOwnerOf = delegate { return new SecurityIdentifier("S-1-5-21-1-2-3-1001"); };
+            try { Expect("planted: a folder of another account is not continued", UsbPartial.Claim(new string[] { baseDir }, "base-1", names, null) == null); }
+            finally { UsbTemp.TestOwnerOf = null; }
+            Scrap(baseDir);
+
+            // something in the way of the files of the run: an error at once, and it stays as it was
+            UsbTemp t = UsbTemp.Create(baseDir);
+            UsbManifest m = VerifyManifest(d.ManifestBytes, d.Pin);
+            File.WriteAllText(Path.Combine(t.Dir, "head.bin.part"), "mine");
+            f = MakeFake(d); Time time = new Time(); o = Timed(d, f, time);
+            Expect("planted: an unexpected file under the download name is not written over (disk error, no retry)",
+                   Throws(delegate { DownloadFiles(o, m, t); }, "disk", null) && time.Pauses == 0 && f.Opens.Count == 0 && File.ReadAllText(Path.Combine(t.Dir, "head.bin.part")) == "mine");
+            t.Dispose();
+            Expect("a full disk is reported as missing space", UsbFetchException.Disk("x", new IOException("full", unchecked((int)0x80070070))).Code == "space" &&
+                   UsbFetchException.Disk("x", new IOException("bad", unchecked((int)0x8007001D))).Code == "disk");
+        }
+
+        static bool IoFails(Action a)
+        {
+            try { a(); }
+            catch (IOException) { return true; }
+            return false;
+        }
+
+        static void Flip(string path, long at)
+        {
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.ReadWrite))
+            {
+                fs.Position = at; int b = fs.ReadByte(); fs.Position = at; fs.WriteByte((byte)(b ^ 0x5A));
+            }
+        }
+
+        static void Age(string dir, int days)
+        {
+            DateTime then = DateTime.UtcNow.AddDays(-days);
+            foreach (string p in Directory.GetFiles(dir)) File.SetLastWriteTimeUtc(p, then);
         }
 
         static void TOffline(Data d, string work)
@@ -454,9 +727,11 @@ namespace DiskDuplicator
             File.SetAttributes(pp, FileAttributes.Normal);
         }
 
-        static void MakeJunction(string link, string target)
+        static void MakeJunction(string link, string target) { Cmd("mklink /J \"" + link + "\" \"" + target + "\""); }
+
+        static void Cmd(string command)
         {
-            ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", "/c mklink /J \"" + link + "\" \"" + target + "\"");
+            ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", "/c " + command);
             psi.CreateNoWindow = true; psi.UseShellExecute = false; psi.RedirectStandardOutput = true;
             using (Process p = Process.Start(psi)) { p.StandardOutput.ReadToEnd(); p.WaitForExit(); }
         }

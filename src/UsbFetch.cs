@@ -28,7 +28,7 @@ namespace DiskDuplicator
     /// <summary>An error with a code the caller can act on. The message is already localized.</summary>
     internal sealed class UsbFetchException : IOException
     {
-        /// <summary>pin, manifest, minapp, space, verify, net, url, offline.missing, offline.verify, raw, unsafe.</summary>
+        /// <summary>pin, manifest, minapp, space, disk, verify, net, url, offline.missing, offline.verify, raw, unsafe.</summary>
         public readonly string Code;
         /// <summary>For manifest: what is wrong (json, format, base, roles, name, size, hash, minapp).</summary>
         public readonly string Detail;
@@ -52,6 +52,16 @@ namespace DiskDuplicator
         }
         public static UsbFetchException Verify(string name) { return new UsbFetchException("verify", null, L.F("usb.fetch.err.verify", name), 0, 0); }
         public static UsbFetchException Net(string name, string why) { return new UsbFetchException("net", null, L.F("usb.fetch.err.net", name, why), 0, 0); }
+        /// <summary>An HTTP answer that asking again cannot change (404 and the like).</summary>
+        public static UsbFetchException Http(string name, int status) { return Net(name, "HTTP " + status); }
+        /// <summary>The download cannot be stored: "space" when the disk is full, otherwise "disk". Never retried.</summary>
+        public static UsbFetchException Disk(string name, Exception ex)
+        {
+            int e = Marshal.GetHRForException(ex) & 0xFFFF;
+            if (ex is UsbFsException) e = ((UsbFsException)ex).Error;
+            bool full = e == 112 || e == 39;           // ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL
+            return new UsbFetchException(full ? "space" : "disk", null, L.F("usb.fetch.err.disk", name, ex.Message), 0, 0);
+        }
         public static UsbFetchException Url() { return new UsbFetchException("url", null, L.T("usb.fetch.err.url"), 0, 0); }
         public static UsbFetchException Missing(string name) { return new UsbFetchException("offline.missing", null, L.F("usb.fetch.err.offline.missing", name), 0, 0); }
         public static UsbFetchException OfflineVerify(string name) { return new UsbFetchException("offline.verify", null, L.F("usb.fetch.err.offline.verify", name), 0, 0); }
@@ -105,8 +115,14 @@ namespace DiskDuplicator
         public Func<string, long> FreeSpace = UsbFetch.FreeBytes;
         /// <summary>The pause (ms) before the retry that follows the n-th failure in a row (1, 2, ...).</summary>
         public Func<int, int> RetryDelayMs = UsbFetch.DefaultDelay;
-        /// <summary>Failures in a row (without a single new byte) after which the download is given up.</summary>
-        public int MaxAttempts = 6;
+        /// <summary>T-U34: how long network failures are retried without a single new byte before the download is given up.</summary>
+        public long RetryWindowMs = UsbFetch.DefaultRetryWindowMs;
+        /// <summary>A monotonic clock in milliseconds (the self-test moves its own).</summary>
+        public Func<long> Clock = UsbFetch.MonotonicMs;
+        /// <summary>True when the program starts to wait for the network, false when data arrives again.</summary>
+        public Action<bool> NetworkWait;
+        /// <summary>Further base folders (null entry: %TEMP%) that are searched for the data of an earlier attempt.</summary>
+        public string[] ResumeBases;
     }
 
     /// <summary>The files of a system image that are ready to use. Disposing removes the temporary folder, if there is one.</summary>
@@ -117,6 +133,8 @@ namespace DiskDuplicator
         /// <summary>True when the files are in a temporary folder of the program; false for the user's own files, which are never touched.</summary>
         public bool IsTemporary { get { return owned != null; } }
         internal UsbTemp owned;
+        /// <summary>T-U34: true: Dispose leaves the downloaded files for the next attempt instead of removing them.</summary>
+        public bool Keep;
         /// <summary>
         /// T-U19: head.bin and p1.img.gz held open from their check until the write ends (FileShare.Read: nobody can change, rename or
         /// delete them meanwhile). The checks hash the bytes through these handles, and the writer reads them from here.
@@ -136,7 +154,8 @@ namespace DiskDuplicator
         {
             Release();
             UsbTemp t = owned;
-            if (t != null) t.Dispose();
+            if (t == null) return;
+            if (Keep) t.Keep(); else t.Dispose();
         }
     }
 
@@ -172,7 +191,10 @@ namespace DiskDuplicator
             using (SHA256 sha = SHA256.Create()) return Hex(sha.ComputeHash(data));
         }
 
-        public static int DefaultDelay(int failure) { return Math.Min(30000, 1000 << Math.Min(failure - 1, 5)); }
+        public const long DefaultRetryWindowMs = 5 * 60 * 1000;
+        public static int DefaultDelay(int failure) { return Math.Min(15000, 1000 << Math.Min(failure - 1, 4)); }
+        static readonly Stopwatch Uptime = Stopwatch.StartNew();
+        public static long MonotonicMs() { return Uptime.ElapsedMilliseconds; }
 
         public static long NeededBytes(UsbManifest m) { return m.Head.Size + m.P1.Size + SpaceMargin; }
 
@@ -187,7 +209,11 @@ namespace DiskDuplicator
         /// <summary>Throws a "space" error (with Need and Free) when the volume of the folder cannot hold the download.</summary>
         public static void CheckSpace(string folder, UsbManifest m, Func<string, long> freeSpace)
         {
-            long need = NeededBytes(m);
+            CheckSpace(folder, NeededBytes(m), freeSpace);
+        }
+
+        static void CheckSpace(string folder, long need, Func<string, long> freeSpace)
+        {
             long free = (freeSpace ?? FreeBytes)(folder);
             if (free >= 0 && free < need) throw UsbFetchException.Space(need, free);
         }
@@ -238,7 +264,8 @@ namespace DiskDuplicator
         static bool GoodName(string n)
         {
             return n != null && NameRe.IsMatch(n) && n.IndexOf("..", StringComparison.Ordinal) < 0 && !n.EndsWith(".", StringComparison.Ordinal) &&
-                   !ReservedRe.IsMatch(n) && Path.GetFileName(n) == n;
+                   !ReservedRe.IsMatch(n) && Path.GetFileName(n) == n &&
+                   !string.Equals(n, UsbTemp.LockName, StringComparison.OrdinalIgnoreCase) && !string.Equals(n, UsbTemp.MarkerName, StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>Parses and checks a manifest (format 1). Throws a "manifest" error naming what is wrong, or "minapp".</summary>
@@ -340,25 +367,40 @@ namespace DiskDuplicator
             if (ms > 0 && o.Cancel.WaitHandle.WaitOne(ms)) throw new OperationCanceledException(o.Cancel);
         }
 
-        /// <summary>Repeats an attempt after failures with a growing pause. progress() tells how much has been got so far: new bytes reset the count.</summary>
+        static void Waiting(UsbFetchOptions o, bool on) { if (o.NetworkWait != null) o.NetworkWait(on); }
+
+        /// <summary>
+        /// Repeats an attempt after network failures with a growing, capped pause, until RetryWindowMs pass without anything new
+        /// (progress() tells how much has been got so far: new bytes start the window again). UsbFetchException is never retried.
+        /// </summary>
         static void WithRetry(UsbFetchOptions o, string name, Func<long> progress, Action attempt)
         {
             int failures = 0;
+            long since = 0;
             while (true)
             {
                 o.Cancel.ThrowIfCancellationRequested();
                 long before = progress();
-                try { attempt(); return; }
+                try
+                {
+                    attempt();
+                    if (failures > 0) Waiting(o, false);
+                    return;
+                }
                 catch (UsbFetchException) { throw; }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception ex)
                 {
                     if (o.Cancel.IsCancellationRequested) throw new OperationCanceledException(o.Cancel);
                     if (progress() > before) failures = 0;
+                    long now = o.Clock();
+                    if (failures == 0) since = now;
                     failures++;
-                    if (failures >= o.MaxAttempts) throw UsbFetchException.Net(name, ex.Message);
+                    if (now - since >= o.RetryWindowMs) throw UsbFetchException.Net(name, ex.Message);
                     int delay = o.RetryDelayMs != null ? o.RetryDelayMs(failures) : 0;
-                    Say(o, L.F("usb.fetch.log.retry", name, Math.Max(1, (delay + 500) / 1000), failures + 1, o.MaxAttempts));
+                    if (failures == 1) Say(o, L.F("usb.fetch.log.wait", Math.Max(1, o.RetryWindowMs / 60000)));
+                    Say(o, L.F("usb.fetch.log.retry", name, Math.Max(1, (delay + 500) / 1000), ex.Message));
+                    Waiting(o, true);
                     Wait(o, delay);
                 }
             }
@@ -388,73 +430,132 @@ namespace DiskDuplicator
             return VerifyManifest(data, o.Pin);
         }
 
-        static long LengthOf(string path)
+        /// <summary>One file while it is downloaded: created by this run (CREATE_NEW) and held open (others may only read) until it is complete.</summary>
+        sealed class Part : IDisposable
         {
-            try { return File.Exists(path) ? new FileInfo(path).Length : 0; }
-            catch (IOException) { return 0; }
+            public UsbFile File;
+            public string PartPath, FinalPath;
+            public FileStream Fs;
+            public SHA256 Sha = SHA256.Create();
+            public long Have;
+            /// <summary>Some of the bytes do not come from one stream that started at 0 (an earlier attempt, or a resumed connection).</summary>
+            public bool Pieced;
+
+            public void Create()
+            {
+                if (Fs != null) return;
+                try
+                {
+                    SafeFileHandle h = UsbFs.OpenRaw(PartPath, Native.GENERIC_READ | Native.GENERIC_WRITE, 1, Native.CREATE_NEW, 0, false);
+                    Fs = new FileStream(h, FileAccess.ReadWrite, 1);
+                }
+                catch (Exception ex) { throw UsbFetchException.Disk(File.Name, ex); }
+            }
+
+            public void Append(byte[] buf, int n)
+            {
+                try { Fs.Write(buf, 0, n); }
+                catch (Exception ex) { throw UsbFetchException.Disk(File.Name, ex); }
+                Sha.TransformBlock(buf, 0, n, null, 0);
+                Have += n;
+            }
+
+            public void Restart()
+            {
+                try { Fs.SetLength(0); Fs.Position = 0; }
+                catch (Exception ex) { throw UsbFetchException.Disk(File.Name, ex); }
+                Sha.Clear(); Sha = SHA256.Create();
+                Have = 0; Pieced = false;
+            }
+
+            public void Dispose()
+            {
+                FileStream f = Fs;
+                Fs = null;
+                if (f != null) try { f.Dispose(); } catch (IOException) { }
+                Sha.Clear();
+            }
         }
 
-        static void DownloadFile(UsbFetchOptions o, UsbFile f, string folder, Tracker t)
+        /// <summary>Takes the bytes an earlier attempt left (only read from there) into the new file.</summary>
+        static void CopyEarlier(UsbFetchOptions o, Part p, FileStream from, Tracker t)
         {
-            string url = o.Pin.FileUrl(f.Name);
-            string part = Path.Combine(folder, f.Name + ".part"), final = Path.Combine(folder, f.Name);
+            if (from.Length == 0 || from.Length > p.File.Size) return;
+            p.Create();
+            byte[] buf = new byte[1 << 20];
             long baseDone = t.Done;
-            Say(o, L.F("usb.fetch.log.get", f.Name, Fmt.Size(f.Size)));
-            try
+            while (p.Have < p.File.Size)
             {
-                WithRetry(o, f.Name, delegate { return LengthOf(part); }, delegate
+                o.Cancel.ThrowIfCancellationRequested();
+                int n;
+                try { n = from.Read(buf, 0, (int)Math.Min(buf.Length, p.File.Size - p.Have)); }
+                catch (IOException) { break; }                  // unreadable: the rest is downloaded
+                if (n <= 0) break;
+                p.Append(buf, n);
+                t.Done = baseDone + p.Have;
+                t.Tick(false);
+            }
+            p.Pieced = p.Have > 0;
+        }
+
+        /// <summary>
+        /// Completes one file from the network and checks it. A wrong result that was put together from pieces is discarded and
+        /// downloaded once more from the start; a wrong result of one clean download is an error at once.
+        /// </summary>
+        static void DownloadFile(UsbFetchOptions o, Part p, Tracker t)
+        {
+            UsbFile f = p.File;
+            string url = o.Pin.FileUrl(f.Name);
+            p.Create();
+            long baseDone = t.Done - p.Have;
+            bool again = false;
+            Say(o, L.F("usb.fetch.log.get", f.Name, Fmt.Size(f.Size)));
+            while (true)
+            {
+                t.Done = baseDone + p.Have;
+                t.Tick(true);
+                if (p.Have < f.Size)
                 {
-                    using (FileStream fs = new FileStream(part, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read))
-                    using (SHA256 sha = SHA256.Create())
+                    if (p.Have > 0) Say(o, L.F("usb.fetch.log.resume", f.Name, Fmt.Size(p.Have)));
+                    WithRetry(o, f.Name, delegate { return p.Have; }, delegate
                     {
                         byte[] buf = new byte[65536];
-                        long have = fs.Length;
-                        if (have > f.Size) { fs.SetLength(0); have = 0; }
-                        // Resuming: the part that is already there is hashed again before anything new is appended.
-                        fs.Position = 0;
-                        long left = have;
-                        while (left > 0)
+                        long start = p.Have;
+                        using (Stream net = o.Transport.Open(url, start, o.Cancel))
                         {
-                            o.Cancel.ThrowIfCancellationRequested();
-                            int n = fs.Read(buf, 0, (int)Math.Min(buf.Length, left));
-                            if (n <= 0) throw new EndOfStreamException();
-                            sha.TransformBlock(buf, 0, n, null, 0);
-                            left -= n;
-                        }
-                        t.Done = baseDone + have;
-                        t.Tick(true);
-                        if (have < f.Size)
-                        {
-                            if (have > 0) Say(o, L.F("usb.fetch.log.resume", f.Name, Fmt.Size(have)));
-                            using (Stream net = o.Transport.Open(url, have, o.Cancel))
+                            if (start > 0) p.Pieced = true;
+                            while (p.Have < f.Size)
                             {
-                                while (have < f.Size)
-                                {
-                                    o.Cancel.ThrowIfCancellationRequested();
-                                    int n = net.Read(buf, 0, (int)Math.Min(buf.Length, f.Size - have));
-                                    if (n <= 0) throw new EndOfStreamException(L.T("usb.fetch.err.early"));
-                                    sha.TransformBlock(buf, 0, n, null, 0);
-                                    fs.Write(buf, 0, n);
-                                    have += n;
-                                    t.Done = baseDone + have;
-                                    t.Tick(false);
-                                }
+                                o.Cancel.ThrowIfCancellationRequested();
+                                int n = net.Read(buf, 0, (int)Math.Min(buf.Length, f.Size - p.Have));
+                                if (n <= 0) throw new EndOfStreamException(L.T("usb.fetch.err.early"));
+                                if (p.Have == start) Waiting(o, false);
+                                p.Append(buf, n);
+                                t.Done = baseDone + p.Have;
+                                t.Tick(false);
                             }
                         }
-                        sha.TransformFinalBlock(buf, 0, 0);
-                        fs.Flush(true);
-                        if (!string.Equals(Hex(sha.Hash), f.Sha256, StringComparison.Ordinal)) throw UsbFetchException.Verify(f.Name);
-                    }
-                });
+                    });
+                }
+                p.Sha.TransformFinalBlock(new byte[0], 0, 0);
+                if (string.Equals(Hex(p.Sha.Hash), f.Sha256, StringComparison.Ordinal)) break;
+                if (!p.Pieced || again)
+                {
+                    p.Dispose();
+                    TryDelete(p.PartPath);
+                    throw UsbFetchException.Verify(f.Name);
+                }
+                Say(o, L.F("usb.fetch.log.again", f.Name));
+                again = true;
+                p.Restart();
             }
-            catch (UsbFetchException ex)
+            try
             {
-                if (ex.Code == "verify") TryDelete(part);
-                throw;
+                p.Fs.Flush(true);
+                p.Dispose();
+                File.Move(p.PartPath, p.FinalPath);             // never over something that is there
             }
-            if (LengthOf(part) != f.Size) { TryDelete(part); throw UsbFetchException.Verify(f.Name); }
-            if (File.Exists(final)) File.Delete(final);
-            File.Move(part, final);
+            catch (IOException ex) { throw UsbFetchException.Disk(f.Name, ex); }
             t.Done = baseDone + f.Size;
             t.Tick(true);
             Say(o, L.F("usb.fetch.log.ok", f.Name));
@@ -462,45 +563,83 @@ namespace DiskDuplicator
 
         static void TryDelete(string path)
         {
-            try { File.Delete(path); } catch (Exception) { }
+            try { UsbFs.Delete(path); } catch (Exception) { }
         }
 
         /// <summary>Downloads and verifies both files into the temporary folder. The caller keeps the folder and disposes it.</summary>
         public static UsbImageSet DownloadFiles(UsbFetchOptions o, UsbManifest m, UsbTemp temp)
         {
+            return DownloadFiles(o, m, temp, null);
+        }
+
+        /// <summary>As above; earlier: the data of an earlier attempt, taken over (and then removed) before anything is downloaded.</summary>
+        static UsbImageSet DownloadFiles(UsbFetchOptions o, UsbManifest m, UsbTemp temp, UsbPartial earlier)
+        {
             Tracker t = new Tracker(m.Head.Size + m.P1.Size, o.Progress);
-            DownloadFile(o, m.Head, temp.Dir, t);
-            DownloadFile(o, m.P1, temp.Dir, t);
+            UsbFile[] files = new UsbFile[] { m.Head, m.P1 };
+            Part[] parts = new Part[2];
+            try
+            {
+                for (int i = 0; i < 2; i++)
+                {
+                    parts[i] = new Part();
+                    parts[i].File = files[i];
+                    parts[i].FinalPath = Path.Combine(temp.Dir, files[i].Name);
+                    parts[i].PartPath = parts[i].FinalPath + ".part";
+                    FileStream from;
+                    if (earlier != null && earlier.Files.TryGetValue(files[i].Name, out from)) CopyEarlier(o, parts[i], from, t);
+                }
+                if (earlier != null) earlier.Remove(o.Log);
+                foreach (Part p in parts) DownloadFile(o, p, t);
+            }
+            finally
+            {
+                foreach (Part p in parts) if (p != null) p.Dispose();
+            }
             UsbImageSet s = new UsbImageSet();
             s.Manifest = m;
-            s.HeadPath = Path.Combine(temp.Dir, m.Head.Name);
-            s.P1Path = Path.Combine(temp.Dir, m.P1.Name);
+            s.HeadPath = parts[0].FinalPath;
+            s.P1Path = parts[1].FinalPath;
             return s;
         }
 
         /// <summary>
-        /// The whole online path: manifest, free space check, temporary folder, download, verification.
+        /// The whole online path: manifest, data of an earlier attempt, free space check, temporary folder, download, verification.
         /// baseDir is the folder that gets a DiskDuplicator\usb-&lt;id&gt; subfolder; null means %TEMP%. When the space is short a "space"
         /// error tells how much is needed, and the caller can call again with another folder.
-        /// The folder is removed when this fails or is cancelled; on success the returned set removes it when disposed.
+        /// When this fails or is cancelled the downloaded bytes are kept for the next call (not after a verification error);
+        /// on success the returned set removes the folder when disposed.
         /// </summary>
         public static UsbImageSet Download(UsbFetchOptions o, string baseDir)
         {
             UsbManifest m = FetchManifest(o);
             string root = UsbTemp.RootOf(baseDir);
             Directory.CreateDirectory(root);
-            CheckSpace(root, m, o.FreeSpace);
-            UsbTemp temp = UsbTemp.Create(baseDir);
-            try
+            List<string> bases = new List<string>();
+            bases.Add(baseDir);
+            if (o.ResumeBases != null) bases.AddRange(o.ResumeBases);
+            using (UsbPartial earlier = UsbPartial.Claim(bases, o.Pin.Tag, new string[] { m.Head.Name, m.P1.Name }, o.Log))
             {
-                UsbImageSet s = DownloadFiles(o, m, temp);
-                s.owned = temp;
-                return s;
-            }
-            catch (Exception)
-            {
-                temp.Dispose();
-                throw;
+                long full = m.Head.Size + m.P1.Size, need = NeededBytes(m);
+                // The earlier data is on this volume already: it is copied, then removed, then the rest follows.
+                if (earlier != null && string.Equals(earlier.Root, root, StringComparison.OrdinalIgnoreCase))
+                    need = Math.Max(earlier.Bytes, full - earlier.Bytes) + SpaceMargin;
+                CheckSpace(root, need, o.FreeSpace);
+                UsbTemp temp = UsbTemp.Create(baseDir, o.Pin.Tag);
+                try
+                {
+                    UsbImageSet s = DownloadFiles(o, m, temp, earlier);
+                    s.owned = temp;
+                    return s;
+                }
+                catch (Exception ex)
+                {
+                    UsbFetchException fx = ex as UsbFetchException;
+                    // Wrong data is not kept; neither is a half made copy while the original is still there.
+                    if ((fx != null && fx.Code == "verify") || (earlier != null && !earlier.Removed)) temp.Dispose();
+                    else temp.Keep();
+                    throw;
+                }
             }
         }
 
@@ -775,6 +914,16 @@ namespace DiskDuplicator
             return BitConverter.ToUInt32(b, 32);
         }
 
+        /// <summary>The number of names (hard links) of an open file (FileStandardInfo).</summary>
+        public static uint Links(SafeFileHandle h, string name)
+        {
+            byte[] b = new byte[24];            // FILE_STANDARD_INFO: two sizes, then the number of links
+            fixed (byte* p = b)
+                if (!Native.GetFileInformationByHandleEx(h, 1, p, b.Length))
+                    throw new UsbFsException(Marshal.GetLastWin32Error(), "GetFileInformationByHandleEx(FileStandardInfo)", name);
+            return BitConverter.ToUInt32(b, 16);
+        }
+
         /// <summary>The path of an open file as \\?\Volume{guid}\..., the same form for every handle (links in the path resolved).</summary>
         public static string FinalPath(SafeFileHandle h, string name)
         {
@@ -970,6 +1119,9 @@ namespace DiskDuplicator
     /// checked to lie directly in the folder, and it is deleted through that handle. The folder is held open (no delete sharing, so it
     /// cannot be renamed meanwhile), must not be a link and must have the final path &lt;root&gt;\usb-&lt;id&gt;.
     ///
+    /// T-U34: a download folder also holds the file "release" (the tag). When a run ends without success it stays, unlocked, and a
+    /// later run takes its bytes over (UsbPartial). The program never writes into a file or folder it did not create in that run.
+    ///
     /// New folders get an explicit, protected DACL: BUILTIN\Administrators, SYSTEM and the current user have full control, and nothing
     /// is inherited from the parent (%TEMP% or a folder the user chose may be writable by others). The current user keeps access so
     /// that the user can see and remove the files; other accounts get none.
@@ -979,6 +1131,10 @@ namespace DiskDuplicator
         public const string RootName = "DiskDuplicator";
         public const string Prefix = "usb-";
         public const string LockName = "lock";
+        /// <summary>T-U34: the file that names the release tag of the data in a download folder.</summary>
+        public const string MarkerName = "release";
+        /// <summary>T-U34: data of an unfinished attempt older than this is removed instead of continued.</summary>
+        public static readonly TimeSpan KeepFor = TimeSpan.FromDays(7);
 
         public readonly string Root, Dir;
         readonly object gate = new object();
@@ -1043,7 +1199,10 @@ namespace DiskDuplicator
             finally { pin.Free(); }
         }
 
-        public static UsbTemp Create(string baseDir)
+        public static UsbTemp Create(string baseDir) { return Create(baseDir, null); }
+
+        /// <summary>tag: the folder is for a download of that release, and what it holds may be continued later.</summary>
+        public static UsbTemp Create(string baseDir, string tag)
         {
             string root = RootOf(baseDir);
             Directory.CreateDirectory(root);
@@ -1053,15 +1212,109 @@ namespace DiskDuplicator
                 string dir = Path.Combine(root, Prefix + NewId());
                 if (!CreateSecured(dir)) continue;          // exists already (made by someone else): another name
                 FileStream lk;
-                try { lk = new FileStream(Path.Combine(dir, LockName), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None); }
+                lk = null;
+                try
+                {
+                    lk = new FileStream(Path.Combine(dir, LockName), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+                    if (tag != null)
+                        using (FileStream marker = new FileStream(Path.Combine(dir, MarkerName), FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        {
+                            byte[] b = Encoding.UTF8.GetBytes(tag);
+                            marker.Write(b, 0, b.Length);
+                        }
+                }
                 catch (Exception)
                 {
+                    if (lk != null) lk.Dispose();
                     try { RemoveFolder(root, dir, null, null); } catch (Exception) { }
                     throw;
                 }
                 return new UsbTemp(root, dir, lk);
             }
             throw new IOException(root);
+        }
+
+        /// <summary>
+        /// T-U34: releases the folder but leaves its data for the next attempt. A folder that a later run could not continue (no
+        /// data, or a volume without the protected DACL, such as FAT32) is removed instead. True when something was kept.
+        /// </summary>
+        public bool Keep()
+        {
+            if (Trusted(Dir) && DataBytes(Dir) > 0)
+            {
+                lock (gate)
+                {
+                    if (disposed) return false;
+                    disposed = true;
+                    if (lockFs != null) lockFs.Dispose();
+                    lockFs = null;
+                }
+                return true;
+            }
+            Dispose();
+            return false;
+        }
+
+        /// <summary>Not a link, owned by an allowed account, with a protected DACL that grants only such accounts.</summary>
+        internal static bool Trusted(string dir)
+        {
+            if (IsReparse(dir) || !OwnerAllowed(OwnerOf(dir))) return false;
+            try
+            {
+                DirectorySecurity ds = Directory.GetAccessControl(dir, AccessControlSections.Access);
+                if (!ds.AreAccessRulesProtected) return false;
+                foreach (FileSystemAccessRule r in ds.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+                    if (r.AccessControlType == AccessControlType.Allow && !OwnerAllowed((SecurityIdentifier)r.IdentityReference)) return false;
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+
+        /// <summary>Bytes of the files of a folder other than the lock and the marker.</summary>
+        static long DataBytes(string dir)
+        {
+            long n = 0;
+            try
+            {
+                foreach (FileInfo f in new DirectoryInfo(dir).GetFiles())
+                    if (f.Name != LockName && f.Name != MarkerName && (f.Attributes & FileAttributes.ReparsePoint) == 0) n += f.Length;
+            }
+            catch (Exception) { }
+            return n;
+        }
+
+        /// <summary>True when the folder holds data of the release tag that a later download may continue (it may be in use).</summary>
+        internal static bool Resumable(string dir, string tag)
+        {
+            try
+            {
+                if (!Trusted(dir)) return false;
+                bool tooBig;
+                byte[] b = UsbFs.ReadSmall(Path.Combine(dir, MarkerName), 100, out tooBig);
+                if (b == null || Encoding.UTF8.GetString(b) != tag || DataBytes(dir) == 0) return false;
+                DateTime newest = DateTime.MinValue;
+                foreach (FileInfo f in new DirectoryInfo(dir).GetFiles())
+                    if (f.Name != LockName && f.LastWriteTimeUtc > newest) newest = f.LastWriteTimeUtc;
+                return DateTime.UtcNow - newest < KeepFor;
+            }
+            catch (Exception) { return false; }
+        }
+
+        /// <summary>True when one of the base folders holds data that the next download would continue.</summary>
+        public static bool HasResumable(IEnumerable<string> bases, string tag)
+        {
+            foreach (string b in bases)
+            {
+                try
+                {
+                    string root = RootOf(b);
+                    if (!Directory.Exists(root) || IsReparse(root)) continue;
+                    foreach (string d in Directory.GetDirectories(root, Prefix + "*"))
+                        if (Resumable(d, tag)) return true;
+                }
+                catch (Exception) { }
+            }
+            return false;
         }
 
         /// <summary>Removes the folder and the lock. Safe to call again and from several places; never throws for a folder it cannot remove (the next start cleans it).</summary>
@@ -1226,12 +1479,15 @@ namespace DiskDuplicator
             catch (Exception) { return null; }
         }
 
+        public static int CleanupStale(string baseDir, Action<string> log) { return CleanupStale(baseDir, log, UsbFetch.DefaultPin.Tag); }
+
         /// <summary>
         /// Startup cleanup: removes the usb-* folders of the root that no running program owns (their lock file can be opened).
+        /// T-U34: data of an unfinished download of the release keepTag that is not older than KeepFor stays (keepTag null: nothing stays).
         /// A folder without a lock file is removed only when it is older than ten minutes. A folder (not a link in its place) is removed
         /// only when its owner is the current user, Administrators or SYSTEM. Returns how many were removed.
         /// </summary>
-        public static int CleanupStale(string baseDir, Action<string> log)
+        public static int CleanupStale(string baseDir, Action<string> log, string keepTag)
         {
             string root = RootOf(baseDir);
             int removed = 0;
@@ -1256,6 +1512,7 @@ namespace DiskDuplicator
                         if (log != null) log(L.F("usb.fetch.log.foreign", Path.GetFileName(d)));
                         continue;
                     }
+                    if (keepTag != null && Resumable(d, keepTag)) continue;
                     string lockPath = Path.Combine(d, LockName);
                     FileStream lk = null;
                     if (File.Exists(lockPath))
@@ -1272,6 +1529,123 @@ namespace DiskDuplicator
                 catch (Exception) { }
             }
             return removed;
+        }
+    }
+
+    /// <summary>
+    /// T-U34: the data of an earlier, unfinished attempt, claimed for this run (its lock is held, so no other instance takes or
+    /// removes it). It is only ever read: the files are opened as themselves (no link is followed), must be ordinary files with a
+    /// single name (no hard link: the elevated program would otherwise copy somebody else's file into a folder the user can read)
+    /// and must lie directly in the folder. The bytes go into new files of the new folder and are checked against the pinned
+    /// SHA-256 there; then this folder is removed.
+    /// </summary>
+    internal sealed class UsbPartial : IDisposable
+    {
+        public readonly string Root, Dir;
+        public readonly Dictionary<string, FileStream> Files = new Dictionary<string, FileStream>();
+        public long Bytes;
+        public bool Removed;
+        FileStream lockFs;
+
+        UsbPartial(string root, string dir, FileStream lk) { Root = root; Dir = dir; lockFs = lk; }
+
+        /// <summary>The folder with the most data of the release among the base folders, or null.</summary>
+        public static UsbPartial Claim(IEnumerable<string> bases, string tag, string[] names, Action<string> log)
+        {
+            UsbPartial best = null;
+            List<string> seen = new List<string>();
+            foreach (string b in bases)
+            {
+                string root;
+                string[] dirs;
+                try
+                {
+                    root = UsbTemp.RootOf(b);
+                    if (seen.Contains(root.ToLowerInvariant()) || !Directory.Exists(root) || (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) continue;
+                    seen.Add(root.ToLowerInvariant());
+                    dirs = Directory.GetDirectories(root, UsbTemp.Prefix + "*");
+                }
+                catch (Exception) { continue; }
+                foreach (string d in dirs)
+                {
+                    UsbPartial p = Open(root, d, tag, names, log);
+                    if (p == null) continue;
+                    if (best == null || p.Bytes > best.Bytes) { if (best != null) best.Dispose(); best = p; }
+                    else p.Dispose();
+                }
+            }
+            return best;
+        }
+
+        static UsbPartial Open(string root, string dir, string tag, string[] names, Action<string> log)
+        {
+            if (!UsbTemp.Resumable(dir, tag)) return null;
+            UsbPartial p = null;
+            try
+            {
+                SafeFileHandle lh = UsbFs.Open(Path.Combine(dir, UsbTemp.LockName), Native.GENERIC_READ, 0, Native.OPEN_EXISTING, 0, true);
+                if (lh == null) return null;
+                p = new UsbPartial(root, dir, new FileStream(lh, FileAccess.Read));
+                string dirFinal;
+                using (SafeFileHandle dh = UsbFs.Open(dir, Native.FILE_READ_ATTRIBUTES, Native.SHARE_ALL, Native.OPEN_EXISTING, Native.FILE_FLAG_BACKUP_SEMANTICS, false))
+                    dirFinal = UsbFs.FinalPath(dh, UsbFs.NameOf(dir));
+                foreach (string name in names)
+                {
+                    foreach (string file in new string[] { name, name + ".part" })
+                    {
+                        FileStream fs = OpenData(dirFinal, dir, file, log);
+                        if (fs == null) continue;
+                        p.Files[name] = fs;
+                        p.Bytes += fs.Length;
+                        break;
+                    }
+                }
+                if (p.Bytes > 0) return p;
+            }
+            catch (Exception) { }               // in use by another instance, or not what this program made
+            if (p != null) p.Dispose();
+            return null;
+        }
+
+        static FileStream OpenData(string dirFinal, string dir, string name, Action<string> log)
+        {
+            SafeFileHandle h = null;
+            try
+            {
+                h = UsbFs.Open(dir + "\\" + name, Native.GENERIC_READ, 1, Native.OPEN_EXISTING, 0, true);
+                if (h == null) return null;
+                if ((UsbFs.Attributes(h, name) & UsbFs.FILE_ATTRIBUTE_DIRECTORY) == 0 && UsbFs.Links(h, name) == 1 &&
+                    string.Equals(UsbFs.FinalPath(h, name), dirFinal + "\\" + name, StringComparison.OrdinalIgnoreCase))
+                    return new FileStream(h, FileAccess.Read, 1 << 16);
+            }
+            catch (Exception) { }
+            if (h != null) h.Dispose();
+            if (log != null) log(L.F("usb.fetch.log.unusable", name));
+            return null;
+        }
+
+        /// <summary>Removes the folder once its data has been taken over. What cannot be removed is left to the cleanup.</summary>
+        public void Remove(Action<string> log)
+        {
+            CloseFiles();
+            FileStream lk = lockFs;
+            lockFs = null;
+            Removed = true;
+            try { UsbTemp.RemoveFolder(Root, Dir, lk, log); }
+            catch (Exception ex) { DiagLog.Warn("usb partial folder not removed: " + ex.Message); }
+        }
+
+        void CloseFiles()
+        {
+            foreach (FileStream f in Files.Values) f.Dispose();
+            Files.Clear();
+        }
+
+        public void Dispose()
+        {
+            CloseFiles();
+            if (lockFs != null) lockFs.Dispose();
+            lockFs = null;
         }
     }
 
@@ -1323,34 +1697,47 @@ namespace DiskDuplicator
                 resp = (HttpWebResponse)req.GetResponse();
                 if (resp.ResponseUri.Scheme != Uri.UriSchemeHttps) throw UsbFetchException.Url();
                 Stream s = resp.GetResponseStream();
-                if (offset > 0)
-                {
-                    if (resp.StatusCode == HttpStatusCode.PartialContent)
-                    {
-                        string cr = resp.Headers["Content-Range"] ?? "";
-                        if (!cr.StartsWith("bytes " + offset + "-", StringComparison.Ordinal)) throw new IOException("Content-Range");
-                    }
-                    else
-                    {
-                        // The server ignored the range and sends the file from the start: skip what is already there.
-                        byte[] skip = new byte[65536];
-                        long left = offset;
-                        while (left > 0)
-                        {
-                            cancel.ThrowIfCancellationRequested();
-                            int n = s.Read(skip, 0, (int)Math.Min(skip.Length, left));
-                            if (n <= 0) throw new EndOfStreamException();
-                            left -= n;
-                        }
-                    }
-                }
+                if (offset > 0) Position(s, resp.StatusCode == HttpStatusCode.PartialContent, resp.Headers["Content-Range"], offset, cancel);
                 return new Owned(s, resp, reg);
+            }
+            catch (WebException ex)
+            {
+                reg.Dispose();
+                HttpWebResponse bad = ex.Response as HttpWebResponse;
+                int status = bad != null ? (int)bad.StatusCode : 0;
+                if (bad != null) bad.Close();
+                if (resp != null) resp.Close();
+                if (Hopeless(status)) throw UsbFetchException.Http(url.Substring(url.LastIndexOf('/') + 1), status);
+                throw;
             }
             catch (Exception)
             {
                 reg.Dispose();
                 if (resp != null) resp.Close();
                 throw;
+            }
+        }
+
+        /// <summary>The statuses that asking again cannot change.</summary>
+        internal static bool Hopeless(int status) { return status == 400 || status == 401 || status == 404 || status == 410 || status == 451; }
+
+        /// <summary>Puts the answer to a request for "offset and on" at that offset.</summary>
+        internal static void Position(Stream s, bool partial, string contentRange, long offset, CancellationToken cancel)
+        {
+            if (partial)
+            {
+                if (!(contentRange ?? "").StartsWith("bytes " + offset + "-", StringComparison.Ordinal)) throw new IOException("Content-Range");
+                return;
+            }
+            // The server ignored the range and sends the file from the start: skip what is already there.
+            byte[] skip = new byte[65536];
+            long left = offset;
+            while (left > 0)
+            {
+                cancel.ThrowIfCancellationRequested();
+                int n = s.Read(skip, 0, (int)Math.Min(skip.Length, left));
+                if (n <= 0) throw new EndOfStreamException();
+                left -= n;
             }
         }
     }

@@ -314,9 +314,13 @@ namespace DiskDuplicator
         sealed class Transport : IUsbTransport
         {
             public readonly Dictionary<string, byte[]> Files = new Dictionary<string, byte[]>();
+            public readonly List<string> Opens = new List<string>();
+            public int FailP1;              // so many requests for p1 fail first
             public Stream Open(string url, long offset, CancellationToken ct)
             {
                 string name = url.Substring(url.LastIndexOf('/') + 1);
+                if (name == "p1.img.gz" && FailP1 > 0) { FailP1--; throw new IOException("cannot resolve"); }
+                Opens.Add(name);
                 byte[] d;
                 if (!Files.TryGetValue(name, out d)) throw new IOException("404");
                 return new MemoryStream(d, (int)offset, d.Length - (int)offset, false);
@@ -331,6 +335,9 @@ namespace DiskDuplicator
         }
 
         static string work, tempBase, prog, prog2;
+        static IUsbTransport lastTransport;
+
+        static void Scrap() { UsbTemp.CleanupStale(tempBase, null, null); }
 
         /// <summary>The \\?\Volume{guid}\... path of a folder (what OpenP2Root of a real stick gives).</summary>
         internal static string VolumePath(string dir)
@@ -376,7 +383,7 @@ namespace DiskDuplicator
             if (im != null) s.Fetch.Pin = im.Pin;
             s.Fetch.RetryDelayMs = delegate { return 0; };
             if (offline != null) s.OfflinePaths = new string[] { offline.Dir };
-            else if (online != null) s.Fetch.Transport = TransportOf(online);
+            else if (online != null) s.Fetch.Transport = lastTransport = TransportOf(online);
             s.OpenDevice = delegate(DiskInfo d, DiskIdentity id) { dev.Expected = id; return dev; };
             s.RefreshDisk = refresh ?? delegate { return Disk("USB"); };
             s.Context = delegate(UsbImageSet set) { return new UsbPlan.Context(); };
@@ -860,8 +867,34 @@ namespace DiskDuplicator
             UsbStickInfo si = InspectFile(img, null, null);
             Expect("cancel while writing p1 (downloaded): LBA 0 is zero, blank, left = blank", r.Outcome == UsbJobOutcome.Cancelled && r.FailedStep == UsbJobStep.WriteSystem &&
                    r.Left == UsbStickState.Blank && si.State == UsbStickState.Blank && AllZero(ReadFile(img, 0, 512)) && r.LeftText == UsbStick.StateText(UsbStickState.Blank), Res(r));
-            Expect("cancel while writing p1: the download folder is removed", UsbDirs() == 0);
+            Expect("cancel while writing p1: the download is kept for the next attempt, and the result says so", UsbDirs() == 1 && r.KeptDownload, Res(r));
             File.Delete(img);
+
+            // the next attempt: nothing of the image is downloaded again; a short outage shows as waiting; after success nothing stays
+            Recorder rec = new Recorder();
+            string img1 = Path.Combine(work, "c1b.img");
+            UsbFileDevice dev1 = UsbFileDevice.Create(img1, StickBytes, Path.Combine(work, "c1b-p2"), Id("USBTEST1"));
+            UsbJob next = Job(UsbJobMode.Create, dev1, null, small, prog, "7.7.7", rec, null);
+            ((Transport)lastTransport).FailP1 = 2;
+            Scrap();
+            UsbJobResult r1 = next.Run(CancellationToken.None);
+            Expect("after a scrapped download the job waits out a short outage and succeeds", r1.Outcome == UsbJobOutcome.Success && !r1.KeptDownload, Res(r1));
+            int on = rec.Progress.FindIndex(delegate(UsbJobProgress p) { return p.WaitingForNetwork; });
+            Expect("the progress says that the job waits for the network, then that it goes on",
+                   on >= 0 && rec.Progress.FindIndex(on, delegate(UsbJobProgress p) { return !p.WaitingForNetwork && p.Step == UsbJobStep.Download; }) > on);
+            Expect("after success the temporary folder is gone", UsbDirs() == 0);
+            File.Delete(img1);
+
+            r = CancelCreate(null, small, "c1c", delegate(UsbFileDevice.Op o) { return o.Kind == "write" && o.Offset >= UsbPlan.P1Offset + 2 * M; }, out dev, out img, out p2);
+            File.Delete(img);
+            img1 = Path.Combine(work, "c1d.img");
+            dev1 = UsbFileDevice.Create(img1, StickBytes, Path.Combine(work, "c1d-p2"), Id("USBTEST1"));
+            next = Job(UsbJobMode.Create, dev1, null, small, prog, "7.7.7", null, null);
+            r1 = next.Run(CancellationToken.None);
+            Transport t1 = (Transport)lastTransport;
+            Expect("the attempt after a failed job takes the kept image: only the manifest is requested",
+                   r1.Outcome == UsbJobOutcome.Success && t1.Opens.Count == 1 && t1.Opens[0] == UsbFetch.ManifestName && UsbDirs() == 0, Res(r1) + " " + string.Join(",", t1.Opens.ToArray()));
+            File.Delete(img1);
 
             r = CancelCreate(small, null, "c2", delegate(UsbFileDevice.Op o) { return o.Kind == "write" && o.Offset == 0 && o.NonZero; }, out dev, out img, out p2);
             Expect("cancel right after the table: ours without data, nothing formatted", r.Outcome == UsbJobOutcome.Cancelled && r.Left == UsbStickState.OursNoData &&

@@ -746,7 +746,9 @@ namespace DiskDuplicator
         void UsbProgressUi(UsbJobProgress p)
         {
             if (p == null) return;
+            bool waitChanged = p.WaitingForNetwork != (usbLastProgress != null && usbLastProgress.WaitingForNetwork);
             usbLastProgress = p;
+            if (waitChanged) ApplyUsbRunTexts();
             double overall = Math.Max(0, Math.Min(1, p.Overall));
             usbOverall.Value = overall * 1000;
             usbPct.Text = (overall * 100).ToString("0", CultureInfo.InvariantCulture) + "%";
@@ -763,7 +765,7 @@ namespace DiskDuplicator
             UsbJobProgress p = usbLastProgress;
             if (p == null) return;
             double frac = p.Total > 0 ? Math.Max(0, Math.Min(1, (double)p.Done / p.Total)) : 0;
-            usbStepLine.Text = p.Total > 0 ? L.F("usb.ui.stepof", (frac * 100).ToString("0", CultureInfo.InvariantCulture)) : "";
+            usbStepLine.Text = p.WaitingForNetwork ? L.T("usb.ui.netwait.short") : p.Total > 0 ? L.F("usb.ui.stepof", (frac * 100).ToString("0", CultureInfo.InvariantCulture)) : "";
             string s = "";
             if (p.BytesPerSecond > 0) s = L.F("usb.ui.speed", Fmt.Size((long)p.BytesPerSecond));
             if (p.BytesPerSecond > 0 && p.SecondsLeft >= 0 && p.Total > 0)
@@ -818,6 +820,7 @@ namespace DiskDuplicator
             usbRunTitle.Foreground = Res("Text");
             usbRunStatus.Foreground = Res("Muted");
             if (usbStopping) usbRunStatus.Text = L.T("usb.ui.stopping");
+            else if (usbLastProgress != null && usbLastProgress.WaitingForNetwork) { usbRunStatus.Text = L.T("usb.ui.netwait"); usbRunStatus.Foreground = Res("Warn"); }
             else if (usbCurrentStep >= 1) usbRunStatus.Text = L.F("usb.ui.status", usbCurrentStep, L.T("usb.job.step." + usbCurrentStep));
             else usbRunStatus.Text = L.T("run.preparing");
             ApplyUsbProgressText();
@@ -866,7 +869,7 @@ namespace DiskDuplicator
                 bool again = r.Left == UsbStickState.Unchanged || r.Left == UsbStickState.Ours || r.Left == UsbStickState.OursProgramIncomplete;
                 string tail = r.Code == "space" ? L.T("usb.ui.space.hint") : again ? L.T("usb.ui.again") : null;
                 if (tail != null) s.Children.Add(UsbPara(tail, "Muted", 12.5, false));
-                TextBlock tmp = UsbPara(L.T(UsbOffline ? "usb.ui.done.offline" : "usb.ui.done.temp"), "Muted", 12, false);
+                TextBlock tmp = UsbPara(L.T(UsbOffline ? "usb.ui.done.offline" : r.KeptDownload ? "usb.ui.done.kept" : "usb.ui.done.temp"), "Muted", 12, false);
                 tmp.Margin = new Thickness(0);
                 s.Children.Add(tmp);
             }
@@ -1134,7 +1137,7 @@ namespace DiskDuplicator
             else if (s == "cancelled")
             {
                 UsbStepStartedUi(UsbJobStep.WriteSystem); UsbStepEndedUi(UsbJobStep.WriteSystem, UsbStepEnd.Cancelled);
-                r.FailedStep = UsbJobStep.WriteSystem; r.Outcome = UsbJobOutcome.Cancelled; r.Left = UsbStickState.Blank;
+                r.FailedStep = UsbJobStep.WriteSystem; r.Outcome = UsbJobOutcome.Cancelled; r.Left = UsbStickState.Blank; r.KeptDownload = true;
             }
             else if (s == "failed")
             {

@@ -13,8 +13,9 @@ namespace DiskDuplicator
     //   7 add the program   8 clean up   9 done
     // T-U33: the check (6) comes before the program (7). In a create the partition table is written only after the check, in step 7,
     // so that Windows cannot mount the system partition and write to it before it has been read back.
-    // Every outcome (success, error, cancel) goes through step 8: the temporary folder of the download is removed; offline files
-    // (the user's own) are never deleted. Leftover temporary folders of earlier runs are removed at the start.
+    // Every outcome (success, error, cancel) goes through step 8. The temporary folder of the download is removed after a success
+    // and after a failed check of the image; otherwise what was downloaded stays for the next attempt (T-U34). Offline files (the
+    // user's own) are never deleted. Leftover temporary folders that cannot be continued are removed at the start.
 
     internal enum UsbJobMode
     {
@@ -69,6 +70,8 @@ namespace DiskDuplicator
         public double SecondsLeft;
         /// <summary>The whole job, 0..1.</summary>
         public double Overall;
+        /// <summary>T-U34: the download is waiting for the network to come back.</summary>
+        public bool WaitingForNetwork;
     }
 
     internal sealed class UsbJobResult
@@ -82,6 +85,8 @@ namespace DiskDuplicator
         /// <summary>What the stick holds now.</summary>
         public UsbStickState Left;
         public string LeftText;
+        /// <summary>T-U34: downloaded data stays in the temporary folder, and the next attempt continues from it.</summary>
+        public bool KeptDownload;
         public TimeSpan Elapsed;
     }
 
@@ -110,6 +115,10 @@ namespace DiskDuplicator
         UsbPlan.StickInfo stick;
         UsbProgramFile program;
         bool ownProgram;
+        bool networkWait;
+        long lastDone, lastTotal;
+        /// <summary>downloading: this run downloads the image; imageBad: what it downloaded turned out wrong.</summary>
+        bool downloading, imageBad, succeeded;
 
         public UsbJob(UsbJobSpec spec)
         {
@@ -147,6 +156,7 @@ namespace DiskDuplicator
             End(UsbStepEnd.Done);
             current = step;
             currentEnded = false;
+            networkWait = false;
             samples.Clear();
             lastReport = -1000;
             if (StepStarted != null) StepStarted(step);
@@ -186,6 +196,9 @@ namespace DiskDuplicator
             UsbJobProgress p = new UsbJobProgress();
             p.Step = current; p.Done = done; p.Total = total; p.BytesPerSecond = speed;
             p.SecondsLeft = speed > 0 && total > done ? (total - done) / speed : (total > 0 && done >= total ? 0 : -1);
+            lastDone = done; lastTotal = total;
+            p.WaitingForNetwork = networkWait;
+            if (networkWait) { p.BytesPerSecond = 0; p.SecondsLeft = -1; }
             double frac = total > 0 ? Math.Min(1.0, (double)done / total) : 0;
             p.Overall = Math.Min(1.0, (weightDone + (currentEnded ? 0 : weights[(int)current] * frac)) / TotalWeight);
             Progress(p);
@@ -226,12 +239,15 @@ namespace DiskDuplicator
                     {
                         Work();
                         res.Outcome = UsbJobOutcome.Success;
+                        succeeded = true;
                     }
                     catch (Exception ex)
                     {
                         bool cancelled = ex is OperationCanceledException || cancel.IsCancellationRequested && !(ex is UsbWriteException || ex is UsbFetchException);
                         res.Outcome = cancelled ? UsbJobOutcome.Cancelled : UsbJobOutcome.Failed;
                         res.FailedStep = current;
+                        UsbFetchException fx = ex as UsbFetchException;
+                        imageBad = fx != null && (fx.Code == "verify" || fx.Code == "raw");
                         if (!cancelled)
                         {
                             res.Error = ex.Message;
@@ -246,6 +262,8 @@ namespace DiskDuplicator
                     {
                         Begin(UsbJobStep.Cleanup);
                         CleanUp();
+                        res.KeptDownload = downloading && !succeeded && UsbTemp.HasResumable(Bases(), PinTag);
+                        if (res.KeptDownload) Say(L.T("usb.job.log.kept"));
                         End(UsbStepEnd.Done);
                     }
                 }
@@ -280,10 +298,38 @@ namespace DiskDuplicator
             if (image != null)
             {
                 bool temp = image.IsTemporary;
-                image.Dispose();            // removes the temporary folder; the user's offline files are never touched
-                if (temp) Say(L.T("usb.job.log.temp"));
+                image.Keep = !succeeded && !imageBad;
+                image.Dispose();            // removes (or keeps) the temporary folder; the user's offline files are never touched
+                if (temp && !image.Keep) Say(L.T("usb.job.log.temp"));
             }
             image = null;
+            // After a successful download job nothing of earlier attempts is needed any more.
+            if (downloading && succeeded)
+                foreach (string b in Bases())
+                    try { UsbTemp.CleanupStale(b, Say, null); } catch (Exception) { }
+        }
+
+        string PinTag { get { return (spec.Fetch != null ? spec.Fetch.Pin : UsbFetch.DefaultPin).Tag; } }
+
+        /// <summary>The base folders that may hold download data: the one of this job first.</summary>
+        List<string> Bases()
+        {
+            List<string> b = new List<string>();
+            b.Add(spec.TempBase);
+            string[] more = ResumeBases();
+            if (more != null) b.AddRange(more);
+            return b;
+        }
+
+        /// <summary>The program also looks in %TEMP% and in the folder chosen last; a caller with its own options says where.</summary>
+        string[] ResumeBases()
+        {
+            if (spec.Fetch != null) return spec.Fetch.ResumeBases;
+            List<string> b = new List<string>();
+            b.Add(null);
+            string chosen = UsbStartup.SavedTempBase();
+            if (chosen != null) b.Add(chosen);
+            return b.ToArray();
         }
 
         void Work()
@@ -291,7 +337,7 @@ namespace DiskDuplicator
             int n = spec.Disk.Number;
             Say(L.F(spec.Mode == UsbJobMode.Create ? "usb.job.log.start.create" : spec.Mode == UsbJobMode.UpdateSystem ? "usb.job.log.start.system" : "usb.job.log.start.program",
                     n, DiskIdentity.Describe(spec.Disk)));
-            UsbTemp.CleanupStale(spec.TempBase, Say);
+            UsbTemp.CleanupStale(spec.TempBase, Say, PinTag);
 
             // 1. The stick: the rules of section 4 against the disk as Windows lists it now, then the disk opened (nothing changes) and
             // checked against the identity the user confirmed. An update needs a stick made by this program.
@@ -336,6 +382,7 @@ namespace DiskDuplicator
             if (!IsOffline)
             {
                 Begin(UsbJobStep.Download);
+                downloading = true;
                 image = UsbFetch.Download(fo, spec.TempBase);
                 Begin(UsbJobStep.CheckImage);
                 // The downloaded files are checked again through handles that stay open until the end (nobody can change them meanwhile).
@@ -413,7 +460,14 @@ namespace DiskDuplicator
         {
             UsbFetchOptions src = spec.Fetch ?? new UsbFetchOptions();
             UsbFetchOptions o = new UsbFetchOptions();
-            o.Pin = src.Pin; o.Transport = src.Transport; o.FreeSpace = src.FreeSpace; o.RetryDelayMs = src.RetryDelayMs; o.MaxAttempts = src.MaxAttempts;
+            o.Pin = src.Pin; o.Transport = src.Transport; o.FreeSpace = src.FreeSpace; o.RetryDelayMs = src.RetryDelayMs; o.RetryWindowMs = src.RetryWindowMs; o.Clock = src.Clock;
+            o.ResumeBases = ResumeBases();
+            o.NetworkWait = delegate(bool on)
+            {
+                if (on == networkWait) return;
+                networkWait = on;
+                Report(lastDone, lastTotal, true);
+            };
             o.Cancel = cancel;
             o.Log = Say;
             o.Progress = delegate(long done, long total, double speed) { Report(done, total, false); };

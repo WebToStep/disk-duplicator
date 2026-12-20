@@ -1069,8 +1069,15 @@ namespace DiskDuplicator
                                       "Папка вне временной папки программы не будет удалена: {0}");
             A("usb.fetch.log.get", "Downloading {0} ({1})", "Загрузка {0} ({1})");
             A("usb.fetch.log.resume", "Continuing {0} from {1}", "Продолжение загрузки {0} с {1}");
-            A("usb.fetch.log.retry", "Connection problem with {0}. Trying again in {1} s (attempt {2} of {3}).",
-                                     "Проблема с соединением при загрузке {0}. Повтор через {1} с (попытка {2} из {3}).");
+            A("usb.fetch.log.retry", "Connection problem with {0}. Trying again in {1} s. ({2})",
+                                     "Нет связи при загрузке {0}. Повтор через {1} с. ({2})");
+            A("usb.fetch.log.wait", "Waiting for the network: the download is retried for {0} min. Stop cancels at once.",
+                                    "Ожидание сети: загрузка повторяется в течение {0} мин. «Стоп» отменяет сразу.");
+            A("usb.fetch.log.again", "{0} does not match its checksum after being continued. It was discarded and is downloaded once more.",
+                                     "{0} после докачки не совпал с контрольной суммой. Он отброшен и загружается ещё раз.");
+            A("usb.fetch.log.unusable", "The earlier copy of {0} cannot be used safely and is not continued",
+                                        "Ранее загруженную часть {0} нельзя использовать безопасно, она не продолжается");
+            A("usb.fetch.err.disk", "Could not save {0}: {1}", "Не удалось сохранить {0}: {1}");
             A("usb.fetch.log.ok", "{0} downloaded and verified", "{0} загружен и проверен");
             A("usb.fetch.log.check", "Checking {0}", "Проверка {0}");
             A("usb.fetch.log.stale", "Removed a leftover temporary folder {0}", "Удалена оставшаяся временная папка {0}");
@@ -1149,7 +1156,7 @@ namespace DiskDuplicator
             A("usb.job.step.5", "Writing the system", "Запись системы");
             A("usb.job.step.6", "Checking what was written", "Проверка записи");
             A("usb.job.step.7", "Adding the program", "Добавление программы");
-            A("usb.job.step.8", "Removing temporary files", "Удаление временных файлов");
+            A("usb.job.step.8", "Cleaning up", "Очистка");
             A("usb.job.step.9", "Done", "Готово");
             // the job log
             A("usb.job.log.start.create", "Creating a bootable drive on disk {0} ({1}).", "Создание загрузочной флешки на диске {0} ({1}).");
@@ -1159,6 +1166,7 @@ namespace DiskDuplicator
             A("usb.job.log.offline", "Using the system files you chose: {0}", "Используются выбранные вами файлы системы: {0}");
             A("usb.job.log.copied", "{0} copied to the drive and checked", "{0} скопирован на флешку и проверен");
             A("usb.job.log.temp", "Temporary files removed", "Временные файлы удалены");
+            A("usb.job.log.kept", "The downloaded data is kept for the next attempt", "Загруженные данные сохранены для следующей попытки");
             A("usb.job.log.done.create", "The bootable drive is ready.", "Загрузочная флешка готова.");
             A("usb.job.log.done.update", "The bootable drive is updated.", "Загрузочная флешка обновлена.");
             A("usb.job.log.cancelled", "Cancelled.", "Отменено.");
@@ -1315,9 +1323,9 @@ namespace DiskDuplicator
                                         "Ваши файлы на разделе DDDATA остаются нетронутыми. Не вынимайте флешку, пока всё не закончится.");
             A("usb.ui.dlg.system.ok", "Update the system", "Обновить систему");
             A("usb.ui.dlg.stop.title", "Stop writing the drive?", "Остановить запись флешки?");
-            A("usb.ui.dlg.stop.early", "Nothing has been written to the drive yet. Temporary files are removed.", "На флешку пока ничего не записано. Временные файлы удаляются.");
-            A("usb.ui.dlg.stop.late", "The drive is being written. If you stop now, it will not start a computer until you create it again (an update keeps your files). Temporary files are removed.",
-                                      "Флешка записывается. Если остановить сейчас, с неё не загрузится компьютер, пока вы не создадите её заново (при обновлении ваши файлы остаются). Временные файлы удаляются.");
+            A("usb.ui.dlg.stop.early", "Nothing has been written to the drive yet. What has been downloaded is kept for the next attempt.", "На флешку пока ничего не записано. Уже загруженное сохранится для следующей попытки.");
+            A("usb.ui.dlg.stop.late", "The drive is being written. If you stop now, it will not start a computer until you create it again (an update keeps your files). What has been downloaded is kept for the next attempt.",
+                                      "Флешка записывается. Если остановить сейчас, с неё не загрузится компьютер, пока вы не создадите её заново (при обновлении ваши файлы остаются). Уже загруженное сохранится для следующей попытки.");
             A("usb.ui.dlg.stop.ok", "Stop", "Остановить");
             A("usb.ui.dlg.stop.keep", "Keep going", "Продолжить");
 
@@ -1346,6 +1354,10 @@ namespace DiskDuplicator
             A("usb.ui.done.secure", "If the computer refuses to start from the drive, open its UEFI settings and either enable \"Microsoft 3rd-party UEFI CA\" (a Secure Boot key) or turn Secure Boot off.",
                                     "Если компьютер не загружается с флешки, откройте настройки UEFI и включите «Microsoft 3rd-party UEFI CA» (ключ Secure Boot) либо выключите Secure Boot.");
             A("usb.ui.done.temp", "Temporary files were removed.", "Временные файлы удалены.");
+            A("usb.ui.done.kept", "The downloaded data is kept: the next attempt continues from it. It is removed after a successful run or after 7 days.",
+                                  "Загруженные данные сохранены: следующая попытка продолжит с того же места. Они удаляются после успешной работы или через 7 дней.");
+            A("usb.ui.netwait", "No connection. Waiting for the network and trying again…", "Нет связи. Ожидание сети, загрузка повторяется…");
+            A("usb.ui.netwait.short", "Waiting for the network", "Ожидание сети");
             A("usb.ui.done.offline", "Your image files were not touched.", "Ваши файлы образа не тронуты.");
             A("usb.ui.failed.title", "Stopped because of an error", "Остановлено из-за ошибки");
             A("usb.ui.cancelled.title", "Cancelled", "Отменено");
