@@ -61,3 +61,4 @@ Failed: the 4 late-data follow-ups.
 - VHD runs (owner, 2026-12-20): test-shrink-button FAILED: 0; test-shrink gap case passes; its 4 "late data" FAILs are the known Windows limit on a small volume.
 
 Decision: APPROVED for clone/restore to a smaller disk (core path verified on VHDs by Windows tools). The late-data advice is a known limitation, not a data risk: it only refuses. Merge to main and any release only on the owner's word.
+- Published 2026-12-20: main pushed (efb449a); release https://github.com/WebToStep/disk-duplicator/releases/tag/v2.5.3 (Latest); the exe downloaded from GitHub matches SHA-256 00dfe03afda3ed8ed3ff98100a79dc8309e28bf1492ff7e3a4c6ff219b45dc1e. NTFS engine tests of this build were skipped (Docker not running); they passed on the same engine code in T-S03.
