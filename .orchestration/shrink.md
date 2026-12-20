@@ -55,4 +55,9 @@ Failed: the 4 late-data follow-ups.
 - On a real C: (hundreds of GB) the metadata sits in the first few GB, so this does not apply to the owner's disk.
 - Possible improvement later: compare the advice with Windows' own limit (Get-PartitionSupportedSize) and say so when Windows cannot shrink that far.
 
+## 2.5.3
+
+- Owner's decision: "Выпустить 2.5.3" (2026-12-20). Contents: the shrink button (T-S02, T-S02b) and T-S03 (unpartitioned gaps are not copied to a smaller disk).
+- VHD runs (owner, 2026-12-20): test-shrink-button FAILED: 0; test-shrink gap case passes; its 4 "late data" FAILs are the known Windows limit on a small volume.
+
 Decision: APPROVED for clone/restore to a smaller disk (core path verified on VHDs by Windows tools). The late-data advice is a known limitation, not a data risk: it only refuses. Merge to main and any release only on the owner's word.
