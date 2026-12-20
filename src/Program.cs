@@ -11,7 +11,7 @@ namespace DiskDuplicator
 #if OLDVERSION
         public const string Version = "1.9.0";      // test builds only: lets the updater be tried against a real release
 #else
-        public const string Version = "2.5.3";
+        public const string Version = "2.6.0";
 #endif
         public static bool Demo, DemoUpdate, DemoUpdating, DemoOptions, DemoDonate, DemoSpace, DemoParts, DemoPartsMore;
         public static string DemoUsb;           // the bootable USB page in a screenshot: choose, confirm, run, done, failed, update (and space, cancelled); null elsewhere

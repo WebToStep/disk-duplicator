@@ -152,14 +152,13 @@ namespace DiskDuplicator
         public const long SpaceMargin = 64L << 20;
 
         /// <summary>
-        /// PLACEHOLDER. The base-1 release does not exist yet. When it is published, put its real usb-manifest.json SHA-256 here
-        /// (the all-zero value never matches, so nothing can be downloaded or opened until then). A later system release is a new
-        /// tag and hash here, shipped with a new version of the program.
+        /// The release base-1 and the SHA-256 of its usb-manifest.json (published 2026-12-20). A later system release is a new tag
+        /// and hash here, shipped with a new version of the program.
         /// </summary>
         public static readonly UsbPin DefaultPin = new UsbPin
         {
             Tag = "base-1",
-            ManifestSha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+            ManifestSha256 = "11ef87c32fc03fc4c0634f7b2ec378ef351441911075b833af04472b0e245e98"
         };
 
         static readonly Regex HexRe = new Regex("^[0-9a-fA-F]{64}$");

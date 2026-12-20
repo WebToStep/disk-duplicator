@@ -212,7 +212,7 @@ namespace DiskDuplicator
             Expect("manifest: pinned hash mismatch", Throws(delegate { VerifyManifest(Encoding.UTF8.GetBytes(d.Json + " "), d.Pin); }, "pin", null));
             UsbPin other = new UsbPin { Tag = "base-1", ManifestSha256 = new string('a', 64), AppVersion = "2.6.0" };
             Expect("manifest: a different pinned hash", Throws(delegate { VerifyManifest(d.ManifestBytes, other); }, "pin", null));
-            Expect("manifest: the all-zero placeholder pin never matches", Throws(delegate { VerifyManifest(d.ManifestBytes, new UsbPin { Tag = "base-1", ManifestSha256 = DefaultPin.ManifestSha256, AppVersion = "9.9.9" }); }, "pin", null));
+            Expect("manifest: the pinned manifest hash does not match another manifest", Throws(delegate { VerifyManifest(d.ManifestBytes, new UsbPin { Tag = "base-1", ManifestSha256 = DefaultPin.ManifestSha256, AppVersion = "9.9.9" }); }, "pin", null));
             Expect("manifest: empty or huge input", Throws(delegate { VerifyManifest(new byte[0], d.Pin); }, "manifest", "json") &&
                    Throws(delegate { VerifyManifest(new byte[(int)MaxManifestSize + 1], d.Pin); }, "manifest", "json"));
 
@@ -659,7 +659,7 @@ namespace DiskDuplicator
             foreach (string u in bad) { string uu = u; if (!Throws(delegate { t.Open(uu, 0, CancellationToken.None); }, "url", null)) all = false; }
             Expect("http transport: only the project's release downloads are accepted (checked before any request)", all);
             UsbPin pin = DefaultPin;
-            Expect("pinned values are placeholders with a valid shape", pin.Tag == "base-1" && pin.ManifestSha256.Length == 64 && UrlAllowed(pin.ManifestUrl) && UrlAllowed(pin.FileUrl("p1.img.gz")));
+            Expect("pinned values have a valid shape", pin.Tag == "base-1" && pin.ManifestSha256.Length == 64 && UrlAllowed(pin.ManifestUrl) && UrlAllowed(pin.FileUrl("p1.img.gz")));
         }
 
         // ------------------------------------------------------------------ the benchmark
