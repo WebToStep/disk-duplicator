@@ -86,6 +86,8 @@ The **Partitions** page is a preview. It works in read-only mode and changes not
 
 ## Boot USB
 
+> **New in 2.6.0.** Creating and updating the stick has been tested on virtual disks, and booting in virtual machines. Booting from it on real computers has not been tested yet.
+
 ![Boot USB: choosing a drive](docs/usb-choose-en.png)
 
 The **Boot USB** page makes a USB drive that starts any x64 computer into a light Debian desktop. It boots on UEFI (also with Secure Boot on) and on older BIOS computers. The desktop has a file manager, document, photo, PDF and video viewers, a browser and office files, so you can open your files and copy them to another disk even when Windows will not start. A copy of Disk Duplicator is kept on the drive; running it inside the started system is planned for a later version.
