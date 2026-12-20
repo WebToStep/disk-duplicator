@@ -227,6 +227,14 @@ namespace DiskDuplicator
             return Open(mode, AllFolders(exeOnSource), exeOnSource);
         }
 
+        /// <summary>T-S02: a log for work that is not a job (a volume resize): opened with the usual header. Close() ends it.</summary>
+        public static string OpenOperation(string mode, bool exeOnSource)
+        {
+            string path = Open(mode, exeOnSource);
+            if (path != null) Header(mode);
+            return path;
+        }
+
         /// <summary>As above, in these folders only (the self-test uses folders of its own).</summary>
         public static string Open(string mode, IList<string> dirs, bool exeOnSource)
         {

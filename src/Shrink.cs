@@ -509,16 +509,14 @@ namespace DiskDuplicator
             if (listed != sp.Parts.Count) throw Mismatch(listed + " partitions, the plan has " + sp.Parts.Count);
 
             PartitionPlan plan = new PartitionPlan();
-            // From the first partition that changes on, only the partitions are written (moved where they go, shrunk ones cut).
-            PlacedPart firstChange = null;
-            foreach (PlacedPart p in sp.Parts)
-                if (p.Moved || p.Shrunk) { firstChange = p; break; }
-            long origEnd = 0;
-            foreach (PlacedPart p in sp.Parts) origEnd = Math.Max(origEnd, p.P.End);
-            plan.DropFrom = firstChange != null ? firstChange.P.Start : origEnd;
+            plan.DropFrom = DropFrom(sp);
             foreach (PlacedPart p in sp.Parts)
                 if (p.P.Start >= plan.DropFrom)
                     plan.Moves.Add(new long[] { p.P.Start, p.P.Start + Math.Min(p.P.Length, p.NewLength), p.NewStart - p.P.Start });
+            // Nothing of the copy may land past the end of the target (T-S03): the 1:1 part ends at DropFrom, the moves where they go.
+            if (plan.DropFrom > targetSize) throw Mismatch("the copy reaches " + plan.DropFrom + ", the target has " + targetSize + " bytes");
+            foreach (long[] m in plan.Moves)
+                if (m[1] + m[2] > targetSize) throw Mismatch("a partition would end at " + (m[1] + m[2]) + ", the target has " + targetSize + " bytes");
 
             long T = targetSize / S;
             if (s.Style == TableStyle.Gpt)
@@ -565,6 +563,30 @@ namespace DiskDuplicator
                 plan.TableLength = S;
             }
             return plan;
+        }
+
+        /// <summary>
+        /// T-S03: where the 1:1 copy of the source stops. Below it lie the head of the disk (the table and whatever precedes the first
+        /// partition) and the partitions that keep their place and size, with the gaps between them: all of it below the start of
+        /// the first partition that changes, so inside the target and below every moved partition's new place. From there on only
+        /// the partitions are written, at their new offsets (shrunk ones cut); unallocated source space there (a gap left by a
+        /// Windows shrink, alignment gaps, the tail) is not copied at all, so it can never land past the end of the target nor on
+        /// a moved partition. Without a change: the end of the last partition (the unallocated tail is not copied).
+        /// </summary>
+        internal static long DropFrom(ShrinkPlan sp)
+        {
+            PlacedPart firstChange = null;
+            foreach (PlacedPart p in sp.Parts)
+                if (p.Moved || p.Shrunk) { firstChange = p; break; }
+            long origEnd = 0;
+            foreach (PlacedPart p in sp.Parts) origEnd = Math.Max(origEnd, p.P.End);
+            if (firstChange == null) return origEnd;
+            // The end of the last partition before the first change: the gap between it and the change is not copied either.
+            long drop = firstChange.P.Start, prev = -1;
+            foreach (PlacedPart p in sp.Parts)
+                if (p != firstChange && p.P.End <= firstChange.P.Start) prev = Math.Max(prev, p.P.End);
+            if (prev >= 0) drop = prev;
+            return drop;
         }
 
         static IOException Mismatch(string what)

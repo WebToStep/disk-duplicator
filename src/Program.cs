@@ -11,7 +11,7 @@ namespace DiskDuplicator
 #if OLDVERSION
         public const string Version = "1.9.0";      // test builds only: lets the updater be tried against a real release
 #else
-        public const string Version = "2.5.2";
+        public const string Version = "2.5.3";
 #endif
         public static bool Demo, DemoUpdate, DemoUpdating, DemoOptions, DemoDonate, DemoSpace, DemoParts, DemoPartsMore;
         public static string DemoUsb;           // the bootable USB page in a screenshot: choose, confirm, run, done, failed, update (and space, cancelled); null elsewhere
@@ -470,6 +470,7 @@ namespace DiskDuplicator
                 if (cmd == "usb-run-stalltest") return UsbRunTests.StallTest(log);     // T-U32: the no-progress watchdog of usb-run (exit 4)
                 if (cmd == "usb-write-bench" &&(pos.Count == 2 || pos.Count == 3)) return UsbWriteTests.Bench(pos[1], pos.Count == 3 ? pos[2] : null, log);     // T-U14
                 if (cmd == "shrink-selftest") return ShrinkTests.Run(log);         // T-S01: planner, tables, runlists, metadata
+                if (cmd == "volume-shrink" && pos.Count == 3) return VolumeShrink.TestCommand(pos[1], long.Parse(pos[2]), yes, log);     // T-S02: test VHD only
                 if (cmd == "shrink-info" && pos.Count >= 2) return ShrinkTests.Info(pos[1], pos.Count >= 3 ? long.Parse(pos[2]) : 0, log);     // T-S01
                 if (cmd == "where" && pos.Count == 2)
                 {

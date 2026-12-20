@@ -55,6 +55,11 @@ Failed: the 4 late-data follow-ups.
 - On a real C: (hundreds of GB) the metadata sits in the first few GB, so this does not apply to the owner's disk.
 - Possible improvement later: compare the advice with Windows' own limit (Get-PartitionSupportedSize) and say so when Windows cannot shrink that far.
 
+## 2.5.3
+
+- Owner's decision: "Выпустить 2.5.3" (2026-12-20). Contents: the shrink button (T-S02, T-S02b) and T-S03 (unpartitioned gaps are not copied to a smaller disk).
+- VHD runs (owner, 2026-12-20): test-shrink-button FAILED: 0; test-shrink gap case passes; its 4 "late data" FAILs are the known Windows limit on a small volume.
+
 Decision: APPROVED for clone/restore to a smaller disk (core path verified on VHDs by Windows tools). The late-data advice is a known limitation, not a data risk: it only refuses. Merge to main and any release only on the owner's word.
 
 ## T-S02: "Shrink C: by N" button (Sonnet, worktree-agent-acc1772eac895439f, commit be2eea4 on main a51ecbe)
@@ -75,3 +80,4 @@ Decision: APPROVED for clone/restore to a smaller disk (core path verified on VH
 - The clone after it failed: Win32 27 at 4 GiB. Cause: the 1:1 copy up to the first changed partition also copied the unallocated gap (left by the Windows shrink) before a moved recovery partition (past the target end, and over its new place).
 - T-S03 (Opus, be6e485 on main a51ecbe): gaps are not copied; a plan reaching past the target is refused; tests with the exact layout, ntfs-3g gap image, and a gap case in test-shrink.ps1.
 - Integrated: worktree-agent-a4f2bd462458575c4 = T-S02 + T-S02b + T-S03 (3d7dccb). Build 0 warnings; test-engine on the merge: see the next line.
+- Published 2026-12-20: main pushed (efb449a); release https://github.com/WebToStep/disk-duplicator/releases/tag/v2.5.3 (Latest); the exe downloaded from GitHub matches SHA-256 00dfe03afda3ed8ed3ff98100a79dc8309e28bf1492ff7e3a4c6ff219b45dc1e. NTFS engine tests of this build were skipped (Docker not running); they passed on the same engine code in T-S03.

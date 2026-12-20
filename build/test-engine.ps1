@@ -1832,8 +1832,8 @@ else {
         $LASTEXITCODE
     }
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $made = Dock 'sh /w/make-ntfs.sh /w gpt && sh /w/make-ntfs.sh /w mbr && sh /w/make-ntfs.sh /w tail'
-    Check "T-S01 NTFS images made ($($sw.ElapsedMilliseconds) ms)" (($made -eq 0) -and (Test-Path "$nt\gpt.img") -and (Test-Path "$nt\mbr.img") -and (Test-Path "$nt\tail.img"))
+    $made = Dock 'sh /w/make-ntfs.sh /w gpt && sh /w/make-ntfs.sh /w mbr && sh /w/make-ntfs.sh /w tail && sh /w/make-ntfs.sh /w gap'
+    Check "T-S01 NTFS images made ($($sw.ElapsedMilliseconds) ms)" (($made -eq 0) -and (Test-Path "$nt\gpt.img") -and (Test-Path "$nt\mbr.img") -and (Test-Path "$nt\tail.img") -and (Test-Path "$nt\gap.img"))
     if ($made -ne 0) { $dockOut }
     else {
         $env:DDUP_TEST_SHRINK_MARGIN = [string](4MB)
@@ -1857,12 +1857,23 @@ else {
         Check 'T-S01 target below the data: refused with data and target size' (($d -ne 0) -and -not (Test-Path "$nt\o-small.img") -and (LogHas "$nt\o-small.log" 'The data does not fit: the source disk holds'))
         $f = S01 (205MB) @('clone',"`"$nt\gpt.img`"","`"$nt\o-big.img`"",'--yes') 'o-big'
         Check 'T-S01 a target at least as big as the source: the copy of today (nothing shrunk)' (($f -eq 0) -and -not (LogHas "$nt\o-big.log" 'will be smaller'))
+        # T-S03: C: is 80 MiB of its 128 MiB slot, the 48 MiB behind it unallocated and full of junk, then the recovery partition.
+        # To 160 MB: the recovery partition moves right behind C:; the gap (source 129-177 MiB) reaches past the target's end and
+        # must not be copied: the target file keeps exactly its size. Clone (verified) and restore from an image.
+        $gc = S01 (160MB) @('clone',"`"$nt\gap.img`"","`"$nt\o-gap.img`"",'--yes','--verify-write') 'o-gap'
+        Check 'T-S03 gap before the recovery partition: cloned to 160 MB, target exactly 160 MB, write verified' (($gc -eq 0) -and ((Get-Item "$nt\o-gap.img").Length -eq 160MB) -and (LogHas "$nt\o-gap.log" 'Write verified'))
+        $gb = S01 0 @('backup',"`"$nt\gap.img`"","`"$nt\gap.ddup`"") 'b-gap'
+        $gr = S01 (160MB) @('restore',"`"$nt\gap.ddup`"","`"$nt\o-gapr.img`"",'--yes','--verify-write') 'o-gapr'
+        Check 'T-S03 gap: image restored to 160 MB, target exactly 160 MB' (($gb -eq 0) -and ($gr -eq 0) -and ((Get-Item "$nt\o-gapr.img").Length -eq 160MB))
         Remove-Item Env:\DDUP_TEST_SHRINK_MARGIN
         $sw = [Diagnostics.Stopwatch]::StartNew()
-        $ck = Dock 'for x in o-gpt:gpt o-mbr:mbr o-res:gpt; do echo == ${x%%:*}; sh /w/check-ntfs.sh /w/${x%%:*}.img /w/${x##*:}.sha; done'
+        $ck = Dock 'for x in o-gpt:gpt o-mbr:mbr o-res:gpt o-gap:gap o-gapr:gap; do echo == ${x%%:*}; sh /w/check-ntfs.sh /w/${x%%:*}.img /w/${x##*:}.sha; done'
         $okCount = ([regex]::Matches($dockOut, '(?m)^CHECK OK')).Count
-        Check "T-S01 ntfs-3g: shrunk and moved volumes consistent, files identical, tables valid ($($sw.ElapsedMilliseconds) ms)" (($ck -eq 0) -and ($okCount -eq 3) -and -not $dockOut.Contains('CHECK FAILED'))
-        if ($okCount -ne 3) { $dockOut }
+        Check "T-S01 ntfs-3g: shrunk and moved volumes consistent, files identical, tables valid ($($sw.ElapsedMilliseconds) ms)" (($ck -eq 0) -and ($okCount -eq 5) -and -not $dockOut.Contains('CHECK FAILED'))
+        # The recovery partition of the gap copies starts right behind C: (49 + 80 MiB = sector 264192).
+        $gapMoved = ([regex]::Matches($dockOut, '(?m)^--- partition 4: start 264192,')).Count
+        Check 'T-S03 ntfs-3g: gap copies have the recovery partition directly after C:, files identical' (($okCount -eq 5) -and ($gapMoved -eq 2))
+        if ($okCount -ne 5 -or $gapMoved -ne 2) { $dockOut }
     }
     Remove-Item "$nt\*.img", "$nt\*.ddup", "$nt\*.vol" -Force -ErrorAction SilentlyContinue
 }

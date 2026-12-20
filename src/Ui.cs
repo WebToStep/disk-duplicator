@@ -216,6 +216,7 @@ namespace DiskDuplicator
             txtRunTitle = Get<TextBlock>("TxtRunTitle"); txtRunStatus = Get<TextBlock>("TxtRunStatus");
             txtPercent = Get<TextBlock>("TxtPercent"); txtStats = Get<TextBlock>("TxtStats");
             txtConfirmTitle = Get<TextBlock>("TxtConfirmTitle"); txtConfirmBody = Get<TextBlock>("TxtConfirmBody"); txtSpace = Get<TextBlock>("TxtSpace"); txtFit = Get<TextBlock>("TxtFit");
+            InitShrink();
             secSrcDisk = Get<FrameworkElement>("SecSrcDisk"); secSrcFile = Get<FrameworkElement>("SecSrcFile");
             secDstFile = Get<FrameworkElement>("SecDstFile"); secDstDisk = Get<FrameworkElement>("SecDstDisk");
             secPassword = Get<FrameworkElement>("SecPassword"); secOptions = Get<FrameworkElement>("SecOptions");
@@ -312,8 +313,8 @@ namespace DiskDuplicator
             btnBrowseDst.Click += delegate { BrowseTarget(); };
             btnStart.Click += delegate { OnStart(); };
             btnCancel.Click += delegate { OnCancelOrBack(); };
-            btnConfirmCancel.Click += delegate { overlay.Visibility = Visibility.Collapsed; pending = null; };
-            btnConfirmOk.Click += delegate { overlay.Visibility = Visibility.Collapsed; JobSpec s = pending; pending = null; if (s != null) StartJob(s); };
+            btnConfirmCancel.Click += delegate { overlay.Visibility = Visibility.Collapsed; pending = null; confirmAction = null; };
+            btnConfirmOk.Click += delegate { overlay.Visibility = Visibility.Collapsed; JobSpec s = pending; pending = null; Action a = confirmAction; confirmAction = null; if (a != null) a(); else if (s != null) StartJob(s); };
             chkConfirm.Checked += delegate { btnConfirmOk.IsEnabled = true; };
             chkConfirm.Unchecked += delegate { btnConfirmOk.IsEnabled = false; };
             chkVss.Checked += delegate { chkSmart.IsEnabled = true; };
@@ -371,7 +372,7 @@ namespace DiskDuplicator
         void InstallUpdate()
         {
             // Not while a job runs or is about to start (the estimate is awaited, or the confirmation is open): the restart would end it.
-            if (update == null || updating || running || usbRunning || startWait || pending != null || overlay.Visibility == Visibility.Visible || resumeOverlay.Visibility == Visibility.Visible) return;
+            if (update == null || updating || running || usbRunning || shrinking || startWait || pending != null || overlay.Visibility == Visibility.Visible || resumeOverlay.Visibility == Visibility.Visible) return;
             updating = true;
             SetNavEnabled(false);
             btnStart.IsEnabled = false;
@@ -602,7 +603,8 @@ namespace DiskDuplicator
         void OnDevicesChanged()
         {
             deviceTimer.Stop();
-            if (running || usbRunning || Program.Demo) return;
+            if (running || usbRunning || shrinking || Program.Demo) return;      // after a shrink the disks are read again anyway
+            if (confirmAction != null && overlay.Visibility == Visibility.Visible) { overlay.Visibility = Visibility.Collapsed; confirmAction = null; }
             if (resumeOverlay.Visibility == Visibility.Visible)
             {
                 // the question was asked about the disks of the old list
@@ -626,7 +628,7 @@ namespace DiskDuplicator
         void OnFileDropped(string path)
         {
             // Not while a job runs, a result is on screen, or the erase confirmation is open.
-            if (running || updating || overlay.Visibility == Visibility.Visible || runPanel.Visibility == Visibility.Visible) return;
+            if (running || updating || shrinking || usbRunning || overlay.Visibility == Visibility.Visible || runPanel.Visibility == Visibility.Visible) return;
             try { if (path == null || !path.EndsWith(".ddup", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return; }
             catch (Exception) { return; }
             OpenImage(path, true);
@@ -925,6 +927,7 @@ namespace DiskDuplicator
 
         void OnStart()
         {
+            if (shrinking) return;
             txtError.Visibility = Visibility.Collapsed;
             // The Partitions page may still be reading the disks in the background: not alongside a job (extra reads of a failing source,
             // a short volume open colliding with the volume lock). The button simply tries again once the reads have ended.
@@ -1166,6 +1169,7 @@ namespace DiskDuplicator
             if (txtFit == null) return;
             int request = ++fitRequest;
             lastFit = null; lastFitKey = "";
+            HideShrink();
             DiskInfo src = listSrc.SelectedItem as DiskInfo, dst = listDst.SelectedItem as DiskInfo;
             string image = txtSrcFile.Text.Trim(), password = pwd1.Password;
             bool clone = mode == JobMode.Clone, demo = Program.Demo;
@@ -1201,7 +1205,7 @@ namespace DiskDuplicator
 
         void ShowFit(ShrinkPlan p, string key)
         {
-            if (p == null || p.Outcome == ShrinkOutcome.Full) { txtFit.Visibility = Visibility.Collapsed; return; }
+            if (p == null || p.Outcome == ShrinkOutcome.Full) { txtFit.Visibility = Visibility.Collapsed; ShrinkText(key, ""); return; }
             lastFit = p; lastFitKey = key;
             string text = p.Case == "noinfo" ? p.Message : p.SizeLine();
             if (p.Outcome == ShrinkOutcome.Refused)
@@ -1216,6 +1220,7 @@ namespace DiskDuplicator
             }
             txtFit.Text = text;
             txtFit.Visibility = Visibility.Visible;
+            OfferShrink(p, key);
         }
 
         /// <summary>Screenshots: demo disk 0 (1 TB, C: with 368 GB of data) to the 466 GB demo stick. "shrinkmove": its data reaches 700 GB.</summary>
@@ -1229,7 +1234,7 @@ namespace DiskDuplicator
             long[] starts = { MiB, 101 * MiB, 117 * MiB, recStart };
             long[] lens = { 100 * MiB, 16 * MiB, recStart - 117 * MiB, 750 * MiB };
             long[] used = { 0, 0, 368 * GiB, 600 * MiB };
-            long[] last = { 0, 0, (Program.DemoFit == "shrinkmove" ? 700 : 380) * GiB, 700 * MiB };
+            long[] last = { 0, 0, (Program.DemoFit == "shrink" ? 380 : 700) * GiB, 700 * MiB };
             for (int i = 0; i < 4; i++)
             {
                 SrcPart p = new SrcPart();
@@ -1304,7 +1309,8 @@ namespace DiskDuplicator
 
         void StartJob(JobSpec spec)
         {
-            if (updating || running || usbRunning) return;        // an update is being installed (or a job or a boot stick job is already running): never start in between
+            if (updating || running || usbRunning || shrinking) return;        // an update is being installed (or a job or a boot stick job is already running): never start in between
+            shrinkNote = ""; shrinkNoteKey = "";
             setupPanel.Visibility = Visibility.Collapsed;
             runPanel.Visibility = Visibility.Visible;
             SetNavEnabled(false);
@@ -1946,6 +1952,7 @@ namespace DiskDuplicator
             try
             {
                 UsbSessionEnding();
+                if (shrinking) e.Cancel = true;        // a volume is being resized: ask Windows to wait
                 if (running && cts != null)
                 {
                     cts.Cancel();
@@ -1959,6 +1966,7 @@ namespace DiskDuplicator
         void OnClosing(object sender, System.ComponentModel.CancelEventArgs e)
         {
             if (UsbClosing(e)) return;
+            if (shrinking) { e.Cancel = true; return; }     // the resize cannot be stopped: the window stays until it ends
             if (!running) return;
             // Let the job stop cleanly (snapshots are removed, partial image deleted), then close.
             e.Cancel = true;

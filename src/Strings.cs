@@ -427,6 +427,26 @@ namespace DiskDuplicator
                                      "Таблица разделов не совпадает с планом для меньшего диска ({0}). Копирование остановлено, целевой диск не готов к работе.");
             A("err.shrink.fix", "Volume {0} could not be made smaller on the target disk: {1}. The target disk is not usable.",
                                 "Не удалось уменьшить том {0} на целевом диске: {1}. Целевой диск не готов к работе.");
+            // T-S02: Windows shrinks the source volume (the "Shrink C: by N" button).
+            A("shrinkbtn.button", "Shrink {0} by {1}", "Сжать {0} на {1}");
+            A("shrinkbtn.asking", "Asking Windows how far {0} can be shrunk…", "Спрашиваем у Windows, насколько можно сжать {0}…");
+            A("shrinkbtn.cannot", "Windows can free at most {1} at the end of {0} now, and {2} is needed, so nothing is offered. Usually files that Windows cannot move are in the way: the page file, the hibernation file, restore points (System Protection). The program does not turn them off.",
+                                  "Сейчас Windows может освободить в конце тома {0} не больше {1}, а нужно {2}, поэтому сжатие не предлагается. Обычно мешают файлы, которые Windows не может переместить: файл подкачки, файл гибернации, точки восстановления (защита системы). Программа их не отключает.");
+            A("shrinkbtn.queryfail", "Windows did not say how far {0} can be shrunk: {1}", "Windows не сообщила, насколько можно сжать {0}: {1}");
+            A("shrinkbtn.title", "Shrink volume {0}?", "Сжать том {0}?");
+            A("shrinkbtn.body", "{0}\nVolume {1} now takes {2}, after shrinking {3} ({4} smaller).\n\nFiles are not deleted. The freed space stays unallocated, and the volume can be extended again in Disk Management (Extend Volume). Before changing partitions, a backup of important data is recommended.",
+                                "{0}\nТом {1} сейчас {2}, после сжатия {3} (меньше на {4}).\n\nФайлы не удаляются. Освободившееся место останется нераспределённым, том можно снова расширить в «Управлении дисками» («Расширить том»). Перед изменением разделов рекомендуется сделать резервную копию важных данных.");
+            A("shrinkbtn.ok", "Shrink {0}", "Сжать {0}");
+            A("shrinkbtn.working", "Windows is shrinking {0}… This can take several minutes. Do not close the program or turn off the computer.",
+                                   "Windows сжимает том {0}… Это может занять несколько минут. Не закрывайте программу и не выключайте компьютер.");
+            A("shrinkbtn.done", "Volume {0} was shrunk: {1} → {2}. The copy was not started: start it when you are ready.",
+                                "Том {0} сжат: {1} → {2}. Копирование не запущено: запустите его, когда будете готовы.");
+            A("shrinkbtn.failed", "Volume {0} was not shrunk: {1}", "Том {0} не сжат: {1}");
+            A("err.resize.status", "Windows refused ({0}, code {1}){2}", "Windows отказала ({0}, код {1}){2}");
+            A("err.resize.nopart", "Windows does not list this partition", "Windows не показывает этот раздел");
+            A("err.resize.changed", "the disk or the volume has changed since these numbers were shown", "диск или том изменились после того, как были показаны эти цифры");
+            A("err.resize.readonly", "the partition is read-only", "раздел доступен только для чтения");
+            A("err.resize.unsupported", "Windows can now free at most {0}", "сейчас Windows может освободить не больше {0}");
             A("shrink.table.table", "it is damaged or not recognised", "она повреждена или не распознана");
             A("shrink.table.hybrid", "it is a hybrid MBR", "это гибридная MBR");
             A("shrink.table.extended", "it has an extended partition", "в ней есть расширенный раздел");

@@ -482,7 +482,7 @@ namespace DiskDuplicator
         void StartUsbJob(UsbJobSpec spec)
         {
             // F3, F10 (T-U19): never alongside another job, a backup waiting for its size estimate, an update, or in a screenshot.
-            if (updating || running || startWait || usbRunning || Program.Demo) return;
+            if (updating || running || startWait || usbRunning || shrinking || Program.Demo) return;
             // The Partitions page may still be reading the disks: not alongside a job (as for the other jobs).
             if (PartsReading) { ShowUsbNote(L.T("val.partsbusy")); return; }
             usbSpec = spec; usbResult = null; usbStopping = false; usbClosePending = false;
