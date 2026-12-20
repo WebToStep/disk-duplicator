@@ -9,8 +9,10 @@ using System.Threading;
 namespace DiskDuplicator
 {
     // Bootable USB module, stage 1 (T-U14): the one-button job of docs/BOOT_USB.md section 4, as one runner with events.
-    //   1 check the stick   2 download   3 check the image   4 prepare   5 write the system   6 add the program
-    //   7 check what was written   8 clean up   9 done
+    //   1 check the stick   2 download   3 check the image   4 prepare   5 write the system   6 check what was written
+    //   7 add the program   8 clean up   9 done
+    // T-U33: the check (6) comes before the program (7). In a create the partition table is written only after the check, in step 7,
+    // so that Windows cannot mount the system partition and write to it before it has been read back.
     // Every outcome (success, error, cancel) goes through step 8: the temporary folder of the download is removed; offline files
     // (the user's own) are never deleted. Leftover temporary folders of earlier runs are removed at the start.
 
@@ -20,11 +22,11 @@ namespace DiskDuplicator
         Create,
         /// <summary>Update of the system on a stick made by this program (head and p1; p2 kept), then the program files.</summary>
         UpdateSystem,
-        /// <summary>Only the program files of step 6: DiskDuplicator.exe and stick.json replaced, drivers and logs kept. No raw write.</summary>
+        /// <summary>Only the program files of step 7: DiskDuplicator.exe and stick.json replaced, drivers and logs kept. No raw write.</summary>
         UpdateProgram,
     }
 
-    internal enum UsbJobStep { None = 0, Check = 1, Download = 2, CheckImage = 3, Prepare = 4, WriteSystem = 5, AddProgram = 6, VerifyWrite = 7, Cleanup = 8, Done = 9 }
+    internal enum UsbJobStep { None = 0, Check = 1, Download = 2, CheckImage = 3, Prepare = 4, WriteSystem = 5, VerifyWrite = 6, AddProgram = 7, Cleanup = 8, Done = 9 }
 
     internal enum UsbStepEnd { Done, Skipped, Failed, Cancelled }
 
@@ -116,12 +118,12 @@ namespace DiskDuplicator
             bool offline = IsOffline;
             if (spec.Mode == UsbJobMode.UpdateProgram)
             {
-                weights[1] = 5; weights[4] = 5; weights[6] = 85; weights[8] = 5;
+                weights[1] = 5; weights[4] = 5; weights[7] = 85; weights[8] = 5;
             }
             else
             {
                 weights[1] = 1; weights[2] = offline ? 0 : 35; weights[3] = offline ? 12 : 2; weights[4] = 1;
-                weights[5] = 35; weights[6] = 4; weights[7] = 20; weights[8] = 1;
+                weights[5] = 35; weights[6] = 20; weights[7] = 4; weights[8] = 1;
             }
         }
 
@@ -198,8 +200,8 @@ namespace DiskDuplicator
                 case UsbPlan.StepKind.ZeroSector0: return UsbJobStep.Prepare;
                 case UsbPlan.StepKind.WriteP1:
                 case UsbPlan.StepKind.WriteHeadGap:
-                case UsbPlan.StepKind.WriteBootCode:
-                case UsbPlan.StepKind.WriteSector0: return UsbJobStep.WriteSystem;
+                case UsbPlan.StepKind.WriteBootCode: return UsbJobStep.WriteSystem;
+                case UsbPlan.StepKind.WriteSector0:
                 case UsbPlan.StepKind.UpdateProperties:
                 case UsbPlan.StepKind.FormatP2: return UsbJobStep.AddProgram;
                 default: return UsbJobStep.VerifyWrite;
@@ -319,12 +321,12 @@ namespace DiskDuplicator
                 UsbStick.ReadStickJson(UsbFs.Join(Dir, UsbStick.StickJson), now);
                 if ((marker != null && marker != "program") || now.Base == null) throw new UsbWriteException("unfinished", L.T("usb.job.err.unfinished"));
                 Skip(UsbJobStep.WriteSystem);
+                Skip(UsbJobStep.VerifyWrite);
                 Begin(UsbJobStep.AddProgram);
                 WriteMarker("program");
                 left = UsbStickState.OursProgramIncomplete;
                 AddProgram(false);
                 RemoveMarker();
-                Skip(UsbJobStep.VerifyWrite);
                 End(UsbStepEnd.Done);
                 return;
             }
@@ -383,13 +385,15 @@ namespace DiskDuplicator
             wo.BeforeFirstWrite = delegate
             {
                 if (plan.Create) return;
-                // The update needs p2 for its marker and for step 6; when Windows does not show p2, or it is not exFAT, nothing is written.
+                // The update needs p2 for its marker and for step 7; when Windows does not show p2, or it is not exFAT, nothing is written.
                 p2 = dev.OpenP2Root(stick.P2Lba * UsbPlan.Sector, stick.P2Sectors * UsbPlan.Sector, cancel);
                 CheckP2Ours();
                 WriteMarker("update");
                 left = UsbStickState.OursUpdateInterrupted;
             };
-            wo.BeforeVerify = delegate
+            // T-U33: after the last step of the plan: p1 has been read back (a create: before its table was written), the locks are
+            // still held. The program is copied (each file read back) and the marker removed only after that.
+            wo.AfterSteps = delegate
             {
                 Begin(UsbJobStep.AddProgram);
                 if (plan.Create)
@@ -399,7 +403,6 @@ namespace DiskDuplicator
                     WriteMarker("create");
                 }
                 AddProgram(plan.Create);
-                Begin(UsbJobStep.VerifyWrite);
             };
             UsbWriter.Execute(dev, plan, image, sig, wo);
             RemoveMarker();
@@ -465,7 +468,7 @@ namespace DiskDuplicator
             return c;
         }
 
-        // ------------------------------------------------------------------ step 6: the program on p2
+        // ------------------------------------------------------------------ step 7: the program on p2
         // T-U19: every file and folder on p2 is used through UsbFs: the volume path (no drive letter), no link followed or accepted.
 
         string Dir { get { return UsbFs.Join(p2.Path, UsbStick.Folder); } }
@@ -564,7 +567,7 @@ namespace DiskDuplicator
     }
 
     /// <summary>
-    /// T-U19 (F6): the program file that step 6 copies to the stick. Normally it is held open from the start of the program with
+    /// T-U19 (F6): the program file that step 7 copies to the stick. Normally it is held open from the start of the program with
     /// FileShare.Read | FileShare.Delete and read through that handle: nobody can change its bytes while it is open, and a file put at
     /// its path later is not the one copied. Delete sharing is allowed on purpose: the program's own updater renames the running exe
     /// (DiskDuplicator.exe.old); a rename does not change what the handle reads. When the file cannot be held, its SHA-256 is taken at

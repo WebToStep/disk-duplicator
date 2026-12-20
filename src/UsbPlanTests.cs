@@ -326,8 +326,9 @@ namespace DiskDuplicator
             UsbPlan.WritePlan c = UsbPlan.CreatePlan(16777216);
             string inv = UsbPlan.CheckInvariants(c);
             Expect("create plan keeps the invariants", inv == null, inv);
+            // T-U33: the read-back comes before sector 0, while Windows sees no partition it could mount.
             UsbPlan.StepKind[] order = { UsbPlan.StepKind.LockDismount, UsbPlan.StepKind.ZeroSector0, UsbPlan.StepKind.WriteP1, UsbPlan.StepKind.WriteHeadGap,
-                UsbPlan.StepKind.WriteSector0, UsbPlan.StepKind.UpdateProperties, UsbPlan.StepKind.FormatP2, UsbPlan.StepKind.VerifyP1 };
+                UsbPlan.StepKind.VerifyP1, UsbPlan.StepKind.WriteSector0, UsbPlan.StepKind.UpdateProperties, UsbPlan.StepKind.FormatP2 };
             bool ordered = c.Steps.Count == order.Length;
             for (int i = 0; ordered && i < order.Length; i++) ordered = c.Steps[i].Kind == order[i];
             Expect("create plan: FINDINGS write order", ordered, c.ToString());
@@ -361,7 +362,11 @@ namespace DiskDuplicator
             b = Clone(c); b.Steps.RemoveAt(IndexOf(b, UsbPlan.StepKind.LockDismount));
             Expect("invariant: no lock is caught", Broken(b));
             b = Clone(c); { int v = IndexOf(b, UsbPlan.StepKind.VerifyP1); UsbPlan.Step x = b.Steps[v]; b.Steps.RemoveAt(v); b.Steps.Insert(3, x); }
-            Expect("invariant: read-back before the last write is caught", Broken(b));
+            Expect("invariant: read-back before the gap is written is caught", Broken(b));
+            b = Clone(c); { int v = IndexOf(b, UsbPlan.StepKind.VerifyP1); UsbPlan.Step x = b.Steps[v]; b.Steps.RemoveAt(v); b.Steps.Add(x); }
+            Expect("invariant: create reading p1 back after the table (the order before T-U33) is caught", Broken(b), UsbPlan.CheckInvariants(b));
+            b = Clone(c); b.Steps.RemoveAt(IndexOf(b, UsbPlan.StepKind.VerifyP1));
+            Expect("invariant: create without the read-back is caught", Broken(b));
             b = Clone(c); b.Steps.RemoveAt(IndexOf(b, UsbPlan.StepKind.WriteHeadGap));
             Expect("invariant: p1 without the head is caught", Broken(b));
 

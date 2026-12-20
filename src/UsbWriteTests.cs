@@ -118,7 +118,9 @@ namespace DiskDuplicator
         }
 
         public void Flush() { Record("flush", 0, 0, false); fs.Flush(true); }
-        public int LockDismount(long offset, long len) { Record("lock", offset, len, false); return 1; }
+        /// <summary>T-U33: how many of the volumes LockDismount finds are dismounted without a lock (in use).</summary>
+        public int LockFails;
+        public int LockDismount(long offset, long len, out int notLocked) { Record("lock", offset, len, false); notLocked = LockFails; return 1; }
         public bool HoldVolume(long offset, long len, int waitMs, CancellationToken cancel) { Record("hold", offset, len, false); return true; }
         public void ReleaseLocks() { Record("release", 0, 0, false); }
         public void UpdateProperties() { Record("props", 0, 0, false); }
@@ -452,6 +454,7 @@ namespace DiskDuplicator
                 UsbWriter.TestP1Bytes = SmallP1;
                 TUpdate(small2, head2, img, p2);
                 TUpdateProgram(img, p2);
+                TLockRefused(small, img, p2);
                 TProgramRefusals(small, img, p2);
                 TUpdateBadP1(head, img, p2);
                 TForeign(small);
@@ -578,6 +581,8 @@ namespace DiskDuplicator
             // The order of the operations.
             List<UsbFileDevice.Op> ops = dev.Ops;
             int firstWrite = -1, lastSector0 = -1, lastP1 = -1, gap = -1, props = -1, format = -1, hold = -1, beyond = 0, formats = 0, lockAt = -1, idAt = -1;
+            int firstP1Read = -1, lastP1Read = -1, gapRead = -1, p1ReadAfterTable = 0;
+            long p1ReadBytes = 0;
             for (int i = 0; i < ops.Count; i++)
             {
                 UsbFileDevice.Op o = ops[i];
@@ -586,6 +591,14 @@ namespace DiskDuplicator
                 if (o.Kind == "props" && props < 0) props = i;
                 if (o.Kind == "hold") hold = i;
                 if (o.Kind == "format") { format = i; formats++; if (o.Offset != UsbPlan.P2Offset || o.Length != 12580864L * 512) beyond++; }
+                if (o.Kind == "read" && o.Offset >= UsbPlan.P1Offset && o.Offset < UsbPlan.P2Offset)
+                {
+                    if (firstP1Read < 0) firstP1Read = i;
+                    lastP1Read = i;
+                    p1ReadBytes += o.Length;
+                    if (lastSector0 >= 0 && ops[lastSector0].NonZero) p1ReadAfterTable++;
+                }
+                if (o.Kind == "read" && o.Offset == 512 && o.Length == UsbPlan.HeadBytes - 512) gapRead = i;
                 if (o.Kind != "write") continue;
                 if (firstWrite < 0) firstWrite = i;
                 if (o.Offset + o.Length > UsbPlan.P2Offset) beyond++;
@@ -598,6 +611,11 @@ namespace DiskDuplicator
                    fw.Offset == 0 && fw.Length == 512 && !fw.NonZero, fw == null ? "no write" : fw.ToString());
             Expect("create: sector 0 written last (after p1 and the gap), then the properties update, the p1 hold and the format",
                    lastSector0 > lastP1 && lastSector0 > gap && gap > lastP1 && ops[lastSector0].NonZero && props > lastSector0 && hold > props && format > hold);
+            // T-U33: the whole of p1 and the gap are read back after they were written and before the table: no partition exists
+            // then, so Windows cannot have mounted p1 and written to it. Nothing of p1 is read after the table.
+            Expect("create: p1 (all of it) and LBA 1..2047 read back after the gap and before sector 0 is written (T-U33)",
+                   firstP1Read > gap && lastP1Read < lastSector0 && gapRead > gap && gapRead < lastSector0 && p1ReadBytes == UsbPlan.P1Bytes && p1ReadAfterTable == 0,
+                   "gap " + gap + " p1 reads " + firstP1Read + ".." + lastP1Read + " (" + p1ReadBytes + " bytes) gap read " + gapRead + " table " + lastSector0 + " after " + p1ReadAfterTable);
             Expect("create: no write reaches p2; one format of exactly p2", beyond == 0 && formats == 1);
 
             string dd = Path.Combine(p2, UsbStick.Folder);
@@ -663,6 +681,18 @@ namespace DiskDuplicator
             Expect("update: p1 is written first, then the gap, then the boot code (T-U19)", lastP1 >= 0 && lastP1 < gapAt && gapAt < bootAt && firstWrite == dev.Ops.FindIndex(delegate(UsbFileDevice.Op x) { return x.Kind == "write"; }) &&
                    dev.Ops[firstWrite].Offset == UsbPlan.P1Offset);
             Expect("update: no format, no write into p2", beyond == 0);
+            int p1ReadFirst = -1, lockAtU = -1, releaseAt = -1;
+            for (int i = 0; i < dev.Ops.Count; i++)
+            {
+                UsbFileDevice.Op o = dev.Ops[i];
+                if (o.Kind == "lock" && lockAtU < 0) lockAtU = i;
+                if (o.Kind == "release") releaseAt = i;
+                if (o.Kind == "read" && o.Offset >= UsbPlan.P1Offset && o.Offset < UsbPlan.P2Offset && p1ReadFirst < 0 && i > bootAt) p1ReadFirst = i;
+            }
+            Expect("update: p1 read back after the boot code, before the properties update, with p1 locked and no release in between (T-U33)",
+                   p1ReadFirst > bootAt && p1ReadFirst < props && lockAtU < firstWrite && releaseAt < 0, "boot " + bootAt + " read " + p1ReadFirst + " props " + props + " release " + releaseAt);
+            string usteps = rec.Steps();
+            Expect("update: steps 5, 6 (the check), 7 (the program) in this order", usteps.Contains("start 5, end 5 Done, start 6, end 6 Done, start 7, end 7 Done, start 8"), usteps);
             Expect("update: user files, firmware and logs survive", File.Exists(Path.Combine(p2, @"keep\photo.txt")) && File.Exists(Path.Combine(dd, @"drivers\firmware\fw.bin")) && File.Exists(Path.Combine(dd, @"logs\run.log")));
             UsbStickInfo si = InspectFile(img, p2, true);
             Expect("update: stick.json has the new base and version, the creation date kept; no marker",
@@ -681,8 +711,8 @@ namespace DiskDuplicator
             UsbJobResult r = Job(UsbJobMode.UpdateProgram, dev, null, null, prog2, "7.7.9", rec, null).Run(CancellationToken.None);
             Expect("program update: the job succeeds without any raw write", r.Outcome == UsbJobOutcome.Success && Writes(dev) == 0 && Count(dev, "lock") == 0, Res(r));
             string steps = rec.Steps();
-            Expect("program update: steps 2, 3, 5 and 7 skipped", steps.Contains("end 2 Skipped") && steps.Contains("end 3 Skipped") && steps.Contains("end 5 Skipped") &&
-                   steps.Contains("end 7 Skipped") && steps.Contains("start 6, end 6 Done"), steps);
+            Expect("program update: steps 2, 3, 5 and 6 skipped", steps.Contains("end 2 Skipped") && steps.Contains("end 3 Skipped") && steps.Contains("end 5 Skipped") &&
+                   steps.Contains("end 6 Skipped") && steps.Contains("start 7, end 7 Done"), steps);
             UsbStickInfo si = InspectFile(img, p2, true);
             Expect("program update: the program replaced, stick.json app new, base and date kept",
                    FileSha(Path.Combine(dd, "DiskDuplicator.exe")) == FileSha(prog2) && si.App == "7.7.9" && si.Base == old.Base && si.Created == old.Created, si.App + " " + si.Base);
@@ -849,17 +879,13 @@ namespace DiskDuplicator
                    !File.Exists(Path.Combine(p2, UsbStick.Folder + "\\" + UsbStick.StickJson)) && InspectFile(img, p2, true).State == UsbStickState.OursIncomplete, Res(r));
             File.Delete(img);
 
-            bool formatted = false;
-            r = CancelCreate(small, null, "c5", delegate(UsbFileDevice.Op o)
-            {
-                if (o.Kind == "format") formatted = true;
-                return formatted && o.Kind == "read" && o.Offset >= UsbPlan.P1Offset + 2 * M;
-            }, out dev, out img, out p2);
-            UsbStickInfo c5 = InspectFile(img, p2, true);
-            Expect("cancel during the read-back: program and stick.json there, marker create, incomplete",
-                   r.Outcome == UsbJobOutcome.Cancelled && r.FailedStep == UsbJobStep.VerifyWrite && r.Left == UsbStickState.OursIncomplete &&
-                   File.Exists(Path.Combine(p2, UsbStick.Folder + "\\" + UsbStick.Marker)) && c5.Base == "base-1" && c5.State == UsbStickState.OursIncomplete, Res(r) + " inspect " + c5.State);
+            // T-U33: the read-back comes before the table, so a create stopped there leaves a blank disk (nothing Windows could mount).
+            r = CancelCreate(small, null, "c5", delegate(UsbFileDevice.Op o) { return o.Kind == "read" && o.Offset >= UsbPlan.P1Offset + 2 * M; }, out dev, out img, out p2);
+            Expect("cancel during the read-back of a create: blank (LBA 0 zero), nothing formatted, no marker",
+                   r.Outcome == UsbJobOutcome.Cancelled && r.FailedStep == UsbJobStep.VerifyWrite && r.Left == UsbStickState.Blank && AllZero(ReadFile(img, 0, 512)) &&
+                   Count(dev, "format") == 0 && InspectFile(img, null, null).State == UsbStickState.Blank && !File.Exists(Path.Combine(p2, UsbStick.Folder + "\\" + UsbStick.Marker)), Res(r));
             File.Delete(img);
+
 
             // An update stopped while p1 is written: still ours, the marker tells; the next update finishes it.
             byte[] tail = ReadFile(mainImg, 440, 72);
@@ -935,9 +961,35 @@ namespace DiskDuplicator
             File.Delete(img);
         }
 
+        /// <summary>T-U33: an update refuses to write p1 when its volume could only be dismounted, not locked; a create goes on.</summary>
+        static void TLockRefused(Image small, string img, string p2)
+        {
+            string dd = Path.Combine(p2, UsbStick.Folder);
+            byte[] s0 = ReadFile(img, 0, 512);
+            string p1Sha = RangeSha(img, UsbPlan.P1Offset, SmallP1);
+            UsbFileDevice dev = UsbFileDevice.Reopen(img, p2, Id("USBTEST1"));
+            dev.LockFails = 1;
+            UsbJobResult r = Job(UsbJobMode.UpdateSystem, dev, small, null, prog, "7.7.20", null, null).Run(CancellationToken.None);
+            Expect("update: p1 in use (dismounted without a lock): refused (lock) before any write or marker, nothing changed",
+                   r.Outcome == UsbJobOutcome.Failed && r.Code == "lock" && r.FailedStep == UsbJobStep.Prepare && Writes(dev) == 0 && r.Left == UsbStickState.Unchanged &&
+                   !File.Exists(Path.Combine(dd, UsbStick.Marker)) && Same(ReadFile(img, 0, 512), 0, s0, 0, 512) && RangeSha(img, UsbPlan.P1Offset, SmallP1) == p1Sha &&
+                   InspectFile(img, p2, true).State == UsbStickState.Ours && r.Error == L.T("usb.write.err.p1lock"), Res(r));
+
+            string ci = Path.Combine(work, "l.img");
+            UsbFileDevice cd = UsbFileDevice.Create(ci, StickBytes, Path.Combine(work, "l-p2"), Id("USBTEST1"));
+            cd.LockFails = 1;
+            r = Job(UsbJobMode.Create, cd, small, null, prog, "7.7.20", null, null).Run(CancellationToken.None);
+            Expect("create: an old volume dismounted without a lock does not stop it (the table is zeroed first, p1 is checked before the new one)",
+                   r.Outcome == UsbJobOutcome.Success && r.Left == UsbStickState.Ours, Res(r));
+            File.Delete(ci);
+        }
+
         static void TVerifyFlip(Image small)
         {
             string img = Path.Combine(work, "v.img"), p2 = Path.Combine(work, "v-p2");
+            Expect("read-back: a changed byte of the gap (core.img) is caught (verify), and a create stops with no partition table (T-U33)",
+                   VerifyFlipAt(small, img, p2, 512 + 7000) == "verify" && AllZero(ReadFile(img, 0, 512)));
+            File.Delete(img);
             UsbFileDevice dev = UsbFileDevice.Create(img, StickBytes, p2, Id("USBTEST1"));
             UsbFetchOptions fo = new UsbFetchOptions(); fo.Pin = small.Pin;
             string code = null;
@@ -956,8 +1008,32 @@ namespace DiskDuplicator
                 catch (UsbWriteException ex) { code = ex.Code; }
             }
             dev.Dispose();
-            Expect("read-back: a flipped bit in p1 on the stick is caught (verify)", code == "verify", code);
+            Expect("read-back: a flipped bit in p1 on the stick is caught (verify); LBA 0 still zero (no table written)", code == "verify" && AllZero(ReadFile(img, 0, 512)), code);
             File.Delete(img);
+        }
+
+        /// <summary>A create (plan executed directly) whose stick loses one bit at the byte offset at, right before the read-back. The error code.</summary>
+        static string VerifyFlipAt(Image small, string img, string p2, long at)
+        {
+            UsbFileDevice dev = UsbFileDevice.Create(img, StickBytes, p2, Id("USBTEST1"));
+            UsbFetchOptions fo = new UsbFetchOptions(); fo.Pin = small.Pin;
+            string code = null;
+            using (UsbImageSet set = UsbFetch.OpenOffline(fo, small.Dir))
+            {
+                UsbWriteOptions o = new UsbWriteOptions();
+                o.BeforeVerify = delegate
+                {
+                    long sec = at / 512 * 512;
+                    byte[] b = new byte[512];
+                    dev.ReadAt(sec, b, 0, 512);
+                    b[at - sec] ^= 0x01;
+                    dev.WriteAt(sec, b, 0, 512);
+                };
+                try { UsbWriter.Execute(dev, UsbPlan.CreatePlan(StickBytes / 512), set, UsbPlan.NewDiskSignature(), o); }
+                catch (UsbWriteException ex) { code = ex.Code; }
+            }
+            dev.Dispose();
+            return code;
         }
 
         static void TIdentity(Image small)

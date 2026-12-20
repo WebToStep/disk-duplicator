@@ -1117,8 +1117,8 @@ namespace DiskDuplicator
             spec.Mode = UsbJobMode.Create; spec.Disk = blank.Disk;
             usbSpec = spec;
             ShowUsbRunScreen();
-            UsbJobStep[] order = { UsbJobStep.Check, UsbJobStep.Download, UsbJobStep.CheckImage, UsbJobStep.Prepare, UsbJobStep.WriteSystem, UsbJobStep.AddProgram, UsbJobStep.VerifyWrite, UsbJobStep.Cleanup, UsbJobStep.Done };
-            int stop = s == "run" ? 4 : s == "space" ? 1 : s == "failed" ? 6 : s == "cancelled" ? 4 : 9;      // how many steps are finished
+            UsbJobStep[] order = { UsbJobStep.Check, UsbJobStep.Download, UsbJobStep.CheckImage, UsbJobStep.Prepare, UsbJobStep.WriteSystem, UsbJobStep.VerifyWrite, UsbJobStep.AddProgram, UsbJobStep.Cleanup, UsbJobStep.Done };
+            int stop = s == "run" ? 4 : s == "space" ? 1 : s == "failed" ? 5 : s == "cancelled" ? 4 : 9;      // how many steps are finished
             for (int i = 0; i < stop; i++) { UsbStepStartedUi(order[i]); UsbStepEndedUi(order[i], UsbStepEnd.Done); }
             UsbJobResult r = new UsbJobResult();
             r.Elapsed = new TimeSpan(0, 4, 12);
@@ -1141,7 +1141,7 @@ namespace DiskDuplicator
                 UsbStepStartedUi(UsbJobStep.VerifyWrite); UsbStepEndedUi(UsbJobStep.VerifyWrite, UsbStepEnd.Failed);
                 UsbStepStartedUi(UsbJobStep.Cleanup); UsbStepEndedUi(UsbJobStep.Cleanup, UsbStepEnd.Done);
                 UsbStepEndedUi(UsbJobStep.Done, UsbStepEnd.Skipped);
-                r.FailedStep = UsbJobStep.VerifyWrite; r.Outcome = UsbJobOutcome.Failed; r.Code = "verify"; r.Error = L.T("usb.write.err.verify"); r.Left = UsbStickState.OursIncomplete;
+                r.FailedStep = UsbJobStep.VerifyWrite; r.Outcome = UsbJobOutcome.Failed; r.Code = "verify"; r.Error = L.T("usb.write.err.verify"); r.Left = UsbStickState.Blank;
             }
             else
             {

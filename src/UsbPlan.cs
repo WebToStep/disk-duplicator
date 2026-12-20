@@ -375,7 +375,9 @@ namespace DiskDuplicator
 
         /// <summary>
         /// A new stick, in the order of FINDINGS "Recommended write order": lock and dismount; zero LBA 0; p1.img at 1 MiB (2 GiB);
-        /// head[512..] to LBA 1..2047; sector 0 last; update properties; format p2; read back p1.
+        /// head[512..] to LBA 1..2047; read back p1 and the gap; sector 0 last; update properties; format p2.
+        /// T-U33: the read-back comes before the table. With LBA 0 zero there is no partition, so Windows cannot mount p1 and write
+        /// to it (FSInfo, System Volume Information) between the table and the check; the VHD run of 2026-12-20 failed exactly so.
         /// </summary>
         public static WritePlan CreatePlan(long totalSectors)
         {
@@ -389,10 +391,10 @@ namespace DiskDuplicator
             p.Steps.Add(new Step(StepKind.ZeroSector0, 0, Sector, true, Source.Zero, 0));
             p.Steps.Add(new Step(StepKind.WriteP1, P1Offset, P1Bytes, true, Source.P1Image, 0));
             p.Steps.Add(new Step(StepKind.WriteHeadGap, Sector, HeadBytes - Sector, true, Source.Head, Sector));
+            p.Steps.Add(new Step(StepKind.VerifyP1, P1Offset, P1Bytes, false, Source.None, 0));
             p.Steps.Add(new Step(StepKind.WriteSector0, 0, Sector, true, Source.Sector0, 0));
             p.Steps.Add(new Step(StepKind.UpdateProperties, 0, 0, false, Source.None, 0));
             p.Steps.Add(new Step(StepKind.FormatP2, P2Offset, p.P2Sectors * Sector, true, Source.ExFat, 0));
-            p.Steps.Add(new Step(StepKind.VerifyP1, P1Offset, P1Bytes, false, Source.None, 0));
             return p;
         }
 
@@ -424,7 +426,8 @@ namespace DiskDuplicator
         /// writes at or beyond the start of p2 (4196352 * 512), except the FormatP2 step of a create plan. Also: every write lies
         /// inside the disk and has a positive length; the lock comes before the first write; create zeroes LBA 0 first and writes
         /// sector 0 after p1 and the gap; update checks sector 0 first, never writes bytes 440..511 and never formats, and writes p1,
-        /// then the gap, then the boot code; head and p1 are written together; the read-back of p1 comes after the last write.
+        /// then the gap, then the boot code; head and p1 are written together. The read-back of p1 (and the gap): in an update after
+        /// the last write; in a create after p1 and the gap and before sector 0 (T-U33: while no partition exists that Windows could mount).
         /// </summary>
         public static string CheckInvariants(WritePlan p)
         {
@@ -465,11 +468,14 @@ namespace DiskDuplicator
             if (firstWrite < 0) return "the plan writes nothing";
             if (lockAt < 0 || lockAt > firstWrite) return "no lock before the first write";
             if (p1At < 0 || gapAt < 0) return "head and p1 are not written together";
-            if (verifyAt < 0 || verifyAt < lastWrite) return "p1 is not read back after the last write";
+            if (verifyAt < 0) return "p1 is not read back";
+            if (!p.Create && verifyAt < lastWrite) return "p1 is not read back after the last write";
             if (p.Create)
             {
                 if (zeroAt != firstWrite) return "create: LBA 0 is not zeroed first";
                 if (sector0At < 0 || sector0At < p1At || sector0At < gapAt) return "create: sector 0 is not written after p1 and the gap";
+                if (verifyAt < p1At || verifyAt < gapAt) return "create: p1 is not read back after p1 and the gap are written";
+                if (verifyAt > sector0At) return "create: p1 is not read back before the partition table is written";
                 if (formatAt < 0 || formatAt < sector0At) return "create: p2 is not formatted after the table is written";
                 if (bootAt >= 0) return "create: partial boot code write";
             }

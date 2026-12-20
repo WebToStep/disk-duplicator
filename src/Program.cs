@@ -388,6 +388,22 @@ namespace DiskDuplicator
                 lock (logLines) logLines.Add(line);
                 if (logFile != null) lock (logFile) { logFile.WriteLine(line); logFile.Flush(); }
             };
+#if VERIFYTEST
+            // T-U33: usb-run (build\test-usb.ps1 reads its --log file). A console with text selected (QuickEdit) blocks WriteConsole until
+            // the selection ends; with the console first, the job thread (holding the stick's volume locks) and the watchdog both
+            // stopped inside Console.WriteLine. Here the file is written first and the console gets the line from a background thread.
+            ConsoleQueue usbConsole = null;
+            if (pos.Count > 0 && string.Equals(pos[0], "usb-run", StringComparison.OrdinalIgnoreCase))
+            {
+                usbConsole = new ConsoleQueue();
+                log = delegate(string line)
+                {
+                    lock (logLines) logLines.Add(line);
+                    if (logFile != null) lock (logFile) { logFile.WriteLine(line); logFile.Flush(); }
+                    usbConsole.Post(line);
+                };
+            }
+#endif
 
             try
             {
@@ -548,6 +564,9 @@ namespace DiskDuplicator
             finally
             {
                 if (logFile != null) logFile.Dispose();
+#if VERIFYTEST
+                if (usbConsole != null) usbConsole.Drain(2000);     // the last lines to the console too, but never wait on it for long
+#endif
             }
         }
     }

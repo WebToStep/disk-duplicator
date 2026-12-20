@@ -1127,8 +1127,8 @@ namespace DiskDuplicator
             A("usb.job.step.3", "Checking the system image", "Проверка образа системы");
             A("usb.job.step.4", "Preparing the drive", "Подготовка флешки");
             A("usb.job.step.5", "Writing the system", "Запись системы");
-            A("usb.job.step.6", "Adding the program", "Добавление программы");
-            A("usb.job.step.7", "Checking what was written", "Проверка записи");
+            A("usb.job.step.6", "Checking what was written", "Проверка записи");
+            A("usb.job.step.7", "Adding the program", "Добавление программы");
             A("usb.job.step.8", "Removing temporary files", "Удаление временных файлов");
             A("usb.job.step.9", "Done", "Готово");
             // the job log
@@ -1185,6 +1185,8 @@ namespace DiskDuplicator
             A("usb.write.err.p1short", "The system image ended too early.", "Образ системы закончился раньше времени.");
             A("usb.write.err.verify", "The check after writing failed: the system on the drive differs from the image. The drive may be faulty; try another one.",
                                       "Проверка после записи не прошла: система на флешке отличается от образа. Возможно, флешка неисправна; попробуйте другую.");
+            A("usb.write.err.p1lock", "The system partition of the drive is in use and could not be locked, so Windows could change it during the update. Nothing was written. Close the windows and programs that use the drive and try again.",
+                                      "Системный раздел флешки используется и не блокируется, поэтому Windows могла бы изменить его во время обновления. Ничего не записано. Закройте окна и программы, которые используют флешку, и повторите.");
             A("usb.write.err.readback", "The first sector read back from the drive differs from what was written. The drive may be faulty.",
                                         "Первый сектор, прочитанный с флешки, отличается от записанного. Возможно, флешка неисправна.");
             A("usb.write.err.invariant", "Internal error: the write plan breaks a safety rule ({0}). Nothing more is written.",
@@ -1215,8 +1217,8 @@ namespace DiskDuplicator
             A("usb.write.log.bootcode", "Updating the boot code in the first sector; the partition table is kept", "Обновление кода загрузки в первом секторе; таблица разделов сохраняется");
             A("usb.write.log.table", "Writing the boot code and the new partition table", "Запись кода загрузки и новой таблицы разделов");
             A("usb.write.log.props", "Windows reads the partition table of the drive again", "Windows заново читает таблицу разделов флешки");
-            A("usb.write.log.hold", "The system partition is locked until it has been checked", "Системный раздел заблокирован до окончания проверки");
-            A("usb.write.log.holdfail", "The system partition could not be locked; Windows may change it before the check", "Не удалось заблокировать системный раздел; Windows может изменить его до проверки");
+            A("usb.write.log.hold", "The system partition is kept locked until the end", "Системный раздел остаётся заблокированным до конца");
+            A("usb.write.log.holdfail", "The system partition could not be locked; Windows may write its usual service files there (it has already been checked)", "Не удалось заблокировать системный раздел; Windows может записать туда свои обычные служебные файлы (раздел уже проверен)");
             A("usb.write.log.format", "Formatting the data partition (exFAT, DDDATA)", "Форматирование раздела данных (exFAT, DDDATA)");
             A("usb.write.log.formatted", "The data partition is formatted", "Раздел данных отформатирован");
             A("usb.write.log.verify", "Reading the system partition back ({0})", "Чтение системного раздела для проверки ({0})");

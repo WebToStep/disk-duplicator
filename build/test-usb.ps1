@@ -502,8 +502,8 @@ function Check-Stick($n, $name, [long]$diskBytes, [string]$app, [string]$created
     Check "$name`: disk signature as Windows reports it" ([uint32]$d.Signature -eq $sig)
     $gap = Raw-Read $n 512 (1048576 - 512)
     Check "$name`: LBA 1..2047 equal head.bin[512..]" (Same-Bytes $gap (Slice $headBytes 512 (1048576 - 512)))
-    # T-U32: the job read p1 back while it held the volume locked (its step 7); once it lets go, Windows mounts the FAT32 volume and
-    # may write to it. Those changes are listed and accepted; any other difference fails.
+    # T-U32, T-U33: a create reads p1 back before the partition table exists (its step 6), an update while p1 is locked; once the
+    # job lets go, Windows mounts the FAT32 volume and may write to it. Those changes are listed and accepted; any other difference fails.
     $j = P1-Judge $n $name
     Check "$name`: p1 (read raw) is the image, or differs only where Windows writes to a mounted FAT32 volume ($($j.Verdict))" (P1-Ok $j)
     $script:lastP1 = $j.DiskSha
@@ -549,6 +549,27 @@ $relBefore = Tree-Hashes ($Release + '\')
 $tempBefore = Temp-Names
 Say "Release: $Release  tag $pinTag  manifest sha256 $manifestSha"
 Say "Test exe: $Exe"
+
+# T-U33: QuickEdit off for this console while the script runs. A console with text selected blocks every write to it until the
+# selection ends; the usb-run child shares this console, and a click in the window once froze a run (and its watchdog) for an hour.
+# Restored in the finally block at the end; any failure here is ignored (no console, another host).
+$script:qeHandle = [IntPtr]::Zero; $script:qeMode = $null
+try {
+    Add-Type -Namespace DdTest -Name QuickEdit -MemberDefinition @"
+[DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr GetStdHandle(int n);
+[DllImport("kernel32.dll", SetLastError = true)] public static extern bool GetConsoleMode(IntPtr h, out uint mode);
+[DllImport("kernel32.dll", SetLastError = true)] public static extern bool SetConsoleMode(IntPtr h, uint mode);
+"@ -ErrorAction Stop
+    $h = [DdTest.QuickEdit]::GetStdHandle(-10)
+    $m = [uint32]0
+    if ($h -ne [IntPtr]::Zero -and $h -ne [IntPtr](-1) -and [DdTest.QuickEdit]::GetConsoleMode($h, [ref]$m)) {
+        # clear ENABLE_QUICK_EDIT_MODE (0x40); ENABLE_EXTENDED_FLAGS (0x80) must be set for that to take effect
+        if ([DdTest.QuickEdit]::SetConsoleMode($h, (($m -band (-bnot [uint32]0x40)) -bor [uint32]0x80))) { $script:qeHandle = $h; $script:qeMode = $m }
+    }
+} catch { }
+function Restore-QuickEdit {
+    if ($null -ne $script:qeMode) { try { [void][DdTest.QuickEdit]::SetConsoleMode($script:qeHandle, $script:qeMode) } catch { } }
+}
 
 try {
     # ------------------------------------------------------------------------------------------------------------ 0. the guard itself
@@ -667,9 +688,14 @@ try {
     $st = State-Of $nB 'inspect-cancel5'
     Check "create cancelled while p1 is written: inspect says Blank or OursNoData (got $st), as the job said ($($r.Left))" (@('Blank', 'OursNoData') -contains $st -and $st -eq $r.Left)
     if ($st -eq 'Blank') { $z = Raw-Read $nB 0 512; Check 'create cancelled while p1 is written: Blank means sector 0 is all zero' (@($z | Where-Object { $_ -ne 0 }).Count -eq 0) }
+    # T-U33: step 6 (the check) runs before the partition table is written: stopped there, the disk is still blank.
     $r = Usb 'create' $nB 'create-cancel6' '2.6.0' @('--cancel-at', '6')
-    Check 'create cancelled when the program step starts: exit 2, Cancelled' ($r.Exit -eq 2 -and $r.Outcome -eq 'Cancelled')
+    Check 'create cancelled when the check starts: exit 2, Cancelled, the job says Blank' ($r.Exit -eq 2 -and $r.Outcome -eq 'Cancelled' -and $r.Left -eq 'Blank')
     $st = State-Of $nB 'inspect-cancel6'
+    Check "create cancelled when the check starts: inspect says Blank (got $st), sector 0 all zero" ($st -eq 'Blank' -and @((Raw-Read $nB 0 512) | Where-Object { $_ -ne 0 }).Count -eq 0)
+    $r = Usb 'create' $nB 'create-cancel7' '2.6.0' @('--cancel-at', '7')
+    Check 'create cancelled when the program step starts: exit 2, Cancelled' ($r.Exit -eq 2 -and $r.Outcome -eq 'Cancelled')
+    $st = State-Of $nB 'inspect-cancel7'
     Check "create cancelled when the program step starts: the table is written, p2 not complete (inspect: $st, job: $($r.Left))" (@('OursNoData', 'OursIncomplete', 'OursUnchecked') -contains $st -and @('OursNoData', 'OursIncomplete') -contains $r.Left)
     if ($st -eq 'OursNoData') {
         $r = Usb 'updatesystem' $nB 'upd-nodata' '2.6.0' @() -Lang en
@@ -788,5 +814,6 @@ finally {
     Remove-Item Env:\MSYS_NO_PATHCONV -ErrorAction SilentlyContinue
     Say "FAILED: $script:fail"
     Log 'finished'
+    Restore-QuickEdit
 }
 exit ([int]($script:fail -gt 0))

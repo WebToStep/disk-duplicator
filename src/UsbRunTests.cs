@@ -9,6 +9,61 @@ using System.Threading;
 namespace DiskDuplicator
 {
     /// <summary>
+    /// T-U33, test builds only: console output that can never block the caller. Lines are queued and written by a background thread;
+    /// when the console is paused (QuickEdit selection, Ctrl+S, a full pipe) only that thread waits. Past MaxQueued lines new ones are
+    /// dropped for the console (the log file has them all) and a count of the dropped lines is written once the console moves again.
+    /// </summary>
+    internal sealed class ConsoleQueue
+    {
+        public const int MaxQueued = 10000;
+        readonly Queue<string> q = new Queue<string>();
+        readonly AutoResetEvent wake = new AutoResetEvent(false);
+        readonly ManualResetEvent idle = new ManualResetEvent(true);
+        int dropped;
+
+        public ConsoleQueue()
+        {
+            Thread t = new Thread(Pump);
+            t.IsBackground = true;
+            t.Name = "console";
+            t.Start();
+        }
+
+        /// <summary>Queues the line and returns at once.</summary>
+        public void Post(string line)
+        {
+            lock (q)
+            {
+                if (q.Count >= MaxQueued) { dropped++; return; }
+                q.Enqueue(line);
+                idle.Reset();
+            }
+            wake.Set();
+        }
+
+        /// <summary>Waits at most ms for the queued lines to reach the console. True when they did.</summary>
+        public bool Drain(int ms) { return idle.WaitOne(ms); }
+
+        void Pump()
+        {
+            while (true)
+            {
+                string line = null;
+                int lost = 0;
+                lock (q)
+                {
+                    if (q.Count > 0) line = q.Dequeue();
+                    else if (dropped > 0) { lost = dropped; dropped = 0; }
+                    else { idle.Set(); }
+                }
+                if (line == null && lost == 0) { wake.WaitOne(); continue; }
+                try { Console.WriteLine(line ?? "(" + lost + " lines not shown here; they are in the log file)"); }
+                catch (Exception) { }
+            }
+        }
+    }
+
+    /// <summary>
     /// T-U17, test builds only (build\test-usb.ps1): the bootable USB job on a real disk, normally a VHD the script made.
     ///   usb-run &lt;create|updatesystem|updateprogram|inspect&gt; &lt;diskNumber&gt; &lt;offlineFolder&gt; [--cancel-at &lt;step&gt;[:&lt;MiB&gt;]] [--stall &lt;s&gt;] --log &lt;file&gt;
     /// runs UsbJob exactly as the window does (same spec, same checks; the image comes from the offline folder). Exit code: 0 success,

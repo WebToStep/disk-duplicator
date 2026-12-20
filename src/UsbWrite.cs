@@ -20,11 +20,15 @@ namespace DiskDuplicator
     //
     // What an interruption leaves on the stick (create plan, in step order):
     //   before ZeroSector0                    nothing changed (volumes may be dismounted; Windows mounts them again on release)
-    //   ZeroSector0 .. WriteHeadGap           LBA 0 is all zero: no partition table, Windows shows an empty disk (Blank).
+    //   ZeroSector0 .. VerifyP1               LBA 0 is all zero: no partition table, Windows shows an empty disk (Blank).
     //                                         The old contents are partly overwritten. Safe and recognisable; Create again.
-    //   WriteSector0 .. FormatP2              the table is ours, p1 is complete but not read back, p2 has no file system (OursNoData)
-    //   after FormatP2, before VerifyP1 ends  the table is ours, p2 is exFAT, the marker DiskDuplicator\unfinished.txt says "create"
-    //                                         (or stick.json is missing): OursIncomplete; Update or Create finishes it
+    //                                         T-U33: p1 and the gap are read back here, before the table: with no partition entry
+    //                                         nothing can mount p1, so the check sees exactly what was written (the old order checked
+    //                                         p1 after the table, and Windows had mounted p1 and written to it in between).
+    //   WriteSector0 .. FormatP2              the table is ours, p1 is complete and checked, p2 has no file system (OursNoData)
+    //   after FormatP2, until the job ends    the table is ours, p2 is exFAT, the marker DiskDuplicator\unfinished.txt says "create"
+    //                                         (or stick.json is missing): OursIncomplete; Update or Create finishes it. The job adds the
+    //                                         program in UsbWriteOptions.AfterSteps (each file read back) and removes the marker last.
     // Update plan:
     //   CheckOurs, LockDismount               nothing changed
     //   (the marker "update" is written to p2 before the first raw write)
@@ -32,8 +36,10 @@ namespace DiskDuplicator
     //                                         against the manifest at its end, so a bad p1 stops the update before the gap and the boot
     //                                         code change. Until VerifyP1 ends p1 (and then core.img and the boot code) are a mix of old
     //                                         and new: BIOS boot fails, UEFI boot probably too. Still recognised as ours, the marker
-    //                                         says "update": OursUpdateInterrupted; Finish (an update of the system) completes it
-    //   after VerifyP1                        the marker is removed: Ours
+    //                                         says "update": OursUpdateInterrupted; Finish (an update of the system) completes it.
+    //                                         p1 stays locked (LockDismount) from before the first write until the job ends, so Windows
+    //                                         cannot mount it meanwhile; when the lock cannot be taken the update is refused (T-U33).
+    //   after VerifyP1                        the program is added (AfterSteps), then the marker is removed: Ours
 
     /// <summary>
     /// T-U32: the disk and file operation of the bootable USB job that runs now, for the no-progress watchdog of the test build
@@ -102,7 +108,7 @@ namespace DiskDuplicator
     internal sealed class UsbWriteException : IOException
     {
         /// <summary>identity, sector, size, ours, changed, head, rawsize, p1, verify, readback, invariant, beyond, nop2, volume, format,
-        /// copy, eligibility, disk, reparse, p2fs, unfinished, program.</summary>
+        /// copy, eligibility, disk, reparse, p2fs, unfinished, program, lock (T-U33: p1 of an update could not be locked).</summary>
         public readonly string Code;
 
         public UsbWriteException(string code, string message) : base(message) { Code = code; }
@@ -137,8 +143,11 @@ namespace DiskDuplicator
         void ReadAt(long offset, byte[] buf, int bufOffset, int count);
         void WriteAt(long offset, byte[] buf, int bufOffset, int count);
         void Flush();
-        /// <summary>Locks and dismounts every volume that overlaps [offset, offset + length) and keeps it so. Returns how many.</summary>
-        int LockDismount(long offset, long length);
+        /// <summary>
+        /// Locks and dismounts every volume that overlaps [offset, offset + length) and keeps it so. Returns how many; notLocked: how
+        /// many of them were dismounted without a lock (Windows may mount those again at any time).
+        /// </summary>
+        int LockDismount(long offset, long length, out int notLocked);
         /// <summary>Waits up to waitMs for the volume that covers exactly [offset, offset + length), then locks and dismounts it. False when there is none or it cannot be locked.</summary>
         bool HoldVolume(long offset, long length, int waitMs, CancellationToken cancel);
         /// <summary>Releases every lock taken so far.</summary>
@@ -163,8 +172,10 @@ namespace DiskDuplicator
         public Action<UsbPlan.Step, long, long> Progress;
         /// <summary>Called once, after every check and right before the first write of the plan (the update writes its marker here).</summary>
         public Action BeforeFirstWrite;
-        /// <summary>Called right before VerifyP1 (the job adds the program to p2 here).</summary>
+        /// <summary>Called right before VerifyP1 (the self-test damages the stick here).</summary>
         public Action BeforeVerify;
+        /// <summary>T-U33: called after the last step of the plan, with the locks still held (the job adds the program to p2 here).</summary>
+        public Action AfterSteps;
     }
 
     /// <summary>The checked bytes and files of a system image, ready to be written.</summary>
@@ -299,6 +310,11 @@ namespace DiskDuplicator
                 Do(r, s);
                 if (o.StepDone != null) o.StepDone(s);
             }
+            if (o.AfterSteps != null)
+            {
+                o.Cancel.ThrowIfCancellationRequested();
+                o.AfterSteps();
+            }
             if (!plan.Create)
             {
                 dev.UpdateProperties();         // harmless: the table did not change
@@ -324,8 +340,12 @@ namespace DiskDuplicator
                     }
                 case UsbPlan.StepKind.LockDismount:
                     {
-                        int n = dev.LockDismount(s.Offset, s.Length);
+                        int notLocked;
+                        int n = dev.LockDismount(s.Offset, s.Length, out notLocked);
                         Say(o, L.F("usb.write.log.lock", n));
+                        // T-U33: an update writes p1 under its table, which stays in place: a p1 volume dismounted without a lock can be
+                        // mounted again by Windows during the write or before the check. Refused while nothing has been written yet.
+                        if (!r.Plan.Create && notLocked > 0) throw new UsbWriteException("lock", L.T("usb.write.err.p1lock"));
                         break;
                     }
                 case UsbPlan.StepKind.ZeroSector0:
@@ -361,8 +381,9 @@ namespace DiskDuplicator
                     Say(o, L.T("usb.write.log.props"));
                     if (r.Plan.Create)
                     {
-                        // The volumes of the old layout are gone; the new p1 is kept locked until it has been read back, so that Windows
-                        // writes nothing there (for example System Volume Information) before the check.
+                        // The volumes of the old layout are gone. p1 was read back before the table (T-U33), so what Windows may write
+                        // there once it mounts the new volume (FSInfo, System Volume Information) no longer matters to the check. The
+                        // volume is still held while the job runs (Windows touches it less), but a failure to hold it is only logged.
                         dev.ReleaseLocks();
                         bool held = dev.HoldVolume(UsbPlan.P1Offset, UsbPlan.P1Bytes, 15000, o.Cancel);
                         Say(o, L.T(held ? "usb.write.log.hold" : "usb.write.log.holdfail"));
@@ -463,11 +484,20 @@ namespace DiskDuplicator
             if (!Same(back, s0, 0, UsbPlan.Sector)) throw new UsbWriteException("readback", L.T("usb.write.err.readback"));
         }
 
+        /// <summary>
+        /// Reads p1 back and compares its SHA-256 with the manifest; T-U33: also LBA 1..2047 (core.img) against head[512..], which
+        /// nothing else reads back. Create: runs before the partition table is written, so nothing can have mounted p1.
+        /// </summary>
         static void VerifyP1(Run r, UsbPlan.Step s)
         {
             long len = P1Length(s.Length);
             UsbWriteOptions o = r.O;
             Say(o, L.F("usb.write.log.verify", Fmt.Size(len)));
+            byte[] gap = new byte[UsbPlan.HeadBytes - UsbPlan.Sector];
+            r.Dev.ReadAt(UsbPlan.Sector, gap, 0, gap.Length);
+            bool gapOk = r.Src.Head.Length == UsbPlan.HeadBytes;
+            for (int i = 0; gapOk && i < gap.Length; i++) gapOk = gap[i] == r.Src.Head[UsbPlan.Sector + i];
+            if (!gapOk) throw new UsbWriteException("verify", L.T("usb.write.err.verify"));
             byte[] buf = new byte[Chunk];
             string got;
             using (HashAlgorithm sha = NewSha256())
@@ -919,24 +949,33 @@ namespace DiskDuplicator
                 }
             }
             finally { UsbIoTrace.End(0); }
-            if (!locked) Say(L.F("usb.write.log.lockfailed", v.Letters.Length > 0 ? v.Letters : v.Name.TrimEnd('\\')));
             UsbIoTrace.Begin("volume dismount (FSCTL_DISMOUNT_VOLUME) of " + v.Name, v.Offset, v.Length);
             try { Native.Ioctl(h, Native.FSCTL_DISMOUNT_VOLUME); }
             finally { UsbIoTrace.End(0); }
+            // T-U33: a forced dismount invalidates the handles that kept the lock from being taken; try once more, so that the volume
+            // stays dismounted (an unlocked dismounted volume is mounted again by the next open).
+            if (!locked)
+            {
+                UsbIoTrace.Begin("volume lock after the dismount (FSCTL_LOCK_VOLUME) of " + v.Name, v.Offset, v.Length);
+                try { locked = Native.LockVolume(h); }
+                finally { UsbIoTrace.End(0); }
+            }
+            if (!locked) Say(L.F("usb.write.log.lockfailed", v.Letters.Length > 0 ? v.Letters : v.Name.TrimEnd('\\')));
             locks.Add(h);
             return locked;
         }
 
-        public int LockDismount(long offset, long length)
+        public int LockDismount(long offset, long length, out int notLocked)
         {
             int n = 0;
+            notLocked = 0;
             List<string> done = new List<string>();
             foreach (UsbVolume v in UsbVolumes.OnDisk(number))
             {
                 if (v.Offset >= offset + length || v.Offset + v.Length <= offset) continue;
                 if (done.Contains(v.Name.ToLowerInvariant())) continue;
                 done.Add(v.Name.ToLowerInvariant());
-                LockOne(v);
+                if (!LockOne(v)) notLocked++;
                 n++;
             }
             return n;
