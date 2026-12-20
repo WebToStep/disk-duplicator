@@ -492,3 +492,4 @@
 - Not verified: a real outage, the waiting state on screen, an elevated run.
 - Minor: the stop dialog says the download is kept also with the user's own files (nothing is downloaded there) and on a FAT32 temp volume (nothing is kept).
 - Follow-up seen by the executor, not reproduced by me: under low free memory a backup and a clone --resume-changed logged OutOfMemoryException and never exited.
+- Release 2.6.1 (owner: "Выпустить 2.6.1", 2026-12-20): main pushed at 450aa83, v2.6.1 published as Latest, exe 0909653c9fad1740c100eaafc312466371d556f25f4335226013eb6466051d05, downloaded copy matches. No DDUP_TEST or usb-run strings in the exe.
