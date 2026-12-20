@@ -480,3 +480,4 @@
 - Not run: the admin VHD test on this build.
 - The 4 "late data" FAILs of test-shrink.ps1 in the same run: Windows did not shrink the small volume (known limit); the script does not check that the resize happened (follow-up).
 - VHD run 4 (owner, 2026-12-20 11:56, T-U33 build): test-usb.ps1 FAILED: 0, 124 PASS. p1 differs from the image only by known Windows changes; Finish works; no hang.
+- Image release published 2026-12-20 (owner: "Опубликовать образ"): https://github.com/WebToStep/disk-duplicator/releases/tag/base-1 (not marked Latest; v2.5.3 stays Latest). Downloaded copies match: manifest 11ef87c3..., head cf24c332..., p1.img.gz c6f8aedd... Next: put the manifest hash into UsbFetch.DefaultPin. The release notes promise the build recipe (image/) in the repository with 2.6.0.
