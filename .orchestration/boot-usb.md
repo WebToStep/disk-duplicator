@@ -479,3 +479,4 @@
 - Accepted and fast-forwarded. build -Test 0 warnings; usb-selftest, usb-run-selftest, usb-write-selftest OK; test-engine FAILED: 3 (P2 overlap timing only), NTFS part skipped (Docker not available).
 - Not run: the admin VHD test on this build.
 - The 4 "late data" FAILs of test-shrink.ps1 in the same run: Windows did not shrink the small volume (known limit); the script does not check that the resize happened (follow-up).
+- VHD run 4 (owner, 2026-12-20 11:56, T-U33 build): test-usb.ps1 FAILED: 0, 124 PASS. p1 differs from the image only by known Windows changes; Finish works; no hang.
